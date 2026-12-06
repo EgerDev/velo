@@ -19,15 +19,23 @@ export const SOCKS_PROBE_URL = "https://redirector.googlevideo.com/generate_204"
 const LIST_URL =
   "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/socks5/data.json";
 
-const GOOD_FILE = join(tmpdir(), "velo-socks-good.json");
-const DEAD_FILE = join(tmpdir(), "velo-socks-dead.json");
+function socksStateDir(): string {
+  const override = process.env.VELO_SOCKS_STATE_DIR?.trim();
+  return override || tmpdir();
+}
+function goodFile(): string {
+  return join(socksStateDir(), "velo-socks-good.json");
+}
+function deadFile(): string {
+  return join(socksStateDir(), "velo-socks-dead.json");
+}
 const CACHE_MS = 8 * 60_000;
 const PROBE_MS = 8_000;
 const DEAD_MS = 15 * 60_000;
 
 async function readGood(): Promise<string[]> {
   try {
-    const raw = await readFile(GOOD_FILE, "utf8");
+    const raw = await readFile(goodFile(), "utf8");
     const data = JSON.parse(raw) as unknown;
     if (!Array.isArray(data)) return [];
     return data
@@ -52,7 +60,7 @@ export async function markSocksGood(proxy: string) {
   const prev = await readGood();
   const next = [diskUrl, ...prev.filter((item) => item !== diskUrl)].slice(0, 8);
   // tmpdir is shared. Mode 0o600, and credentialed URLs never reach this write.
-  await writeFile(GOOD_FILE, JSON.stringify(next), { encoding: "utf8", mode: 0o600 }).catch(
+  await writeFile(goodFile(), JSON.stringify(next), { encoding: "utf8", mode: 0o600 }).catch(
     () => undefined,
   );
 }
@@ -64,6 +72,26 @@ const inUse = new Set<string>();
 /** Cooldowns that must survive a pool refresh. Credentialed URLs live only here. */
 const memoryDead = new Map<string, number>();
 let lock: Promise<void> = Promise.resolve();
+let listOverride: (() => Promise<string[]>) | null = null;
+let probeOverride: ((url: string) => Promise<boolean>) | null = null;
+
+/** Test seam. Skips the public list and curl probe. Does not change production when unset. */
+export function resetSocksPoolForTest(hooks?: {
+  list?: () => Promise<string[]>;
+  probe?: (url: string) => Promise<boolean>;
+}) {
+  listOverride = hooks?.list ?? null;
+  probeOverride = hooks?.probe ?? null;
+  cache = null;
+  memoryDead.clear();
+  cursor = 0;
+  inUse.clear();
+  lock = Promise.resolve();
+}
+
+export function ageSocksCacheForTest(ms: number) {
+  if (cache) cache.at -= ms;
+}
 
 function pruneMemoryDead(now: number) {
   for (const [url, until] of memoryDead) if (until <= now) memoryDead.delete(url);
@@ -121,7 +149,7 @@ function withLock<T>(fn: () => T | Promise<T>): Promise<T> {
 
 async function readDead(): Promise<Record<string, number>> {
   try {
-    const data = JSON.parse(await readFile(DEAD_FILE, "utf8")) as Record<string, number>;
+    const data = JSON.parse(await readFile(deadFile(), "utf8")) as Record<string, number>;
     return data && typeof data === "object" ? data : {};
   } catch {
     return {};
@@ -169,6 +197,13 @@ async function loadList(): Promise<string[]> {
   const extra = envProxy();
   const urls = extra ? [extra] : [];
   urls.push(...(await readGood()));
+  if (listOverride) {
+    for (const raw of await listOverride()) {
+      const url = normalizeSocksUrl(raw);
+      if (url) urls.push(url);
+    }
+    return [...new Set(urls)];
+  }
   try {
     const response = await fetch(LIST_URL, { signal: AbortSignal.timeout(12_000) });
     if (!response.ok) return urls;
@@ -185,6 +220,7 @@ async function loadList(): Promise<string[]> {
 }
 
 function probe(proxy: string): Promise<boolean> {
+  if (probeOverride) return probeOverride(proxy);
   return new Promise((resolve) => {
     const child = spawn(
       "curl",
@@ -304,11 +340,11 @@ export async function markSocksDead(proxy: string) {
     if (at < Date.now() || !socksUrlForDisk(key)) delete dead[key];
   }
   if (socksUrlForDisk(url)) dead[url] = until;
-  await writeFile(DEAD_FILE, JSON.stringify(dead), { encoding: "utf8", mode: 0o600 }).catch(
+  await writeFile(deadFile(), JSON.stringify(dead), { encoding: "utf8", mode: 0o600 }).catch(
     () => undefined,
   );
   const good = (await readGood()).filter((item) => item !== url);
-  await writeFile(GOOD_FILE, JSON.stringify(good), { encoding: "utf8", mode: 0o600 }).catch(
+  await writeFile(goodFile(), JSON.stringify(good), { encoding: "utf8", mode: 0o600 }).catch(
     () => undefined,
   );
 }

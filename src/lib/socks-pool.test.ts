@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
+  ageSocksCacheForTest,
+  markSocksDead,
   normalizeSocksUrl,
+  resetSocksPoolForTest,
   socksAfterRefresh,
   socksProbeCandidates,
   socksUrlForDisk,
   SOCKS_PROBE_URL,
+  takeSocks,
 } from "./socks-pool.server.ts";
 
 test("normalizeSocksUrl accepts host:port and socks5 URLs", () => {
@@ -96,6 +103,67 @@ test("env fallback still honors a disk cooldown for a public proxy", () => {
     }),
     [],
   );
+});
+
+test("takeSocks keeps a credentialed cooldown across refresh and a rowless fallback", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "velo-socks-"));
+  const previous = {
+    state: process.env.VELO_SOCKS_STATE_DIR,
+    proxy: process.env.VELO_SOCKS_PROXY,
+    all: process.env.ALL_PROXY,
+  };
+  process.env.VELO_SOCKS_STATE_DIR = dir;
+  delete process.env.VELO_SOCKS_PROXY;
+  delete process.env.ALL_PROXY;
+  const probed: string[] = [];
+  try {
+    resetSocksPoolForTest({
+      list: async () => ["user:secret@10.0.0.1:1080"],
+      probe: async (url) => {
+        probed.push(url);
+        return true;
+      },
+    });
+    const first = await takeSocks(1);
+    assert.deepEqual(first, ["socks5h://user:secret@10.0.0.1:1080"]);
+    await markSocksDead(first[0]);
+    probed.length = 0;
+    ageSocksCacheForTest(31_000);
+    assert.deepEqual(await takeSocks(1), []);
+    assert.equal(probed.length, 0);
+    const deadFile = await readFile(join(dir, "velo-socks-dead.json"), "utf8");
+    assert.equal(deadFile.includes("secret"), false);
+    assert.equal(deadFile.includes("user"), false);
+
+    // Probe failed, so the env proxy has no pool row and is handed out as the fallback.
+    resetSocksPoolForTest({
+      list: async () => [],
+      probe: async (url) => {
+        probed.push(url);
+        return false;
+      },
+    });
+    probed.length = 0;
+    process.env.VELO_SOCKS_PROXY = "user:secret@10.9.8.7:1080";
+    const fallback = await takeSocks(1);
+    assert.deepEqual(fallback, ["socks5h://user:secret@10.9.8.7:1080"]);
+    await markSocksDead(fallback[0]);
+    probed.length = 0;
+    ageSocksCacheForTest(31_000);
+    assert.deepEqual(await takeSocks(1), []);
+    assert.equal(probed.length, 0);
+    const deadAgain = await readFile(join(dir, "velo-socks-dead.json"), "utf8");
+    assert.equal(deadAgain.includes("secret"), false);
+  } finally {
+    resetSocksPoolForTest();
+    if (previous.state === undefined) delete process.env.VELO_SOCKS_STATE_DIR;
+    else process.env.VELO_SOCKS_STATE_DIR = previous.state;
+    if (previous.proxy === undefined) delete process.env.VELO_SOCKS_PROXY;
+    else process.env.VELO_SOCKS_PROXY = previous.proxy;
+    if (previous.all === undefined) delete process.env.ALL_PROXY;
+    else process.env.ALL_PROXY = previous.all;
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("SOCKS health probe hits googlevideo, not youtube.com", () => {
