@@ -3,14 +3,18 @@
  * contract is testable against a real schema.
  *
  * Security shape (see sign-in-link-policy for who may mint):
- * - Minting creates/touches the account row but must NOT grant
- *   proof-of-ownership: `emailVerified` stays false until a human redeems a
- *   minted token. An account-takeover primitive must not be able to pre-verify
- *   an address — that flag is exactly what Better Auth account linking trusts.
+ * - Copy-paste links NEVER write the `emailVerified` flag — not at mint,
+ *   not at redeem. That flag is exactly what `operatorGate` and Better Auth
+ *   account linking trust, and possession of a copy-paste token proves
+ *   nothing about mailbox ownership (Devin PR-review P1: a minted token that
+ *   returns to the caller, spent against an allowlisted address, must never
+ *   promote an existing unverified account to operator). Only a real
+ *   mailbox-delivered verification flow may set that flag.
+ * - Minting creates/touches the account row only; existing accounts keep
+ *   whatever verification state they already have.
  * - Only the SHA-256 token hash is stored; minting replaces any previous token
  *   for the address (single live link per address).
- * - Redeeming is single-use, expiry-checked, and flips `emailVerified` for the
- *   bound address only.
+ * - Redeeming is single-use and expiry-checked and returns the bound address.
  */
 import { randomBytes } from "node:crypto";
 
@@ -69,12 +73,6 @@ export async function spendLinkTokenByEmail(sql: LinkSql, tokenHash: string): Pr
   await q(sql, 'delete from "verification" where value = $1', [tokenHash]);
   return { email };
 }
+// NOTE: intentionally NO `emailVerified` writer lives in this module. See the
+// module security contract above — copy-paste links never verify an address.
 
-/** Proof-of-ownership, granted only by a successful redeem (never by minting). */
-export async function markEmailVerifiedByLinkEmail(sql: LinkSql, email: string): Promise<void> {
-  await q(
-    sql,
-    'update "user" set "emailVerified" = true where email = $1 and "emailVerified" = false',
-    [email],
-  );
-}

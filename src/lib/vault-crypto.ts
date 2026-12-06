@@ -68,19 +68,25 @@ const cookieKeyGlobal = globalThis as typeof globalThis & { __veloCookieKey__?: 
  *                              without introducing a workspace secret — the
  *                              same contract the proxy vault has. globalThis
  *                              keeps the key stable across HMR re-evals.
- *   unset + shared database + production -> REFUSE to store live Google
- *                              credentials unencrypted; the caller must set
- *                              a workspace key (CWE-312 fail-closed).
+ *   unset + shared database -> REFUSE in every environment, not just
+ *                              production: a process-local random key would
+ *                              leave the saved envelope unreadable to every
+ *                              OTHER process sharing that database
+ *                              (restarted dev server, second worker — Devin
+ *                              PR-review P2). The caller must configure a
+ *                              stable workspace key (CWE-312 fail-closed).
  * Legacy plaintext rows kept their pass-through read in every mode.
  */
 function resolveKey(): Buffer {
   const secret = process.env.VELO_VAULT_KEY?.trim();
   if (secret) return keyFromSecret(secret);
-  if (isSharedDatabase() && process.env.NODE_ENV === "production") {
+  if (isSharedDatabase()) {
     throw new VaultKeyError(
-      "VELO_VAULT_KEY is required in production with a shared database — live Google session cookies cannot be stored unencrypted. Set VELO_VAULT_KEY (32-byte base64/hex key or any strong secret).",
+      "VELO_VAULT_KEY is required whenever a shared database is configured — a process-local key would make saved YouTube sessions unreadable to every other process. Set VELO_VAULT_KEY (32-byte base64/hex key or any strong secret).",
     );
   }
+  // The fallback below is ONLY for the embedded PGLite database, which lives
+  // and dies with this process — never for a shared/persistent store.
   cookieKeyGlobal.__veloCookieKey__ ??= randomBytes(32);
   return cookieKeyGlobal.__veloCookieKey__;
 }

@@ -150,12 +150,20 @@ test("without VELO_VAULT_KEY on an embedded database the jar is still encrypted 
   assert.ok(!envelope.includes("test-sid-value"));
 });
 
-test("without VELO_VAULT_KEY a shared production database refuses to store cookies", () => {
+test("without VELO_VAULT_KEY a shared database refuses to store cookies in EVERY environment", () => {
   delete process.env.VELO_VAULT_KEY;
   delete process.env.BETTER_AUTH_SECRET;
-  process.env.NODE_ENV = "production";
   process.env.DATABASE_URL = "postgres://shared-neon.example/db";
-  assert.throws(() => encryptCookies(JAR), /VELO_VAULT_KEY.*production|Set VELO_VAULT_KEY/i);
+  // A process-local random key would make the saved envelope unreadable for
+  // every OTHER process sharing that database — including a restarted dev
+  // server — so the stable-key requirement does not depend on NODE_ENV
+  // (Devin PR-review P2).
+  process.env.NODE_ENV = "production";
+  assert.throws(() => encryptCookies(JAR), /VELO_VAULT_KEY/);
+  process.env.NODE_ENV = "development";
+  assert.throws(() => encryptCookies(JAR), /VELO_VAULT_KEY/);
+  delete process.env.NODE_ENV; // CI / test runners with a real database too
+  assert.throws(() => encryptCookies(JAR), /VELO_VAULT_KEY/);
   // Readability of legacy plaintext rows is unaffected by the write-side gate.
   assert.equal(decryptCookies(JAR), JAR);
 });

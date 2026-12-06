@@ -133,9 +133,10 @@ export const redeemSignInLink = createServerFn({ method: "POST" })
     `;
     const user = users[0];
     if (!user) throw new Error("No account for that sign-in link.");
-    // A successful redeem is the one moment the token proves ownership.
-    const { markEmailVerifiedByLinkEmail } = await import("@/lib/sign-in-link-store.server");
-    await markEmailVerifiedByLinkEmail(sql, email);
+    // A redeem grants a SESSION and nothing else: the token comes back to the
+    // caller instead of a mailbox, so it must never flip `emailVerified` —
+    // that flag is operator-gate/account-linking trust and only real
+    // mailbox-delivered verification may set it (Devin PR-review P1).
     const sessionId = randomBytes(16).toString("hex");
     const sessionToken = randomBytes(32).toString("hex");
     await sql`

@@ -74,10 +74,18 @@ async function maybeSweep(store: ProxyDatabase, now: number): Promise<void> {
 }
 
 /**
- * Spend `cost` from the shared bucket for `key`. The row is locked FOR UPDATE
- * inside the transaction, so two instances never double-spend; the outcome is
- * byte-identical to the previous in-memory implementation.
+ * Initialize the row with conflict handling BEFORE locking it. `select … for
+ * update` cannot lock a missing row, so two connections that both observe a
+ * cold key otherwise race their inserts and the loser dies with 23505 — an
+ * HTTP 500 for a request that had full capacity available (Devin PR-review
+ * P2). `insert … on conflict (key)` is itself atomic, so exactly one caller
+ * creates the row and every loser's no-op update resolves the clash; the
+ * subsequent FOR UPDATE then always sees a lockable row. On conflict we point
+ * `updated_at` at its existing value so the refill math keeps the row's real
+ * last-touched time.
  */
+const INITIALIZE_ROW = "insert into velo_quota_state (key, plan, tokens, updated_at, spends) values ($1, $2, $3, $4, $5::jsonb) on conflict (key) do update set updated_at = velo_quota_state.updated_at";
+
 export async function takeTokensShared(
   key: string,
   plan: QuotaPlan,
@@ -88,11 +96,21 @@ export async function takeTokensShared(
   const store = await getStore(database);
   await maybeSweep(store, now);
   return store.transaction(async (transaction) => {
+    await transaction.query(INITIALIZE_ROW, [
+      key,
+      plan.name,
+      plan.capacity,
+      new Date(now),
+      JSON.stringify([] as Bucket["spends"]),
+    ]);
     const existing = await transaction.query<{ tokens: number; updated_at: Date; spends: unknown }>(
       "select tokens, updated_at, spends from velo_quota_state where key = $1 for update",
       [key],
     );
     const row = existing.rows[0];
+    // The upsert guarantees the row; an interleaved sweep (it only sheds rows
+    // idle beyond any plan window) is the sole way none exists — fall back to
+    // a fresh bucket and re-initialize.
     const bucket: Bucket = row
       ? {
           tokens: Number(row.tokens),
@@ -107,10 +125,13 @@ export async function takeTokensShared(
         [key, bucket.tokens, new Date(bucket.updatedAt), JSON.stringify(bucket.spends)],
       );
     } else {
-      await transaction.query(
-        "insert into velo_quota_state (key, plan, tokens, updated_at, spends) values ($1, $2, $3, $4, $5::jsonb)",
-        [key, plan.name, bucket.tokens, new Date(bucket.updatedAt), JSON.stringify(bucket.spends)],
-      );
+      await transaction.query(INITIALIZE_ROW, [
+        key,
+        plan.name,
+        bucket.tokens,
+        new Date(bucket.updatedAt),
+        JSON.stringify(bucket.spends),
+      ]);
     }
     return outcome;
   });

@@ -44,7 +44,15 @@ function poolExecutor(client: PoolClient): ProxyQueryExecutor {
 async function neonDatabase(databaseUrl: string): Promise<ProxyDatabase> {
   if (poolGlobal.__veloProxyPool__ === undefined) {
     const { Pool } = await import("pg");
-    poolGlobal.__veloProxyPool__ = new Pool({ connectionString: databaseUrl });
+    const pool = new Pool({ connectionString: databaseUrl });
+    // Neither Better Auth nor Kysely attaches an `error` listener to a pool
+    // handed to them, and an idle client dropped by the provider emits one.
+    // Unhandled, that is a process-level crash for what the pool would
+    // otherwise replace on the next checkout — same guard as src/lib/db.ts.
+    pool.on("error", (err) => {
+      console.error("[proxy-db] idle client error", err);
+    });
+    poolGlobal.__veloProxyPool__ = pool;
   }
   const pool = poolGlobal.__veloProxyPool__;
   return {
