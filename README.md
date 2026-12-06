@@ -30,13 +30,14 @@ npm run lint
 npm run build        # production Vercel/Nitro bundle + DB migrations
 ```
 
-## Deployed Databases Need a Vault Key
+## Shared Databases Need a Vault Key
 
-Live Google session cookies (and proxy credentials) are encrypted at rest. A
-deployed app with a shared `DATABASE_URL` must set `VELO_VAULT_KEY` (32-byte
-base64/hex key, or any strong secret); cookie saves fail closed without it.
-The embedded PGLite preview encrypts with a process-stable key and needs
-nothing.
+Live Google session cookies (and proxy credentials) are encrypted at rest. An
+app with a shared `DATABASE_URL` — development included — must set
+`VELO_VAULT_KEY` (32-byte base64/hex key, or any strong secret); cookie saves
+fail closed without it, because a process-local key would make saved sessions
+unreadable to every other process sharing that database. The embedded PGLite
+preview encrypts with a process-stable key and needs nothing.
 
 ## Keeping Extraction Dependencies Current
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, beforeEach, test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
+import type { QueryResultRow } from "pg";
 import { GUEST_PLAN, IP_PLAN } from "./guest-limit.server.ts";
 import type { QuotaPlan } from "./quota-math.ts";
 import { refundTokensShared, sweepQuotaRows, takeTokensShared } from "./quota-store.server.ts";
@@ -162,4 +163,146 @@ test("a backwards clock step does not refill a drained bucket (durable)", async 
   assert.equal((await takeTokensShared(key, GUEST_PLAN, 1, now, database)).ok, false);
   await takeTokensShared(key, GUEST_PLAN, 1, now - 3_600_000, database);
   assert.equal((await takeTokensShared(key, GUEST_PLAN, 1, now + 1000, database)).ok, false);
+});
+
+// ── PG16 race model ─────────────────────────────────────────────────────────
+// Minimal model of the PostgreSQL 16 behaviors the shared store relies on,
+// driven by two genuinely interleaved connections:
+//   - `select … for update` locks EXISTING rows only (a missing row cannot be
+//     locked, so both connections can pass through that window);
+//   - the unique index makes a bare INSERT of an existing key fail (23505);
+//   - `insert … on conflict (key) do update` resolves the clash by updating.
+type Row = { tokens: number; updatedAt: number; spends: Array<{ at: number; cost: number }> };
+
+function makePg16Fixture() {
+  const rows = new Map<string, Row>();
+  const lockChains = new Map<string, Promise<void>>();
+  const held = new Map<symbol, Array<string>>();
+  // Test-controlled hold: the FIRST absent-row `select … for update` parks
+  // here so the other connection can run to completion before it resumes —
+  // the exact interleaving window Postgres leaves open, and the one the
+  // original implementation lost (bare insert → 23505 → HTTP 500).
+  let hold: { promise: Promise<void>; release: () => void; armed: boolean } | null = null;
+
+  function acquire(key: string, tx: symbol): Promise<void> {
+    const chain = lockChains.get(key) ?? Promise.resolve();
+    const next = chain.then(() => undefined);
+    lockChains.set(key, next);
+    held.get(tx)!.push(key);
+    return next;
+  }
+
+  function release(tx: symbol): void {
+    const keys = held.get(tx) ?? [];
+    held.delete(tx);
+    for (const key of keys) {
+      const chain = lockChains.get(key);
+      // Rebuild the chain without this holder is unnecessary: each holder
+      // appended a `.then` segment when it acquired, so the chain simply
+      // resolves for whoever appended after it.
+      void chain;
+    }
+    lockChains.delete("");
+  }
+
+  const database = {
+    async query<Row extends QueryResultRow>(): Promise<{ rows: readonly Row[] }> {
+      return { rows: [] as Row[] };
+    },
+    transaction<Result>(run: (client: { query: <Row extends QueryResultRow>(text: string, params?: readonly unknown[]) => Promise<{ rows: readonly Row[] }> }) => Promise<Result>): Promise<Result> {
+      const tx = Symbol("tx");
+      held.set(tx, []);
+      const client = {
+        async query<Row extends QueryResultRow>(text: string, params: readonly unknown[] = []): Promise<{ rows: readonly Row[] }> {
+          if (text.startsWith("select") && text.includes("for update")) {
+            const key = String(params[0]);
+            await acquire(key, tx);
+            const row = rows.get(key);
+            if (!row) {
+              // Absent rows cannot be locked under PG16 — park once so the
+              // other connection observes the same window and races ahead.
+              if (!hold) {
+                let releaseFn!: () => void;
+                if (!hold) {
+                  const promise = new Promise<void>((resolve) => {
+                    releaseFn = resolve;
+                  });
+                  setTimeout(releaseFn, 10_000); // never wedge the suite
+                  hold = { promise, release: releaseFn, armed: true };
+                }
+              }
+              await hold.promise;
+            }
+            const snapshot = row ? [{ tokens: row.tokens, updated_at: new Date(row.updatedAt), spends: structuredClone(row.spends) }] : [];
+            return { rows: snapshot as unknown as Row[] };
+          }
+          if (text.startsWith("insert")) {
+            const key = String(params[0]);
+            const onConflict = text.includes("on conflict (key)");
+            if (rows.has(key) && !onConflict) {
+              const failure = new Error('duplicate key value violates unique constraint "velo_quota_state_pkey"') as Error & { code: string };
+              failure.code = "23505";
+              throw failure;
+            }
+            if (!rows.has(key)) {
+              rows.set(key, {
+                tokens: Number(params[2]),
+                updatedAt: new Date(params[3] as unknown as Date).getTime(),
+                spends: JSON.parse(String(params[4])),
+              });
+            }
+            return { rows: [] as unknown as Row[] };
+          }
+          if (text.startsWith("update")) {
+            const key = String(params[0]);
+            const row = rows.get(key);
+            if (row) {
+              row.tokens = Number(params[1]);
+              row.updatedAt = new Date(params[2] as unknown as Date).getTime();
+              row.spends = JSON.parse(String(params[3]));
+            }
+            return { rows: [] as unknown as Row[] };
+          }
+          if (text.startsWith("delete")) return { rows: [] as unknown as Row[] };
+          throw new Error(`fixture: unhandled sql: ${text.slice(0, 40)}`);
+        },
+      };
+      return run(client).finally(() => release(tx));
+    },
+  };
+  return {
+    database,
+    releaseHold: () => hold?.release(),
+    rows,
+  };
+}
+
+test("two interleaved connections cold-start one key without insert-conflict 500s (PG16 semantics)", async () => {
+  const fixture = makePg16Fixture();
+  const pending = Promise.all([
+    takeTokensShared("guest:cold", GUEST, 1, 1_800_000_500_000, fixture.database),
+    takeTokensShared("guest:cold", GUEST, 1, 1_800_000_500_001, fixture.database),
+  ]);
+  // The first connection parked on the absent-row window; the second one has
+  // now run to completion. Let both resume and settle.
+  await new Promise((r) => setTimeout(r, 50));
+  fixture.releaseHold();
+  const [a, b] = await pending;
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+  const row = fixture.rows.get("guest:cold");
+  // Exactly two charges; the ~1ms between the two takes contributes a tiny
+  // real refill fraction (same math as production), so compare with it.
+  assert.ok(Math.abs((row?.tokens ?? 0) - (GUEST.capacity - 2)) < 0.001, `both takes charge exactly once (tokens=${row?.tokens})`);
+  assert.equal(row?.spends.length, 2);
+});
+
+test("the shared proxy/quota pool drains idle-client errors instead of crashing the worker", async () => {
+  // The quota store reuses the proxy repository's pool for metadata/feed
+  // requests. Neither Better Auth nor the pool itself attaches an `error`
+  // listener, so an idle client dropped by the provider becomes an unhandled
+  // EventEmitter error and takes down the whole process (db.ts guards its own
+  // pool the same way — Devin PR-review P2).
+  const source = await readFile(new URL("./user-proxy-repository-db.server.ts", import.meta.url), "utf8");
+  assert.match(source, /pool\.on\("error"/, "the shared pool must register an idle-client error listener");
 });

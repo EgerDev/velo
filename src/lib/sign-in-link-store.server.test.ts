@@ -5,7 +5,6 @@ import { createHash } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import {
   createUserRowForLinkEmail,
-  markEmailVerifiedByLinkEmail,
   spendLinkTokenByEmail,
   storeLinkToken,
 } from "./sign-in-link-store.server.ts";
@@ -67,18 +66,22 @@ test("the minted token is stored hashed, single-use per address, and expires", a
   assert.equal(after.rows[0]?.value, hash("token-hex-2"));
 });
 
-test("redeeming spends the token and PROVES ownership by marking the email verified", async () => {
+test("redeeming spends the token and NEVER touches the verification boundary", async () => {
+  // A copy-paste link proves possession of the token, nothing more. The
+  // `emailVerified` flag is exactly what operator gates and Better Auth
+  // account linking trust — mint/redeem must never set it (Devin PR review
+  // P1: allowlisted redemption + VELO_ADMIN_EMAILS would otherwise promote an
+  // unverified account to operator without mailbox access).
   const db = await fixture();
   await createUserRowForLinkEmail(db, EMAIL, "link-owner");
   await storeLinkToken(db, EMAIL, hash("spend-me"));
   const spent = await spendLinkTokenByEmail(db, hash("spend-me"));
   assert.deepEqual(spent, { email: EMAIL });
-  await markEmailVerifiedByLinkEmail(db, EMAIL);
   const user = await db.query<{ "emailVerified": boolean }>(
     'select "emailVerified" from "user" where email = $1',
     [EMAIL],
   );
-  assert.equal(user.rows[0]?.["emailVerified"], true);
+  assert.equal(user.rows[0]?.["emailVerified"], false, "mint/redeem never verifies");
   // Single-use: a second redeem of the same token finds nothing.
   const replay = await spendLinkTokenByEmail(db, hash("spend-me"));
   assert.equal(replay, null);
@@ -97,19 +100,18 @@ test("redeeming an expired or foreign token finds nothing", async () => {
   assert.equal(expired, null);
 });
 
-test("a token is bound to its address: redeeming the right token only verifies that address", async () => {
+test("a token is bound to its address and no redemption path verifies anyone", async () => {
   const db = await fixture();
   await createUserRowForLinkEmail(db, EMAIL, "link-owner");
   await createUserRowForLinkEmail(db, OTHER, "somebody-else");
   await storeLinkToken(db, OTHER, hash("token-for-other"));
   const spent = await spendLinkTokenByEmail(db, hash("token-for-other"));
   assert.deepEqual(spent, { email: OTHER });
-  await markEmailVerifiedByLinkEmail(db, OTHER);
   const owners = await db.query<{ email: string; "emailVerified": boolean }>(
     'select email, "emailVerified" from "user" where email in ($1, $2) order by email',
     [EMAIL, OTHER],
   );
   const verified = Object.fromEntries(owners.rows.map((row) => [row.email, row["emailVerified"]]));
-  assert.equal(verified[OTHER], true);
-  assert.equal(verified[EMAIL], false, "minting alone never verifies");
+  assert.equal(verified[OTHER], false);
+  assert.equal(verified[EMAIL], false, "mint/redeem never verifies either address");
 });
