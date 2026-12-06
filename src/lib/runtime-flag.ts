@@ -18,3 +18,8 @@ export function isNodeRuntime(processRef?: unknown): boolean {
   const versions = (ref as { versions?: { node?: unknown } }).versions;
   return typeof versions?.node === "string";
 }
+
+/** PGLite boots on the Node server even while BotGuard has bound `globalThis.window`. */
+export function shouldEagerBootPglite(nodeRuntime: boolean, source: "neon" | "pglite"): boolean {
+  return nodeRuntime && source === "pglite";
+}

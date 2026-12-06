@@ -1,5 +1,5 @@
 import { pendingMigrations } from "../../scripts/migration-plan.mjs";
-import { isNodeRuntime } from "./runtime-flag.ts";
+import { isNodeRuntime, shouldEagerBootPglite } from "./runtime-flag.ts";
 
 /** Which database backend is active. */
 export type DbSource = "neon" | "pglite";
@@ -237,12 +237,12 @@ export function ensureDbReady(): Promise<void> {
   return getSql().then(() => undefined);
 }
 
-// Server-only eager start: kick PGLite bootstrap as soon as this module loads in
-// Node. Client bundles never hit this path (`getSql` throws in the browser).
+// Server-only eager start. Key off the Node runtime, not window's absence:
+// BotGuard binds globalThis.window across awaits (see runtime-flag.ts).
 const globalBoot = globalThis as typeof globalThis & {
   __pgBootstrapPromise__?: Promise<void>;
 };
-if (typeof window === "undefined" && dbSource === "pglite") {
+if (shouldEagerBootPglite(isNodeRuntime(), dbSource)) {
   globalBoot.__pgBootstrapPromise__ ??= ensureDbReady().catch((err) => {
     globalBoot.__pgBootstrapPromise__ = undefined;
     console.error("[db] PGLite bootstrap failed:", err);

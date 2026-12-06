@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import {
   MAX_YTDLP,
   acquireYtdlpSlot,
+  ensureMuxCacheDir,
   isQueueError,
   mediaFileResponse,
   muxCacheGet,
@@ -14,6 +15,14 @@ import {
   wipeMuxCache,
   ytdlpSlotSnapshot,
 } from "./download-pool.server.ts";
+
+test("mux cache directory failure is reported and not swallowed", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "velo-mux-fail-"));
+  const blocker = join(dir, "not-a-directory");
+  await writeFile(blocker, "x");
+  await assert.rejects(() => ensureMuxCacheDir(join(blocker, "child")));
+  await rm(dir, { recursive: true, force: true });
+});
 
 test("queue error is classified", () => {
   assert.equal(isQueueError(queueError()), true);

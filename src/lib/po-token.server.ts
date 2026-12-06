@@ -80,14 +80,14 @@ function unbindBgWindow() {
 // window/self/document for the whole duration of fn(), and fn() awaits real
 // async work (BotGuardClient.create/snapshot, WebPoMinter.create/mint). Any
 // unrelated task interleaving on the event loop during those awaits sees
-// `typeof window !== "undefined"` and can take browser branches or trip
-// server-only guards (e.g. a concurrent first getSql()). The bind cannot be
-// narrowed to just the synchronous VM call: the obfuscated BotGuard program
-// also reads these globals from its own async continuations, so narrowing is
-// only falsifiable at runtime against live YouTube. The real fix — running
-// the minter in an isolated vm/worker context so globalThis is never mutated
-// on the request event loop — is deferred until it can be designed and
-// soak-tested; mint correctness outweighs this intermittent window.
+// `typeof window !== "undefined"`. getSql() does not: it uses isNodeRuntime()
+// (runtime-flag.ts), and the eager PGLite boot must do the same. The bind
+// cannot be narrowed to the synchronous VM call: the obfuscated BotGuard
+// program also reads these globals from its own async continuations, so
+// narrowing is only falsifiable at runtime against live YouTube. The real
+// fix — an isolated worker so globalThis is never mutated on the request
+// event loop — stays deferred until it can be soak-tested. Mint correctness
+// outweighs this intermittent window.
 function withBgWindow<T>(fn: () => Promise<T>): Promise<T> {
   const run = bindChain.then(async () => {
     bindBgWindow();

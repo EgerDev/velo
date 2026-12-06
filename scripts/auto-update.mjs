@@ -137,6 +137,16 @@ const npm = (argv, opts) =>
     ? run(process.execPath, [npmExec, ...argv, "--no-audit", "--no-fund"], opts)
     : run("npm", [...argv, "--no-audit", "--no-fund"], opts);
 
+/** Quiet install that still prints npm's stderr when the command fails. */
+async function npmOk(argv) {
+  const result = await npm(argv, { quiet: true });
+  if (!result.ok) {
+    const detail = (result.stderr || result.output || "").trim();
+    if (detail) console.error(detail.slice(-4000));
+  }
+  return result.ok;
+}
+
 // Same interpreter the app uses (src/lib/ytdlp-auth.ts pythonBin), so the
 // updater upgrades the yt-dlp the server actually imports.
 const PYTHON = process.env.VELO_PYTHON?.trim() || process.env.PYTHON_BIN?.trim() || "python3";
@@ -388,7 +398,7 @@ async function main() {
     const held = new Map();
     const batch = await attempt(
       `in-range batch: ${names.join(", ")}`,
-      async () => (await npm(["update", ...names], { quiet: true })).ok,
+      async () => npmOk(["update", ...names]),
     );
     if (!batch.kept) {
       // One bad release must not hold back the rest, so retry against the
@@ -398,7 +408,7 @@ async function main() {
         const groupNames = group.map((s) => s.name);
         const one = await attempt(
           groupNames.join(", "),
-          async () => (await npm(["update", ...groupNames], { quiet: true })).ok,
+          async () => npmOk(["update", ...groupNames]),
         );
         if (!one.kept) for (const name of groupNames) held.set(name, `${one.failed} failed`);
       }
@@ -420,7 +430,7 @@ async function main() {
   for (const step of plan.rangeBumps) {
     const one = await attempt(`${step.name} ${step.spec} -> ${step.nextSpec}`, async () => {
       writeSpec(step.block, step.name, /** @type {string} */ (step.nextSpec));
-      return (await npm(["install"], { quiet: true })).ok;
+      return npmOk(["install"]);
     });
     report.push(
       one.kept

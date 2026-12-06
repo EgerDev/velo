@@ -13,7 +13,7 @@ import { markSocksDead, markSocksGood, releaseSocks, takeSocks } from "@/lib/soc
 import { ytdlpJsonToFormats, type YtDlpJsonFormat } from "@/lib/ytdlp-formats";
 import type { VideoFormat } from "@/lib/youtube";
 import { acquireYtdlpSlot } from "@/lib/download-pool.server";
-import { mapYtdlpExit, pythonBin } from "@/lib/ytdlp-auth";
+import { mapYtdlpExit, METADATA_PROBE_CLIENTS, pythonBin } from "@/lib/ytdlp-auth";
 import { JSON_STDOUT_MAX } from "@/lib/ytdlp-proc.server";
 import { attemptYtdlpMetadataLadder } from "@/lib/ytdlp-meta-routing";
 
@@ -96,7 +96,7 @@ export async function fetchSubtitlesViaYtdlp(opts: {
     const { sanitizeSubLang, subLangsArg } = await import("@/lib/ytdlp-subs");
     const subLang = sanitizeSubLang(opts.tlang || opts.lang);
     const subLangs = subLangsArg(opts.lang, opts.tlang);
-    const clients = ["web_embedded", "tv_simply"];
+    const clients = METADATA_PROBE_CLIENTS;
 
     // The operator's proxy rides first, then the free stage (runHops).
     const { userProxyLadderSafe } = await import("@/lib/user-proxy.server");
@@ -201,7 +201,7 @@ async function listYtdlpFormatsOnce(id: string): Promise<VideoFormat[]> {
       ytdlpFamilyArgs: familyArgs,
     } = await import("@/lib/ytdlp-auth");
     const { THROTTLE_FLAGS } = await import("@/lib/throttle");
-    const clients = ["web_embedded", "tv_simply"];
+    const clients = METADATA_PROBE_CLIENTS;
 
     // Same first-hop rule as the download ladder: the operator's proxy before
     // any free-SOCKS hop, so formats/captions do not fail on a blocked origin

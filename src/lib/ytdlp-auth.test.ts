@@ -19,17 +19,12 @@ import {
   ytdlpHeaderArgs,
   ytdlpImpersonateArgs,
   YTDLP_DEPRECATED_HEADERS,
-  YTDLP_CLIENT_EXTRACT,
   parseYtdlpLog,
   ytdlpWorkingCommand,
-  YTDLP_WORKING_EXAMPLE,
-  YTDLP_EXTRACTOR_LAYERS,
-  YTDLP_EXTRACTOR_ARGS,
-  YTDLP_PLAYER_CLIENTS,
-  YOUTUBE_ALT_APIS,
   GUEST_CLIENTS,
+  METADATA_PROBE_CLIENTS,
+  SOCKS_CLIENTS,
   resolvePlayerClient,
-  PO_TOKEN_STEPS,
   ytdlpFamilyArgs,
   classifyYtdlpFailure,
   formatYtdlpFailure,
@@ -70,17 +65,16 @@ test("metadata requests receive the imported YouTube session", () => {
 
 test("anonymous downloads try visionos first (guest dash/mux); android_vr aliases to web_embedded", () => {
   assert.equal(ytdlpClients(false)[0], "visionos");
-  assert.deepEqual([...GUEST_CLIENTS], ["visionos", "web_embedded", "tv_simply", "android"]);
+  assert.deepEqual(
+    [...GUEST_CLIENTS],
+    ["visionos", "tv_samsung", "web_embedded", "tv_simply", "android"],
+  );
   assert.ok(!(GUEST_CLIENTS as readonly string[]).includes("web_safari"));
   assert.ok(!(GUEST_CLIENTS as readonly string[]).includes("ios"));
   assert.equal(readCookieSession(""), null);
   assert.equal(resolvePlayerClient("android_vr"), "web_embedded");
   assert.equal(resolvePlayerClient("android_vr,web_embedded"), "web_embedded");
   assert.equal(resolvePlayerClient("android"), "android");
-  const vr = YTDLP_PLAYER_CLIENTS.find((row) => row.id === "android_vr");
-  assert.equal(vr?.pot, "alias");
-  assert.ok(YOUTUBE_ALT_APIS.some((row) => row.id === "tv_embedded"));
-  assert.ok(YOUTUBE_ALT_APIS.some((row) => row.id === "invidious" && /403/.test(row.note)));
   const argv = ytdlpArgv({
     dir: "/tmp/x",
     id: "jNQXAC9IVRw",
@@ -92,8 +86,17 @@ test("anonymous downloads try visionos first (guest dash/mux); android_vr aliase
   assert.equal(argv.includes("--impersonate"), true);
 });
 
+test("metadata probes use one client list", () => {
+  assert.deepEqual([...METADATA_PROBE_CLIENTS], ["web_embedded", "tv_simply", "tv_samsung"]);
+  for (const client of METADATA_PROBE_CLIENTS) {
+    assert.ok((SOCKS_CLIENTS as readonly string[]).includes(client), client);
+  }
+  assert.ok(!(METADATA_PROBE_CLIENTS as readonly string[]).includes("web_safari"));
+  assert.ok(!(METADATA_PROBE_CLIENTS as readonly string[]).includes("android"));
+});
+
 test("SOCKS hop uses web_embedded for 1080p and muxed 360", () => {
-  assert.equal(socksClientsForItag(137)[0], "web_embedded");
+  assert.deepEqual([...socksClientsForItag(137)], ["web_embedded", "tv_samsung"]);
   assert.ok(!socksClientsForItag(137).includes("mediaconnect"));
   assert.equal(socksClientsForItag(299)[0], "web_embedded");
   assert.equal(socksClientsForItag(18)[0], "web_embedded");
@@ -164,7 +167,7 @@ test("browser cookies never ride a SOCKS hop even when YTDLP_BROWSER is set", ()
 test("extractor-args stamp po_token and visitor_data; never use -u/-p", () => {
   const args = extractorArgs("mweb", "POTTOKEN", "visitorA");
   assert.match(args, /player_client=mweb/);
-  assert.match(args, /player_js_variant=main/);
+  assert.match(args, /player_js_variant=recommended/);
   assert.match(args, /fetch_pot=never/);
   assert.ok(!args.includes("use_ad_playback_context"));
   assert.match(args, /visitor_data=visitorA/);
@@ -191,7 +194,6 @@ test("extractor-args stamp po_token and visitor_data; never use -u/-p", () => {
   assert.ok(!argv.includes("--username"));
   assert.ok(!argv.join(" ").includes("visitor_data"), "cookies already carry visitor id");
   assert.equal(argv[argv.indexOf("-f") + 1], "18");
-  assert.ok(PO_TOKEN_STEPS.some((row) => row.step === "4 mint"));
 });
 
 test("never pass a global User-Agent; InnerTube already stamps per client", () => {
@@ -232,7 +234,7 @@ test("curl_cffi impersonate is chrome/safari on web clients, never android", () 
     impersonate: true,
   });
   assert.equal(android.includes("--impersonate"), false);
-  assert.ok(YTDLP_CLIENT_EXTRACT.some((row) => row.client === "web_embedded" && row.cookies));
+  assert.ok((SESSION_CLIENTS as readonly string[]).includes("web_embedded"));
 });
 
 test("deprecated --user-agent/--referer/--add-header are not used; --add-headers is", () => {
@@ -268,8 +270,6 @@ test("parses yt-dlp extract debug: clients, jsc/node, sabr, selected format", ()
   );
   assert.equal(android.sabr, true);
   assert.deepEqual(android.clients, ["android"]);
-  assert.ok(YTDLP_EXTRACTOR_LAYERS.some((row) => row.layer === "jsc"));
-  assert.ok(YTDLP_EXTRACTOR_LAYERS.some((row) => row.layer === "pot"));
 });
 
 test("working command matches argv and includes the zoo 1080 selector", () => {
@@ -291,9 +291,7 @@ test("working command matches argv and includes the zoo 1080 selector", () => {
   assert.equal(cmd.includes("--force-ipv4"), false);
   assert.match(cmd, /--check-formats/);
   assert.match(cmd, /jNQXAC9IVRw/);
-  assert.match(YTDLP_WORKING_EXAMPLE, /player_client=web_embedded/);
-  assert.match(YTDLP_WORKING_EXAMPLE, /--impersonate chrome/);
-  assert.equal(YTDLP_WORKING_EXAMPLE.includes("--force-ipv4"), false);
+  assert.match(cmd, /player_js_variant=recommended/);
 });
 
 test("cookies-from-browser only when YTDLP_BROWSER is a known browser", () => {
@@ -314,10 +312,11 @@ test("keeps = in visitor_data and does not pin fetch_pot without a token", () =>
   assert.match(loggedIn, /data_sync_id=104123\|\|/);
   assert.equal(poTokenArgs("android", "WEBPO"), "");
   assert.match(poTokenArgs("web_embedded", "WEBPO"), /web_embedded\.gvs\+WEBPO/);
-  assert.ok(YTDLP_EXTRACTOR_ARGS.some((row) => row.arg === "data_sync_id"));
-  assert.ok(
-    YTDLP_EXTRACTOR_ARGS.some((row) => row.arg === "fetch_pot" && /never iff/.test(row.use)),
-  );
+  assert.match(poTokenArgs("tv_samsung", "WEBPO"), /tv_samsung\.gvs\+WEBPO/);
+  assert.match(loggedIn, /player_js_variant=recommended/);
+  assert.match(loggedIn, /fetch_pot=never/);
+  const unstamped = extractorArgs("web_embedded", undefined, "visitor");
+  assert.ok(!unstamped.includes("fetch_pot=never"));
 });
 
 test("yt-dlp exit codes: SIGKILL/timeout is not a 403", () => {

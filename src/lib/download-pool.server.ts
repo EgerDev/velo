@@ -1,6 +1,8 @@
 /**
- * Caps yt-dlp/ffmpeg so a Grok sandbox cannot OOM when many people Save at once.
- * Same video:itag is coalesced and served from a short disk cache.
+ * Caps yt-dlp/ffmpeg so one process cannot OOM when many people Save at once.
+ * MAX_YTDLP is per process (one sandbox, or one Nitro isolate), not a cap
+ * across instances. Quota is the limit that is shared, and it lives in the database.
+ * Same video:itag is coalesced and served from a short disk cache in tmpdir.
  */
 import { createReadStream } from "node:fs";
 import { copyFile, mkdir, open, rm, stat, unlink } from "node:fs/promises";
@@ -181,13 +183,23 @@ export async function muxCacheGet(id: string, itag: number): Promise<FileHit | n
   }
 }
 
+export async function ensureMuxCacheDir(dir = CACHE_DIR): Promise<void> {
+  try {
+    await mkdir(dir, { recursive: true });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[velo] mux cache mkdir failed (${dir}): ${message}`);
+    throw err;
+  }
+}
+
 export async function muxCachePut(
   id: string,
   itag: number,
   srcPath: string,
   filename: string,
 ): Promise<FileHit> {
-  await mkdir(CACHE_DIR, { recursive: true });
+  await ensureMuxCacheDir();
   const info = await stat(srcPath);
   // Drop our own previous row BEFORE evicting: re-saving an already-cached
   // video is a replacement, and counting it as an insert evicted an unrelated
