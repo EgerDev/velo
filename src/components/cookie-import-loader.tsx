@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { ChevronDown, Cookie, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -25,13 +25,19 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
   const clear = useCookieStore((state) => state.clear);
   const setRaw = useCookieStore((state) => state.setRaw);
   const [expanded, setExpanded] = useState(false);
-  const [pendingImport, setPendingImport] = useState<PendingCookieImport | null>(null);
+  const [pendingImport, setPendingImport] = useState<
+    (PendingCookieImport & { accountId: string | null }) | null
+  >(null);
+  const nextImportId = useRef(0);
+  const [vaultRead, setVaultRead] = useState<{ accountId: string; ok: boolean } | null>(null);
+  const [readAttempt, setReadAttempt] = useState(0);
 
   // Keyed on the id, not the user object: a new object identity per render
   // would re-run this, and each run clears the jar and reloads the vault.
   const userId = user?.id;
   useEffect(() => {
     scrubCookiePersist();
+    setVaultRead(null);
     if (isPending) return;
     if (!userId) {
       clear();
@@ -43,12 +49,15 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
       .then((row) => {
         if (cancelled) return;
         if (row?.cookies) setRaw(row.cookies);
+        setVaultRead({ accountId: userId, ok: true });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setVaultRead({ accountId: userId, ok: false });
+      });
     return () => {
       cancelled = true;
     };
-  }, [userId, isPending, clear, setRaw]);
+  }, [userId, isPending, readAttempt, clear, setRaw]);
 
   useEffect(() => {
     if (revealSignal > 0) setExpanded(true);
@@ -62,16 +71,27 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
       const data = event.data as { source?: string; type?: string; netscape?: string } | null;
       if (data?.source !== "velo-extension" || data.type !== "velo-youtube-cookies") return;
       if (typeof data.netscape !== "string") return;
-      setPendingImport({ id: Date.now(), text: data.netscape, source: "the Velo extension" });
+      if (!isPending && !userId) return;
+      setPendingImport({
+        id: ++nextImportId.current,
+        accountId: userId ?? null,
+        text: data.netscape,
+        source: "the Velo extension",
+      });
       setExpanded(true);
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, []);
+  }, [isPending, userId]);
 
   useEffect(() => {
-    if (!isPending && !user) setPendingImport(null);
-  }, [isPending, user]);
+    if (isPending) return;
+    setPendingImport((pending) => {
+      if (!userId || !pending) return null;
+      if (pending.accountId === null) return { ...pending, accountId: userId };
+      return pending.accountId === userId ? pending : null;
+    });
+  }, [isPending, userId]);
 
   if (isPending) {
     return <div className="panel mt-8 h-14 animate-pulse" />;
@@ -106,7 +126,7 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
           <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-fg">
             <Cookie className="size-4 text-subtle" />
             YouTube session
-            {count > 0 ? (
+            {vaultRead?.accountId === user.id && count > 0 ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success/15 px-2 py-0.5 font-mono text-[11px] font-medium text-success">
                 <span className="size-1.5 rounded-full bg-success" />
                 {count} cookies
@@ -123,6 +143,25 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
     );
   }
 
+  if (vaultRead?.accountId !== user.id) {
+    return (
+      <div id="session-cookies" className="panel mt-8 px-4 py-3 text-xs text-muted" aria-busy="true">
+        Loading saved YouTube credentials…
+      </div>
+    );
+  }
+
+  if (!vaultRead.ok) {
+    return (
+      <div id="session-cookies" className="panel mt-8 flex items-center gap-3 px-4 py-3 text-xs text-muted">
+        <p role="status">Could not load saved YouTube credentials.</p>
+        <Button size="sm" variant="outline" onClick={() => setReadAttempt((attempt) => attempt + 1)}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <Suspense
       fallback={
@@ -132,10 +171,11 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
       }
     >
       <CookieImport
+        key={user.id}
         initialOpen
         revealSignal={revealSignal}
-        pendingImport={pendingImport}
-        onImportComplete={() => setPendingImport(null)}
+        pendingImport={pendingImport?.accountId === user.id ? pendingImport : null}
+        onImportComplete={(id) => setPendingImport((pending) => pending?.id === id ? null : pending)}
       />
     </Suspense>
   );

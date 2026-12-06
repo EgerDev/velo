@@ -108,52 +108,42 @@ export function CookieImport({
   const fileRef = useRef<HTMLInputElement>(null);
 
   const persistRef = useRef<(text: string, source: string) => Promise<void>>(async () => undefined);
-  const onImportCompleteRef = useRef(onImportComplete);
   const processingImportId = useRef<number | null>(null);
-  onImportCompleteRef.current = onImportComplete;
 
   async function persistText(text: string, source: string) {
     if (!user) {
       setStatus("Sign in to save YouTube credentials.");
       return;
     }
-    // Saving upserts the whole vault, so an import replaces whatever session is
-    // already stored. Never do that silently — make the user say yes first.
-    if (count > 0) {
-      const replace = window.confirm(
-        `Replace your ${count} saved YouTube session cookies with the ones from ${source}?`,
-      );
-      if (!replace) {
-        setStatus("Import cancelled — your saved session was left unchanged.");
-        return;
-      }
-    }
     setBusy(true);
     setStatus(null);
     try {
-      if (isHarJson(text)) {
-        const har = parseHar(text);
+      const har = isHarJson(text) ? parseHar(text) : null;
+      const harCookies = har?.cookies?.netscape;
+      if (har && !harCookies && har.playbacks.length) {
         useHarStore.getState().setFromParse(har);
-        if (har.cookies) {
-          const saved = await saveVault({ data: { cookies: har.cookies.netscape } });
-          setRaw(har.cookies.netscape);
-          const report = analyzeCookieFormat(har.cookies.netscape);
-          const extra = report.issues[0] ? ` ${report.issues[0]}` : report.hasSapisid ? " Verified for 1080p & DASH." : "";
-          setStatus(`Saved ${saved.count} cookies from ${source} (${report.format}).${extra}`);
-          setManualText("");
-          toast.success(`Imported ${saved.count} session cookies`);
-          return;
-        }
-        if (har.playbacks.length) {
-          setStatus("HAR contains media URLs but no cookies. Export again with sensitive data enabled.");
-          return;
-        }
+        setStatus("HAR contains media URLs but no cookies. Export again with sensitive data enabled.");
+        return;
       }
-      const parsed = parseCookieImport(text);
-      const saved = await saveVault({ data: { cookies: parsed.netscape } });
-      setRaw(parsed.netscape);
-      const report = analyzeCookieFormat(parsed.netscape);
-      const extra = report.issues[0] ? ` ${report.issues[0]}` : " Credentials verified for yt-dlp.";
+      const cookies = harCookies ?? parseCookieImport(text).netscape;
+      let saved = count > 0 ? null : await saveVault({ data: { cookies, replaceExisting: false } });
+      if (saved?.count == null) {
+        const description = count > 0 ? `${count} saved YouTube session cookies` : "saved YouTube credentials";
+        if (!window.confirm(`Replace your ${description} with the ones from ${source}?`)) {
+          setStatus("Import cancelled — your saved session was left unchanged.");
+          return;
+        }
+        saved = await saveVault({ data: { cookies, replaceExisting: true } });
+      }
+      if (saved.count === null) throw new Error("Could not save YouTube credentials.");
+
+      if (har) useHarStore.getState().setFromParse(har);
+      setRaw(cookies);
+      const report = analyzeCookieFormat(cookies);
+      const successDetail = harCookies
+        ? (report.hasSapisid ? " Verified for 1080p & DASH." : "")
+        : " Credentials verified for yt-dlp.";
+      const extra = report.issues[0] ? ` ${report.issues[0]}` : successDetail;
       setStatus(`Saved ${saved.count} cookies from ${source} (${report.format}).${extra}`);
       setManualText("");
       toast.success(`Imported ${saved.count} session cookies`);
@@ -170,17 +160,10 @@ export function CookieImport({
     if (!pendingImport || !user) return;
     if (processingImportId.current === pendingImport.id) return;
     processingImportId.current = pendingImport.id;
-    let active = true;
     void persistRef.current(pendingImport.text, pendingImport.source).finally(() => {
-      if (!active) return;
-      processingImportId.current = null;
-      onImportCompleteRef.current?.(pendingImport.id);
+      onImportComplete?.(pendingImport.id);
     });
-    return () => {
-      active = false;
-      if (processingImportId.current === pendingImport.id) processingImportId.current = null;
-    };
-  }, [pendingImport, user]);
+  }, [pendingImport, user, onImportComplete]);
 
   useEffect(() => {
     if (!open || !user) return;
