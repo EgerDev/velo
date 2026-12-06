@@ -1,8 +1,17 @@
 /**
  * Grok Builder media pipe: YouTube bytes never leave this origin.
  * The preview iframe cannot follow googlevideo.com (IP-bound, no download attr).
- * All three server paths run here so the browser only talks to `/api/builder`.
+ *
+ * InnerTube runs only for muxed itags 18 and 22, then yt-dlp. Bypass and CORS
+ * relays are the browser hybrid escalation (`saveViaBuilderThenHybrid`), not a
+ * third step in this function.
  */
+
+export type BuilderAttempt = "innertube" | "ytdlp";
+
+export function builderAttemptPlan(itag: number): readonly BuilderAttempt[] {
+  return itag === 18 || itag === 22 ? ["innertube", "ytdlp"] : ["ytdlp"];
+}
 
 function isMediaResponse(response: Response): boolean {
   if (response.status !== 200 || !response.body) return false;
@@ -29,7 +38,6 @@ export async function streamBuilderDownload(opts: {
   signal?: AbortSignal;
 }): Promise<Response> {
   const errors: string[] = [];
-  const muxed = opts.itag === 18 || opts.itag === 22;
 
   const tryInnertube = async () => {
     const { streamYoutubeDownload } = await import("@/lib/youtube.server");
@@ -60,8 +68,9 @@ export async function streamBuilderDownload(opts: {
     throw new Error(`yt-dlp ${result.status}`);
   };
 
-  const order = muxed ? [tryInnertube, tryYtdlp] : [tryYtdlp];
-  for (const step of order) {
+  const steps = { innertube: tryInnertube, ytdlp: tryYtdlp };
+  for (const name of builderAttemptPlan(opts.itag)) {
+    const step = steps[name];
     try {
       return await step();
     } catch (err) {

@@ -14,7 +14,8 @@ import { THROTTLE_FLAGS } from "./throttle.ts";
 
 const SESSION_NAMES = /^(SID|HSID|SSID|SAPISID|LOGIN_INFO|__SECURE-1PSID|__SECURE-3PSID)$/i;
 
-export const GUEST_CLIENTS = ["visionos", "web_embedded", "tv_simply", "android"] as const;
+/** visionos stays first (probed guest dash). tv_samsung is the 2026.12.06 guest default, tried next. */
+export const GUEST_CLIENTS = ["visionos", "tv_samsung", "web_embedded", "tv_simply", "android"] as const;
 /** Cookie-capable InnerTube clients only. android/ios/visionos/tv_simply set SUPPORTS_COOKIES=False and are skipped when --cookies is set. */
 export const SESSION_CLIENTS = [
   "web_embedded",
@@ -23,15 +24,18 @@ export const SESSION_CLIENTS = [
   "mweb",
   "web_safari",
 ] as const;
-/** Proved 24 Aug 2026 via SOCKS: web_embedded has mux 18 without POT and 1080p dash with POT; tv_simply has mux 18; android is SABR-only without POT. */
-export const SOCKS_CLIENTS = ["web_embedded", "tv_simply", "web_safari", "android"] as const;
+/** Proved 24 Aug 2026 via SOCKS: web_embedded has mux 18 without POT and 1080p dash with POT; tv_simply has mux 18; android is SABR-only without POT. tv_samsung (2026.12.06 guest default) is the next dash/mux try. */
+export const SOCKS_CLIENTS = ["web_embedded", "tv_samsung", "tv_simply", "web_safari", "android"] as const;
 
 export function socksClientsForItag(itag: number): readonly string[] {
-  if (itag === 18 || itag === 22) return ["web_embedded", "tv_simply", "android"];
+  if (itag === 18 || itag === 22) return ["web_embedded", "tv_simply", "tv_samsung", "android"];
   if (itag >= 91 && itag <= 96) return ["web_embedded", "tv_simply"];
-  if (itag === 137 || itag === 299 || itag === 135 || itag === 136) return ["web_embedded"];
-  return ["web_embedded", "tv_simply", "android"];
+  if (itag === 137 || itag === 299 || itag === 135 || itag === 136) return ["web_embedded", "tv_samsung"];
+  return ["web_embedded", "tv_simply", "tv_samsung", "android"];
 }
+
+/** Format and subtitle probes. One list for both call sites. android is SABR-only without POT, so it is not probed here. */
+export const METADATA_PROBE_CLIENTS = ["web_embedded", "tv_simply", "tv_samsung"] as const;
 
 /**
  * yt-dlp #17461 + live sweep 24 Aug 2026 (SOCKS, Me at the zoo):
@@ -172,6 +176,8 @@ export const CLIENT_USER_AGENTS: Record<string, string> = {
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)",
   tv: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)",
   tv_downgraded: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+  tv_samsung:
+    "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
   visionos:
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
 };
@@ -211,207 +217,6 @@ export function ytdlpImpersonateArgs(client: string): string[] {
   return [];
 }
 
-export const YTDLP_CLIENT_EXTRACT = [
-  {
-    client: "web_embedded",
-    formats: "DASH 137/248 + mux 18; 1080p with POT",
-    cookies: true,
-    impersonate: "chrome",
-  },
-  { client: "tv_simply", formats: "muxed 18 (guest, no cookies)", cookies: false, impersonate: "" },
-  {
-    client: "web_safari",
-    formats: "HLS 96 muxed 1080p (logged-in only since 2026.07)",
-    cookies: true,
-    impersonate: "safari",
-  },
-  {
-    client: "android",
-    formats: "muxed 18/22; SABR-only without POT",
-    cookies: false,
-    impersonate: "",
-  },
-  { client: "mweb", formats: "ultralow + HLS", cookies: true, impersonate: "safari" },
-  { client: "web", formats: "WEB dash (needs POT)", cookies: true, impersonate: "chrome" },
-  {
-    client: "tv_downgraded",
-    formats: "TVHTML5 authed default",
-    cookies: true,
-    impersonate: "chrome",
-  },
-  {
-    client: "visionos",
-    formats: "dash ≤240p guest, no mux, no cookies",
-    cookies: false,
-    impersonate: "",
-  },
-] as const;
-
-/** All yt-dlp 2026.08.19 InnerTube clients (INNERTUBE_CLIENTS). android_vr is 403 since 2026.08.17. */
-export const YTDLP_PLAYER_CLIENTS = [
-  {
-    id: "web_embedded",
-    innertube: "WEB_EMBEDDED_PLAYER",
-    cookies: true,
-    js: true,
-    pot: "optional",
-    note: "Guest mux 18; 1080p dash with video-bound GVS POT",
-  },
-  {
-    id: "web",
-    innertube: "WEB",
-    cookies: true,
-    js: true,
-    pot: "gvs required",
-    note: "Default with JS; empty without POT on this host",
-  },
-  {
-    id: "web_safari",
-    innertube: "WEB + Safari UA",
-    cookies: true,
-    js: true,
-    pot: "gvs required",
-    note: "HLS 91–96; logged-out returns no formats since 2026.07",
-  },
-  {
-    id: "mweb",
-    innertube: "MWEB",
-    cookies: true,
-    js: true,
-    pot: "gvs required",
-    note: "iPad UA; ultralow",
-  },
-  {
-    id: "web_music",
-    innertube: "WEB_REMIX",
-    cookies: true,
-    js: true,
-    pot: "gvs required",
-    note: "music.youtube.com only",
-  },
-  {
-    id: "web_creator",
-    innertube: "WEB_CREATOR",
-    cookies: true,
-    js: true,
-    pot: "gvs required",
-    note: "REQUIRE_AUTH; premium age-gate",
-  },
-  {
-    id: "android",
-    innertube: "ANDROID 21.26.364",
-    cookies: false,
-    js: false,
-    pot: "gvs required",
-    note: "SABR-only without POT (issue 12482)",
-  },
-  {
-    id: "android_vr",
-    innertube: "ANDROID_VR 1.65.10",
-    cookies: false,
-    js: false,
-    pot: "alias",
-    note: "Swept 1.43–1.81 on 24 Aug 2026: <1.66 LOGIN_REQUIRED; 1.66–1.81 extract 18 then empty GVS 403. Alias → web_embedded (ftyp OK)",
-  },
-  {
-    id: "ios",
-    innertube: "IOS 21.26.4",
-    cookies: false,
-    js: false,
-    pot: "gvs required",
-    note: "HLS live; empty VOD without POT here",
-  },
-  {
-    id: "visionos",
-    innertube: "VISIONOS",
-    cookies: false,
-    js: false,
-    pot: "optional",
-    note: "yt-dlp guest default; dash ≤240p, no mux",
-  },
-  {
-    id: "tv",
-    innertube: "TVHTML5 Cobalt",
-    cookies: true,
-    js: true,
-    pot: "optional",
-    note: "Often 'page needs to be reloaded'",
-  },
-  {
-    id: "tv_downgraded",
-    innertube: "TVHTML5 5.x",
-    cookies: true,
-    js: true,
-    pot: "optional",
-    note: "Logged-in default with web_embedded",
-  },
-  {
-    id: "tv_simply",
-    innertube: "TVHTML5_SIMPLY",
-    cookies: false,
-    js: true,
-    pot: "gvs recommended",
-    note: "Guest mux 18 without cookies",
-  },
-] as const;
-
-/**
- * APIs besides yt-dlp player_client. Probed 24 Aug 2026 on this host:
- * Invidious/Piped public instances 403/disabled; Cobalt needs hostname-bound Turnstile;
- * Data API v3 has no streams. youtubei.js clients below are not in yt-dlp.
- */
-export const YOUTUBE_ALT_APIS = [
-  {
-    id: "tv_embedded",
-    via: "youtubei.js",
-    innertube: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-    note: "Embed TV; already in Innertube metadata loop",
-  },
-  {
-    id: "android_music",
-    via: "youtubei.js",
-    innertube: "ANDROID_MUSIC 7.x",
-    note: "Raw player POST LOGIN_REQUIRED; still tried with session POT",
-  },
-  {
-    id: "android_creator",
-    via: "youtubei.js",
-    innertube: "ANDROID_CREATOR",
-    note: "YouTube Studio Android; session POT",
-  },
-  {
-    id: "web_kids",
-    via: "youtubei.js",
-    innertube: "WEB_KIDS",
-    note: "Made-for-kids titles; 'reload' on zoo",
-  },
-  {
-    id: "ios",
-    via: "youtubei.js",
-    innertube: "IOS",
-    note: "play=OK but SABR (0 URLs) without POT",
-  },
-  {
-    id: "invidious",
-    via: "public API",
-    innertube: "—",
-    note: "yewtu.be 403, nadeko endpoint disabled, fdn NXDOMAIN",
-  },
-  { id: "piped", via: "public API", innertube: "—", note: "kavin 502, adminforge timeout" },
-  {
-    id: "cobalt",
-    via: "cobalt.tools",
-    innertube: "—",
-    note: "Turnstile is hostname-bound; cannot mint from this origin",
-  },
-  {
-    id: "data_api_v3",
-    via: "googleapis",
-    innertube: "—",
-    note: "Metadata only — no googlevideo URLs",
-  },
-] as const;
-
 export function ytdlpClients(loggedIn: boolean): readonly string[] {
   return loggedIn ? SESSION_CLIENTS : GUEST_CLIENTS;
 }
@@ -426,6 +231,7 @@ const WEBPO_CLIENTS = new Set([
   "mweb",
   "tv",
   "tv_downgraded",
+  "tv_samsung",
   "tv_simply",
 ]);
 
@@ -442,11 +248,13 @@ export function poTokenArgs(client: string, pot?: string, playerPot?: string): s
 }
 
 /**
- * youtube extractor-args (yt-dlp 2026.08.19 `_video.py` / `_base.py`).
+ * youtube extractor-args (yt-dlp 2026.12.06 `_video.py` / `_base.py`).
  * player_client, po_token=CLIENT.CONTEXT+TOKEN (gvs|player|subs),
  * visitor_data (only without cookies), data_sync_id (logged-in GVS),
  * player_js_variant, fetch_pot.
  * fetch_pot=never only when we already stamped a video-id POT.
+ *
+ * `recommended` picks tv or tcl for the current player. Pinning `main` misses that player and nsig fails.
  */
 export function extractorArgs(
   client: string,
@@ -456,7 +264,7 @@ export function extractorArgs(
   dataSyncId?: string | null,
 ): string {
   const resolved = resolvePlayerClient(client);
-  const parts = [`youtube:player_client=${resolved}`, "player_js_variant=main"];
+  const parts = [`youtube:player_client=${resolved}`, "player_js_variant=recommended"];
   if (visitor) parts.push(`visitor_data=${visitor.replace(/[^A-Za-z0-9_=%-]/g, "")}`);
   if (dataSyncId) parts.push(`data_sync_id=${dataSyncId.replace(/[^A-Za-z0-9_|=%-]/g, "")}`);
   const po = poTokenArgs(resolved, pot, playerPot);
@@ -466,20 +274,6 @@ export function extractorArgs(
   }
   return parts.join(";");
 }
-
-/** How Velo mints PO tokens (bgutils-js BotGuard, not yt-dlp's empty POT providers). */
-export const PO_TOKEN_STEPS = [
-  { step: "1 homepage", detail: "Fetch youtube.com, parse ytcfg + ytAtN BotGuard challenge" },
-  { step: "2 VM", detail: "Run BotGuard interpreter in jsdom, snapshot webPoSignalOutput" },
-  { step: "3 GenerateIT", detail: "POST integrity token (request key O43z0dpjhgX20SCx4KAo)" },
-  { step: "4 mint", detail: "WebPoMinter binds the token to the video id (player + GVS)" },
-  { step: "5 stamp", detail: "yt-dlp youtube:po_token=web_embedded.gvs+X,web_embedded.player+X" },
-  {
-    step: "fallback",
-    detail:
-      "Cold-start token if BotGuard walls; fetch_pot=never only when a token is already stamped",
-  },
-] as const;
 
 export function browserCookieArgs(): string[] {
   const browser = process.env.YTDLP_BROWSER?.trim().toLowerCase();
@@ -567,76 +361,6 @@ export function ytdlpArgv(opts: {
   );
   return args;
 }
-
-/** yt-dlp 2026.08.19 YouTube extractor layout (package `yt_dlp.extractor.youtube`). */
-export const YTDLP_EXTRACTOR_LAYERS = [
-  { layer: "match", file: "_video.py YoutubeIE", does: "11-char id, youtu.be, embed, shorts" },
-  {
-    layer: "webpage",
-    file: "_video.py _WEBPAGE_CLIENTS",
-    does: "web / web_safari watch HTML + ytcfg",
-  },
-  {
-    layer: "innertube",
-    file: "_base.py INNERTUBE_CLIENTS",
-    does: "player API JSON per player_client",
-  },
-  { layer: "jsc", file: "jsc/_director.py", does: "nsig + sig via node ejs challenge solver" },
-  {
-    layer: "pot",
-    file: "pot/_director.py",
-    does: "gvs + player PO tokens (we mint, yt-dlp has none built-in)",
-  },
-  {
-    layer: "formats",
-    file: "_video.py streamingData",
-    does: "itag list; SABR rows have no URL until POT",
-  },
-  {
-    layer: "download",
-    file: "networking urllib+curl_cffi",
-    does: "googlevideo; impersonate only on web clients",
-  },
-] as const;
-
-/**
- * Every youtube extractor-arg in yt-dlp 2026.08.19. `use` is what Velo does.
- * Unknown args are ignored by yt-dlp; passing the wrong one (missing_pot,
- * use_ad_playback_context=true, visitor_data+cookies) still breaks 1080p.
- */
-export const YTDLP_EXTRACTOR_ARGS = [
-  { arg: "player_client", use: "always", note: "web_embedded first; android_vr aliases to it" },
-  {
-    arg: "po_token",
-    use: "when minted",
-    note: "CLIENT.gvs+X,CLIENT.player+X — video-id bind (GVS experiment)",
-  },
-  { arg: "visitor_data", use: "guest only", note: "never with --cookies / --cookies-from-browser" },
-  {
-    arg: "data_sync_id",
-    use: "logged-in if present",
-    note: "GVS account bind; DATASYNC_ID from the dump",
-  },
-  {
-    arg: "player_js_variant",
-    use: "main",
-    note: "stable player.js; pinning player_js_version breaks nsig",
-  },
-  {
-    arg: "fetch_pot",
-    use: "never iff stamped",
-    note: "omit (auto) when we have no token so yt-dlp can still fetch",
-  },
-  { arg: "use_ad_playback_context", use: "omit", note: "true is the IMA/DAI ad player — never" },
-  { arg: "formats", use: "omit missing_pot", note: "would list SABR rows with no URL as 1080p" },
-  { arg: "player_skip", use: "omit", note: "need js + configs for nsig" },
-  { arg: "skip", use: "omit", note: "need dash + hls" },
-  { arg: "webpage_client", use: "omit", note: "default web watch HTML is fine" },
-  { arg: "player_js_version", use: "omit", note: "pinning a hash breaks nsig after a player roll" },
-  { arg: "player_params", use: "omit", note: "InnerTube default pp is already in the client" },
-  { arg: "innertube_host", use: "omit", note: "www.youtube.com; music host is web_music only" },
-  { arg: "raise_incomplete_data", use: "omit", note: "would abort on missing likeCount" },
-] as const;
 
 /** Official yt-dlp 2026.08.19 process codes (`yt_dlp/__init__.py` main / _exit). */
 export const YTDLP_EXIT = {
@@ -965,11 +689,3 @@ export function ytdlpWorkingCommand(opts: Parameters<typeof ytdlpArgv>[0]): stri
   return [pythonBin(), ...ytdlpArgv(opts).map(shellQuote)].join(" ");
 }
 
-/**
- * Proved 24 Aug 2026 on this host (Me at the zoo, SOCKS, yt-dlp 2026.08.19):
- * web_embedded + chrome impersonate extracts; without po_token only itag 18 is playable.
- * android without POT is SABR-only (same 18). 1080p needs dual gvs+player po_token.
- * SOCKS example omits --force-ipv4 — the hop owns the YouTube-side family.
- */
-export const YTDLP_WORKING_EXAMPLE =
-  "python3 -m yt_dlp --no-js-runtimes --js-runtimes node --proxy socks5h://HOST:PORT --impersonate chrome --add-headers Accept-Language:en-US,en;q=0.9 --extractor-args youtube:player_client=web_embedded --remote-components ejs:github --no-playlist --check-formats --throttled-rate 100K --http-chunk-size 10M --concurrent-fragments 1 --merge-output-format mp4/mkv -f 137+140/137+251/96 https://www.youtube.com/watch?v=jNQXAC9IVRw";

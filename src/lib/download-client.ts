@@ -1,6 +1,7 @@
 import { fileBasename, type VideoPreset } from "@/lib/youtube";
 import type { HybridStep } from "@/lib/hybrid-download";
-import { classifyDownloadError, isUserAbort, shouldEscalateSave, type DownloadErrorCode } from "@/lib/download-error";
+import { classifyDownloadError, isUserAbort, type DownloadErrorCode } from "@/lib/download-error";
+import { saveViaBuilderThenHybrid } from "@/lib/save-escalate";
 import {
   beginBuilderSave,
   discardPendingSave,
@@ -72,6 +73,7 @@ async function hybridMux(opts: {
   assertBrowserMuxFits(preset.size);
   const { hybridFetchBlob } = await import("@/lib/hybrid-download");
   const { cookiesForDownload } = await import("@/lib/cookie-store");
+  opts.signal?.throwIfAborted();
   const cookies = cookiesForDownload(opts.signedIn);
   const abort = new AbortController();
   const detach = linkAbort(opts.signal, abort);
@@ -160,77 +162,81 @@ export async function downloadPresetFile(opts: {
   // caller passed one in, the caller owns its disposal.
   const owned = !opts.pendingSave;
   const pending = opts.pendingSave ?? beginBuilderSave(name);
-  const { cookiesForDownload } = await import("@/lib/cookie-store");
-  const cookies = cookiesForDownload(signedIn);
-
+  const signal = opts.signal;
   try {
-    try {
-      const { downloadViaBuilder } = await import("@/lib/builder-download");
-      await downloadViaBuilder({
-        videoId,
-        title,
-        filename: name,
-        preset,
-        cookies,
-        pendingSave: pending,
-        signal: opts.signal,
-        onProgress,
-      });
-      return { mode: "merged", itag: preset.itag, ext: preset.ext, title: preset.title };
-    } catch (builderErr) {
-      if (isUserAbort(builderErr, opts.signal)) throw builderErr;
-      if (!shouldEscalateSave(builderErr)) throw classifyDownloadError(builderErr);
-
-      onProgress({
-        label: "Builder pipe missed — trying the hybrid race",
-        percent: 24,
-      });
-      try {
-        if (!preset.audioItag || preset.audioItag === 251) {
-          if (!preset.audioItag && (preset.kind === "video" || preset.hasAudio === false)) {
-            throw new Error("Need an audio track for this quality.");
-          }
-          const { downloadViaHybrid } = await import("@/lib/hybrid-download");
-          await downloadViaHybrid({
-            videoId,
-            itag: preset.itag,
-            filename: name,
-            cookies,
-            pendingSave: pending,
-            signal: opts.signal,
-            onProgress: (label, percent) => onProgress({ label, percent }),
-          });
-          return { mode: "merged", itag: preset.itag, ext: preset.ext, title: preset.title };
-        }
-        await hybridMux({
+    const { cookiesForDownload } = await import("@/lib/cookie-store");
+    signal?.throwIfAborted();
+    const cookies = cookiesForDownload(signedIn);
+    return await saveViaBuilderThenHybrid({
+      signal,
+      runBuilder: async () => {
+        const { downloadViaBuilder } = await import("@/lib/builder-download");
+        signal?.throwIfAborted();
+        await downloadViaBuilder({
           videoId,
           title,
+          filename: name,
           preset,
-          signedIn,
+          cookies,
           pendingSave: pending,
-          signal: opts.signal,
+          signal,
           onProgress,
         });
-        return { mode: "merged", itag: preset.itag, ext: preset.ext, title: preset.title };
-      } catch (hybridErr) {
-        if (isUserAbort(hybridErr, opts.signal)) throw hybridErr;
-        const { downloadHint } = await import("@/lib/download-error");
-        const error = classifyDownloadError(
-          [
-            builderErr instanceof Error ? builderErr.message : "Builder failed",
-            hybridErr instanceof Error ? hybridErr.message : "Hybrid failed",
-          ].join(" · "),
-        );
+        return { mode: "merged" as const, itag: preset.itag, ext: preset.ext, title: preset.title };
+      },
+      runHybrid: async (builderErr) => {
         onProgress({
-          label: error.message,
-          percent: 100,
-          failed: true,
-          errorCode: error.code,
-          hint: downloadHint(error.code, !signedIn),
+          label: "Builder pipe missed — trying the hybrid race",
+          percent: 24,
         });
-        throw error;
-      }
-    }
+        try {
+          if (!preset.audioItag || preset.audioItag === 251) {
+            if (!preset.audioItag && (preset.kind === "video" || preset.hasAudio === false)) {
+              throw new Error("Need an audio track for this quality.");
+            }
+            const { downloadViaHybrid } = await import("@/lib/hybrid-download");
+            signal?.throwIfAborted();
+            await downloadViaHybrid({
+              videoId,
+              itag: preset.itag,
+              filename: name,
+              cookies,
+              pendingSave: pending,
+              signal,
+              onProgress: (label, percent) => onProgress({ label, percent }),
+            });
+            return { mode: "merged" as const, itag: preset.itag, ext: preset.ext, title: preset.title };
+          }
+          await hybridMux({
+            videoId,
+            title,
+            preset,
+            signedIn,
+            pendingSave: pending,
+            signal,
+            onProgress,
+          });
+          return { mode: "merged" as const, itag: preset.itag, ext: preset.ext, title: preset.title };
+        } catch (hybridErr) {
+          if (isUserAbort(hybridErr, signal)) throw hybridErr;
+          const { downloadHint } = await import("@/lib/download-error");
+          const error = classifyDownloadError(
+            [
+              builderErr instanceof Error ? builderErr.message : "Builder failed",
+              hybridErr instanceof Error ? hybridErr.message : "Hybrid failed",
+            ].join(" · "),
+          );
+          onProgress({
+            label: error.message,
+            percent: 100,
+            failed: true,
+            errorCode: error.code,
+            hint: downloadHint(error.code, !signedIn),
+          });
+          throw error;
+        }
+      },
+    });
   } catch (err) {
     if (owned) void discardPendingSave(pending);
     throw err;

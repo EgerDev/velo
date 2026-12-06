@@ -30,7 +30,9 @@ async function readGood(): Promise<string[]> {
     const raw = await readFile(GOOD_FILE, "utf8");
     const data = JSON.parse(raw) as unknown;
     if (!Array.isArray(data)) return [];
-    return data.map((item) => (typeof item === "string" ? normalizeSocksUrl(item) : null)).filter(Boolean) as string[];
+    return data
+      .map((item) => (typeof item === "string" ? socksUrlForDisk(item) : null))
+      .filter((item): item is string => Boolean(item));
   } catch {
     return [];
   }
@@ -39,18 +41,19 @@ async function readGood(): Promise<string[]> {
 export async function markSocksGood(proxy: string) {
   const url = normalizeSocksUrl(proxy);
   if (!url) return;
-  const prev = await readGood();
-  const next = [url, ...prev.filter((item) => item !== url)].slice(0, 8);
-  // These files can carry `user:pass@` for a credentialed hop, and tmpdir is
-  // shared, so they must not be world-readable.
-  await writeFile(GOOD_FILE, JSON.stringify(next), { encoding: "utf8", mode: 0o600 }).catch(
-    () => undefined,
-  );
   if (cache) {
     const existing = cache.socks.find((row) => row.url === url);
     if (existing) existing.deadUntil = 0;
     else cache.socks.unshift({ url, deadUntil: 0 });
   }
+  const diskUrl = socksUrlForDisk(url);
+  if (!diskUrl) return;
+  const prev = await readGood();
+  const next = [diskUrl, ...prev.filter((item) => item !== diskUrl)].slice(0, 8);
+  // tmpdir is shared. Mode 0o600, and credentialed URLs never reach this write.
+  await writeFile(GOOD_FILE, JSON.stringify(next), { encoding: "utf8", mode: 0o600 }).catch(
+    () => undefined,
+  );
 }
 type Sock = { url: string; deadUntil: number };
 
@@ -75,6 +78,18 @@ async function readDead(): Promise<Record<string, number>> {
   } catch {
     return {};
   }
+}
+
+/** Credentialed hops stay in memory. A `user:pass@` URL is not written under tmpdir. */
+export function socksUrlForDisk(raw: string): string | null {
+  const url = normalizeSocksUrl(raw);
+  if (!url) return null;
+  try {
+    if (new URL(url).username) return null;
+  } catch {
+    return null;
+  }
+  return url;
 }
 
 export function normalizeSocksUrl(raw: string): string | null {
@@ -226,8 +241,11 @@ export async function markSocksDead(proxy: string) {
   const dead = await readDead();
   // The source is a public free-proxy list, so without this the dead map grows
   // without bound; `refresh` filters expired rows but never removes them.
-  for (const [key, at] of Object.entries(dead)) if (at < Date.now()) delete dead[key];
-  dead[url] = until;
+  // Credentialed URLs are dropped here too: they stay in memory only.
+  for (const [key, at] of Object.entries(dead)) {
+    if (at < Date.now() || !socksUrlForDisk(key)) delete dead[key];
+  }
+  if (socksUrlForDisk(url)) dead[url] = until;
   await writeFile(DEAD_FILE, JSON.stringify(dead), { encoding: "utf8", mode: 0o600 }).catch(
     () => undefined,
   );

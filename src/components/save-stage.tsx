@@ -9,7 +9,8 @@ import { beginBuilderSave, discardPendingSave } from "@/lib/builder-save";
 import { downloadViaBuilder } from "@/lib/builder-download";
 import { cookiesForDownload, useCookieStore } from "@/lib/cookie-store";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
-import { classifyDownloadError, downloadHint, isUserAbort, shouldEscalateSave } from "@/lib/download-error";
+import { classifyDownloadError, downloadHint, isUserAbort } from "@/lib/download-error";
+import { saveViaBuilderThenHybrid } from "@/lib/save-escalate";
 import { isRetryable, withRetry } from "@/lib/retry";
 import { GUEST } from "@/lib/guest-copy";
 
@@ -55,6 +56,7 @@ export function SaveStage({ files, videoId, thumbnail, onClose }: SaveStageProps
     const abort = new AbortController();
     abortRef.current = abort;
     const pendingSave = beginBuilderSave(file.filename);
+    const signal = abort.signal;
     // The picker created the destination file on confirm; release the handle
     // unless this run actually writes it, so a failure or cancel doesn't leave a
     // 0-byte file where the user chose to save.
@@ -66,43 +68,44 @@ export function SaveStage({ files, videoId, thumbnail, onClose }: SaveStageProps
     try {
       await withRetry(
         async () => {
-          if (abort.signal.aborted) throw new Error("aborted");
-          try {
-            await downloadViaBuilder({
-              videoId,
-              filename: file.filename,
-              itag: file.itag,
-              cookies: cookiesForDownload(signedIn),
-              pendingSave,
-              signal: abort.signal,
-              onProgress: (progress) => {
-                if (abort.signal.aborted) return;
-                setStatus(`${progress.label} (${Math.max(0, Math.min(100, Math.round(progress.percent)))}%)`);
-                if (progress.steps) setSteps(progress.steps);
-              },
-              onSteps: (next) => {
-                if (!abort.signal.aborted) setSteps(next);
-              },
-            });
-          } catch (err) {
-            if (isUserAbort(err, abort.signal)) throw err;
-            if (!shouldEscalateSave(err)) throw classifyDownloadError(err);
-            await downloadViaHybrid({
-              videoId,
-              itag: file.itag,
-              filename: file.filename,
-              cookies: cookiesForDownload(signedIn),
-              pendingSave,
-              signal: abort.signal,
-              onProgress: (label, percent) => {
-                if (abort.signal.aborted) return;
-                setStatus(`${label} (${Math.max(0, Math.min(100, Math.round(percent)))}%)`);
-              },
-              onSteps: (next) => {
-                if (!abort.signal.aborted) setSteps(next);
-              },
-            });
-          }
+          await saveViaBuilderThenHybrid({
+            signal,
+            runBuilder: async () => {
+              await downloadViaBuilder({
+                videoId,
+                filename: file.filename,
+                itag: file.itag,
+                cookies: cookiesForDownload(signedIn),
+                pendingSave,
+                signal,
+                onProgress: (progress) => {
+                  if (signal.aborted) return;
+                  setStatus(`${progress.label} (${Math.max(0, Math.min(100, Math.round(progress.percent)))}%)`);
+                  if (progress.steps) setSteps(progress.steps);
+                },
+                onSteps: (next) => {
+                  if (!signal.aborted) setSteps(next);
+                },
+              });
+            },
+            runHybrid: async () => {
+              await downloadViaHybrid({
+                videoId,
+                itag: file.itag,
+                filename: file.filename,
+                cookies: cookiesForDownload(signedIn),
+                pendingSave,
+                signal,
+                onProgress: (label, percent) => {
+                  if (signal.aborted) return;
+                  setStatus(`${label} (${Math.max(0, Math.min(100, Math.round(percent)))}%)`);
+                },
+                onSteps: (next) => {
+                  if (!signal.aborted) setSteps(next);
+                },
+              });
+            },
+          });
         },
         {
           attempts: 3,
@@ -119,7 +122,7 @@ export function SaveStage({ files, videoId, thumbnail, onClose }: SaveStageProps
       setStatus(`Saved ${file.filename}`);
       toast.success(`Saved ${file.qualityLabel}`);
     } catch (err) {
-      if (isUserAbort(err, abort.signal)) {
+      if (isUserAbort(err, signal)) {
         return;
       }
       const error = classifyDownloadError(err);
