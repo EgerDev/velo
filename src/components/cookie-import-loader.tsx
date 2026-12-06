@@ -29,7 +29,10 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
     (PendingCookieImport & { accountId: string | null }) | null
   >(null);
   const nextImportId = useRef(0);
-  const [vaultRead, setVaultRead] = useState<{ accountId: string; ok: boolean } | null>(null);
+  const [vaultRead, setVaultRead] = useState<{
+    accountId: string;
+    status: "loaded" | "failed" | "recovery";
+  } | null>(null);
   const [readAttempt, setReadAttempt] = useState(0);
 
   // Keyed on the id, not the user object: a new object identity per render
@@ -49,10 +52,10 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
       .then((row) => {
         if (cancelled) return;
         if (row?.cookies) setRaw(row.cookies);
-        setVaultRead({ accountId: userId, ok: true });
+        setVaultRead({ accountId: userId, status: "loaded" });
       })
       .catch(() => {
-        if (!cancelled) setVaultRead({ accountId: userId, ok: false });
+        if (!cancelled) setVaultRead({ accountId: userId, status: "failed" });
       });
     return () => {
       cancelled = true;
@@ -64,7 +67,7 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
   }, [revealSignal]);
 
   // Keep this listener available even while the heavy panel is unmounted. A
-  // queued extension export opens the panel, which saves it after hydration.
+  // queued extension export opens the panel once the vault loads or the user opens recovery.
   useEffect(() => {
     function onMessage(event: MessageEvent) {
       if (event.origin && event.origin !== window.location.origin) return;
@@ -151,12 +154,19 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
     );
   }
 
-  if (!vaultRead.ok) {
+  if (vaultRead.status === "failed") {
     return (
-      <div id="session-cookies" className="panel mt-8 flex items-center gap-3 px-4 py-3 text-xs text-muted">
+      <div id="session-cookies" className="panel mt-8 flex flex-wrap items-center gap-3 px-4 py-3 text-xs text-muted">
         <p role="status">Could not load saved YouTube credentials.</p>
         <Button size="sm" variant="outline" onClick={() => setReadAttempt((attempt) => attempt + 1)}>
           Retry
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => setVaultRead({ accountId: user.id, status: "recovery" })}
+        >
+          Open importer
         </Button>
       </div>
     );
