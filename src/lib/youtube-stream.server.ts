@@ -65,8 +65,8 @@ function appendParam(url: string, key: string, value: string): string {
 
 /**
  * One media range fetch. When the operator configured an http(s) proxy, the
- * request rides it through undici's own fetch (Node's global fetch rejects a
- * foreign undici dispatcher); otherwise it is the plain global fetch.
+ * request rides it through undici's proxy transport. The direct path uses
+ * IPv4 to match the player request that signed the media URL.
  */
 async function openStream(url: string, range?: { start: number; end: number }, signal?: AbortSignal): Promise<Response> {
   const target = range ? appendParam(url, "range", `${range.start}-${range.end}`) : url;

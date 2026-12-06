@@ -1,4 +1,3 @@
-import "@/lib/ipv4-bind.server";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { parseVideoId } from "@/lib/youtube";
@@ -22,7 +21,7 @@ async function handleBuilder(request: Request, id: string, itag: number, cookies
     const { streamBuilderDownload } = await import("@/lib/builder.server");
     return await streamBuilderDownload({ id, itag, cookies, pot, signal: request.signal });
   } catch (err) {
-    await downloadQuotaRefund(request, 1);
+    await downloadQuotaRefund(request);
     const { isQueueError } = await import("@/lib/download-pool.server");
     if (isQueueError(err)) {
       const message = err instanceof Error ? err.message : "Lots of people are saving right now.";
@@ -39,12 +38,19 @@ async function handleBuilder(request: Request, id: string, itag: number, cookies
 export const Route = createFileRoute("/api/builder")({
   server: {
     handlers: {
-      GET: async () =>
-        Response.json(
+      GET: async ({ request }) => {
+        const { crossSiteResponse } = await import("@/lib/auth/isolation.server");
+        const crossSite = crossSiteResponse(request);
+        if (crossSite) return crossSite;
+        return Response.json(
           { error: "POST /api/builder with { id, itag, cookies, pot }. GET cannot carry a YouTube session." },
           { status: 405, headers: { Allow: "POST" } },
-        ),
+        );
+      },
       POST: async ({ request }) => {
+        const { crossSiteResponse } = await import("@/lib/auth/isolation.server");
+        const crossSite = crossSiteResponse(request);
+        if (crossSite) return crossSite;
         let json: unknown;
         try {
           json = await request.json();

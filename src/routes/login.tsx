@@ -186,7 +186,7 @@ function Login() {
       <div id="signin" className="mx-auto w-full max-w-md">
         <Wordmark />
         <h1 className="mt-10 font-display text-3xl leading-[var(--leading-display)] tracking-[var(--tracking-display)] text-fg sm:text-4xl">
-          {mode === "signup" ? "Create an account" : mode === "link" ? "Email a sign-in link" : "Sign in"}
+          {mode === "signup" ? "Create an account" : mode === "link" ? "Copy a sign-in link" : "Sign in"}
         </h1>
         <p className="mt-3 text-sm leading-relaxed text-muted">{GUEST.login}</p>
 
@@ -309,7 +309,7 @@ function Login() {
                     setMagicPath(null);
                   }}
                 >
-                  {mode === "link" ? "Use a password instead" : "Email me a sign-in link"}
+                  {mode === "link" ? "Use a password instead" : "Copy a sign-in link"}
                 </button>
               ) : null}
               {mode !== "link" ? (

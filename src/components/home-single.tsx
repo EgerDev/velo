@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, type FormEvent, type RefObject } from "react";
 import { AlertTriangle, Download as DownloadIcon, Gauge, Link2, Loader2, Search, X } from "lucide-react";
 import { toast } from "@/lib/lazy-toast";
+import type { MediaCacheScope } from "@/lib/media-cache-owner";
 import { Button } from "@/components/ui/button";
 import { ResultList } from "@/components/result-list";
 import { SampleChipRow } from "@/components/sample-chips";
@@ -18,6 +19,7 @@ const SaveStage = lazy(() =>
 );
 
 export type FallbackPrompt = {
+  scope: MediaCacheScope;
   target: ResolvedVideo;
   requestedPreset: VideoPreset;
   fallbackPreset: VideoPreset;
@@ -117,7 +119,7 @@ export function HomeSingle(props: {
                   className="h-10 font-medium"
                   onClick={() => {
                     const prompt = props.fallbackPrompt;
-                    if (!prompt) return;
+                    if (!prompt || prompt.scope.signal.aborted) return;
                     props.onFallback(null);
                     void props.onDownload(prompt.target, prompt.fallbackPreset, true);
                   }}

@@ -1,4 +1,3 @@
-import "@/lib/ipv4-bind.server";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { parseVideoId } from "@/lib/youtube";
@@ -16,6 +15,9 @@ export const Route = createFileRoute("/api/unlock")({
   server: {
     handlers: {
       POST: async ({ request }) => {
+        const { crossSiteResponse } = await import("@/lib/auth/isolation.server");
+        const crossSite = crossSiteResponse(request);
+        if (crossSite) return crossSite;
         let json: unknown;
         try {
           json = await request.json();
@@ -50,7 +52,7 @@ export const Route = createFileRoute("/api/unlock")({
             report: analyzeStreamUrl(unlocked.url),
           });
         } catch (err) {
-          await downloadQuotaRefund(request, 1);
+          await downloadQuotaRefund(request);
           const message = err instanceof Error ? err.message : "Unlock failed.";
           return Response.json({ error: message }, { status: 502 });
         }

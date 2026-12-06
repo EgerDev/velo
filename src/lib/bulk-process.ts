@@ -4,15 +4,17 @@ import { isUserAbort } from "@/lib/download-error";
 import { beginBuilderSave, discardPendingSave } from "@/lib/builder-save";
 import { pickBestPreset, type VideoPreset } from "@/lib/youtube";
 import type { BulkItem } from "@/lib/bulk-download";
+import { mediaCacheScope, type MediaCacheScope } from "@/lib/media-cache-owner";
 import { useHistoryStore } from "@/lib/history-store";
 
 export async function processBulkItem(opts: {
   item: BulkItem;
   signedIn?: boolean;
   signal?: AbortSignal;
+  scope?: MediaCacheScope;
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void;
 }) {
-  const { item, mutate } = opts;
+  const { item, mutate, scope = mediaCacheScope() } = opts;
   let pendingSave: ReturnType<typeof beginBuilderSave> | undefined;
   let wrote = false;
   let lastPct = -1;
@@ -34,7 +36,8 @@ export async function processBulkItem(opts: {
       isAudio = targetPreset?.kind === "audio";
     }
     const filename = `${title || `video-${item.id}`}.${ext}`;
-    pendingSave = beginBuilderSave(filename);
+    if (scope !== mediaCacheScope()) throw new Error("aborted");
+    pendingSave = beginBuilderSave(filename, scope);
     const presetObj: VideoPreset = {
       id: `bulk-${targetPresetItag}`,
       itag: targetPresetItag,
@@ -73,17 +76,19 @@ export async function processBulkItem(opts: {
     // Bulk saves belong in History too: the panel promises "saved files land
     // here", and a 20-video batch used to leave it empty. Same shape as a
     // single save (home-actions).
-    useHistoryStore.getState().record({
-      id: item.id,
-      title: title || item.id,
-      author: item.author ?? "",
-      thumbnail: item.thumbnail ?? `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`,
-      duration: item.duration,
-      url: item.url,
-      lastItag: saved.itag,
-      lastPreset: saved.title,
-      lastExt: saved.ext,
-    });
+    if (scope === mediaCacheScope()) {
+      useHistoryStore.getState().record({
+        id: item.id,
+        title: title || item.id,
+        author: item.author ?? "",
+        thumbnail: item.thumbnail ?? `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`,
+        duration: item.duration,
+        url: item.url,
+        lastItag: saved.itag,
+        lastPreset: saved.title,
+        lastExt: saved.ext,
+      });
+    }
     mutate((prev) =>
       prev.map((i) => (i.id === item.id ? { ...i, status: "completed", progress: 100, filename, error: null } : i)),
     );

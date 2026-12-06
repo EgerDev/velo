@@ -4,6 +4,9 @@ import { join, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { unzipSync } from "fflate";
+import { veloExtensionAssets } from "./package-velo-extension.mjs";
+
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 function read(rel) {
@@ -518,6 +521,30 @@ test("server-fn auth contract: authMiddleware + no client userId + tenant scopin
   );
 });
 
+test("public metadata and download routes fail closed on a missing caller", () => {
+  const budget = read("src/lib/resolve-video.ts");
+  assert.match(budget, /assertMetadataBudget\(\s*data\.ids\.length\s*\)/);
+  assert.match(budget, /assertSameSite\(/);
+  assert.doesNotMatch(budget, /catch\s*\{[^}]*\breturn\b/);
+  for (const name of [
+    "download.ts",
+    "ytdlp.ts",
+    "builder.ts",
+    "bypass.ts",
+    "relay.ts",
+    "unlock.ts",
+    "captions.ts",
+    "feed.ts",
+  ]) {
+    assert.match(
+      read(`src/routes/api/${name}`),
+      /crossSiteResponse\(/,
+      `${name} must reject scripted sibling requests`,
+    );
+  }
+  assert.match(read("src/lib/vault.ts"), /requireFetchMetadata:\s*true/);
+});
+
 test("server-fn validator convention: .validator( only, never .inputValidator(", () => {
   const offenders = [];
   for (const rel of listTree(join(ROOT, "src")).filter(
@@ -590,23 +617,18 @@ test("migration chain applies cleanly on in-memory PGLite", async () => {
   }
 });
 
-test("extension parity: velo-session bundles are identical", () => {
+test("the extension ZIP and unpacked distribution are generated from the same source", () => {
   const sourceDir = join(ROOT, "extensions", "velo-session");
-  const publicDir = join(ROOT, "public", "extensions", "velo-session");
-  const sourceFiles = listTree(sourceDir);
-  const publicFiles = listTree(publicDir);
-  assert.deepEqual(
-    publicFiles,
-    sourceFiles,
-    "extensions/velo-session and public/extensions/velo-session must contain the same file set",
-  );
+  const sourceFiles = listTree(sourceDir).map((rel) => rel.split(sep).join("/"));
+  const assets = veloExtensionAssets(ROOT);
+  const archive = unzipSync(assets.get("extensions/velo-session.zip"));
+  assert.ok(sourceFiles.includes("manifest.json"));
+  assert.deepEqual(Object.keys(archive).sort(), sourceFiles.map((rel) => `velo-session/${rel}`).sort());
+  assert.equal(assets.size, sourceFiles.length + 1);
   for (const rel of sourceFiles) {
-    const a = readFileSync(join(sourceDir, rel));
-    const b = readFileSync(join(publicDir, rel));
-    assert.ok(
-      a.equals(b),
-      `${rel} differs between extensions/velo-session and public/extensions/velo-session`,
-    );
+    const expected = readFileSync(join(sourceDir, rel));
+    assert.deepEqual(Buffer.from(assets.get(`extensions/velo-session/${rel}`)), expected, rel);
+    assert.deepEqual(Buffer.from(archive[`velo-session/${rel}`]), expected, rel);
   }
 });
 

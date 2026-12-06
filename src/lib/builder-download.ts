@@ -8,6 +8,7 @@ import { fileBasename, type VideoPreset } from "@/lib/youtube";
 import type { DownloadProgress } from "@/lib/download-client";
 import { createSpeedProbe, formatSpeed } from "@/lib/speed-probe";
 import { isVideoOnlyItag } from "@/lib/ytdlp-auth";
+import { mediaCacheScope } from "@/lib/media-cache-owner";
 import { linkAbort } from "@/lib/abort-link";
 import { nameForBlob } from "@/lib/media-name";
 import { readBlob } from "@/lib/hybrid-net";
@@ -130,6 +131,8 @@ export async function downloadViaBuilder(opts: {
   onProgress?: (progress: DownloadProgress) => void;
   onSteps?: (steps: HybridStep[]) => void;
 }): Promise<void> {
+  const scope = opts.pendingSave?.scope ?? mediaCacheScope();
+  scope.signal.throwIfAborted();
   const itag = opts.itag ?? opts.preset?.itag;
   if (!itag) throw new Error("Missing quality.");
   const steps: HybridStep[] = [
@@ -149,6 +152,7 @@ export async function downloadViaBuilder(opts: {
   try {
     // Server already muxes 137+140 (or HLS 96) on the matching hop.
     // A second /api/builder call for audio would double quota and race two SOCKS downloads.
+    scope.signal.throwIfAborted();
     const probe = createSpeedProbe();
     let lastEmit = 0;
     const blob = await fetchBuilderBlob({
@@ -191,7 +195,7 @@ export async function downloadViaBuilder(opts: {
     opts.onProgress?.({ label: "Saving file", percent: 100, steps });
     if (opts.signal?.aborted) throw new Error("aborted");
     const name = nameForBlob(opts.filename || `${fileBasename(opts.title || "video")}.mp4`, blob);
-    await saveMediaBlob(blob, name, opts.pendingSave, { videoId: opts.videoId, itag }, opts.signal);
+    await saveMediaBlob(blob, name, opts.pendingSave, { videoId: opts.videoId, itag, scope }, opts.signal);
   } catch (err) {
     steps[0] = {
       id: "builder",

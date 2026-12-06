@@ -168,6 +168,36 @@ test("Given a previous-key row, When listed, Then it rotates transactionally to 
   assert.equal((await createUserProxyRepository(database).list())[0]?.verdict, "unknown");
 });
 
+test("Given a completed check, When listed, Then evidence and staleness show and the password does not", async () => {
+  const { database, repository } = await fixture();
+  const added = await repository.add(FIRST);
+  assert.equal(added.kind, "added");
+  if (added.kind !== "added") return;
+  await database.query("update velo_proxy set last_checked_at = now() - interval '2 hours' where id=$1", [added.id]);
+  const seeded = (await repository.list())[0];
+  assert.ok(seeded);
+  await database.query(
+    "insert into velo_proxy_validation_run (id, status, total_count, completed_count) values ('run-evidence', 'completed', 1, 1)",
+  );
+  await database.query(
+    "insert into velo_proxy_validation_result (id, run_id, proxy_id, route_ref, masked_label, verdict, completed_at) values ('result-evidence', 'run-evidence', $1, $2, $3, 'healthy', now())",
+    [added.id, seeded.routeRef, seeded.maskedLabel],
+  );
+  await database.query(
+    "insert into velo_proxy_validation_evidence (id, result_id, stage, outcome, code, http_status, duration_ms, bytes_read) values ('evidence-1', 'result-evidence', 'metadata', 'passed', null, 200, 15, 32)",
+  );
+  repository.invalidateListCache();
+  const listed = (await repository.list())[0];
+  assert.equal(listed?.stale, true);
+  assert.equal(listed?.evidence[0]?.stage, "metadata");
+  assert.equal(listed?.evidence[0]?.outcome, "passed");
+  assert.equal(listed?.evidence[0]?.httpStatus, 200);
+  const serialized = JSON.stringify(listed);
+  assert.equal(serialized.includes("sentinel-one"), false);
+  assert.equal(serialized.includes("alpha"), false);
+  assert.equal(Object.hasOwn(listed ?? {}, "exitIp"), false);
+});
+
 test("Given an undecryptable row, When listed, Then it is masked and marked misconfigured", async () => {
   const { database, repository } = await fixture();
   process.env.VELO_VAULT_KEY = "wrong-key";

@@ -1,8 +1,27 @@
+import { DEFAULT_VELO_ORIGIN, originOf, pickVeloTab } from "./target.mjs";
+
 const statusEl = document.getElementById("status");
+const originEl = document.getElementById("origin");
 
 function setStatus(text) {
   statusEl.textContent = text;
 }
+
+async function loadOriginField() {
+  originEl.value = await configuredOrigin();
+}
+
+originEl.addEventListener("change", async () => {
+  const origin = originOf(originEl.value);
+  if (!origin) {
+    originEl.value = await configuredOrigin();
+    setStatus("Use a full http or https address.");
+    return;
+  }
+  await chrome.storage.sync.set({ veloServerUrl: origin });
+  originEl.value = origin;
+  setStatus(`Sends only to ${origin}.`);
+});
 
 async function extract() {
   const response = await chrome.runtime.sendMessage({ type: "extract-session" });
@@ -10,54 +29,33 @@ async function extract() {
   return response.session;
 }
 
-function isVeloHost(hostname) {
-  return (
-    hostname === "localhost" ||
-    hostname === "127.0.0.1" ||
-    hostname === "grok.com" ||
-    hostname.endsWith(".grok.com") ||
-    hostname === "grok.me" ||
-    hostname.endsWith(".grok.me") ||
-    hostname.endsWith(".grok-sandbox.com")
-  );
-}
-
-function isVeloTab(tab) {
+async function configuredOrigin() {
   try {
-    const host = new URL(tab.url || "").hostname;
-    if (!isVeloHost(host)) return false;
-    const title = (tab.title || "").trim();
-    return title === "Velo" || title.startsWith("Velo ");
+    const stored = await chrome.storage.sync.get("veloServerUrl");
+    return originOf(stored.veloServerUrl) || DEFAULT_VELO_ORIGIN;
   } catch {
-    return false;
+    return DEFAULT_VELO_ORIGIN;
   }
 }
 
 async function sendToVelo(netscape) {
+  const origin = await configuredOrigin();
+  const [focused] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const tabs = await chrome.tabs.query({});
-  const targets = tabs.filter(isVeloTab);
-  if (!targets.length) throw new Error("Focus a Velo tab, then click Send.");
-  let sent = 0;
-  let lastError = null;
-  for (const tab of targets) {
-    if (!tab.id) continue;
-    try {
-      await chrome.tabs.sendMessage(tab.id, { type: "velo-inject-session", netscape });
-      sent += 1;
-    } catch (err) {
-      lastError = err;
-    }
-  }
-  if (!sent) throw lastError instanceof Error ? lastError : new Error("Open Velo first, then click Send.");
-  return sent;
+  const target = pickVeloTab(tabs, origin, focused?.id);
+  if (!target?.id) throw new Error(`Open ${origin} first, then click Send.`);
+  await chrome.tabs.sendMessage(target.id, { type: "velo-inject-session", netscape });
+  return origin;
 }
+
+void loadOriginField();
 
 document.getElementById("send").addEventListener("click", async () => {
   setStatus("Extracting…");
   try {
     const session = await extract();
-    const sent = await sendToVelo(session.netscape);
-    setStatus(`Sent ${session.count} tokens to ${sent} Velo tab${sent === 1 ? "" : "s"}.`);
+    const origin = await sendToVelo(session.netscape);
+    setStatus(`Sent ${session.count} tokens to ${origin}.`);
   } catch (err) {
     setStatus(err instanceof Error ? err.message : "Send failed.");
   }

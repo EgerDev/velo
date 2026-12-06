@@ -1,66 +1,26 @@
-/**
- * YouTube stamps `ip=` on videoplayback to whoever called the player API.
- * Dual-path hosts (ULA IPv6 + NAT IPv4) 403 unless player and CDN share a family.
- * Direct hops: pin IPv4. SOCKS hops: omit --force-ipv4; socks5h owns family.
- */
 import dns from "node:dns";
-import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 
-export const IPV4_BIND = "ipv4first" as const;
+// Undici's package entry point also installs a global dispatcher on Node 22.
+// @ts-expect-error Undici only publishes types for the package entry point.
+import AgentModule from "undici/lib/dispatcher/agent.js";
+// @ts-expect-error Undici only publishes types for the package entry point.
+import Dispatcher1WrapperModule from "undici/lib/dispatcher/dispatcher1-wrapper.js";
 
-let pinned = false;
+const Agent = AgentModule as typeof import("undici").Agent;
+const Dispatcher1Wrapper = Dispatcher1WrapperModule as typeof import("undici").Dispatcher1Wrapper;
 
-export function pinIpv4(): typeof IPV4_BIND {
-  if (pinned) return IPV4_BIND;
-  pinned = true;
-  try {
-    dns.setDefaultResultOrder("ipv4first");
-  } catch {
-    /* Node < 17 */
-  }
-  try {
-    net.setDefaultAutoSelectFamily(false);
-  } catch {
-    /* Node without Happy Eyeballs toggle */
-  }
-  try {
-    const origLookup = dns.lookup.bind(dns);
-    dns.lookup = ((hostname: string, options: unknown, callback?: unknown) => {
-      if (typeof options === "function") {
-        return origLookup(hostname, { family: 4 }, options as never);
-      }
-      const opts =
-        typeof options === "number" ? { family: 4 } : { ...(options as object), family: 4 };
-      return origLookup(hostname, opts as never, callback as never);
-    }) as typeof dns.lookup;
-  } catch {
-    /* lookup pin is best-effort */
-  }
-  try {
-    const require = createRequire(import.meta.url);
-    const undici = require("undici") as {
-      Agent: new (opts: {
-        allowH2: boolean;
-        connect: { family: number; autoSelectFamily: boolean };
-      }) => unknown;
-      setGlobalDispatcher: (dispatcher: unknown) => void;
-    };
-    // allowH2: false — undici >= 8.11 negotiates HTTP/2 by default, and over h2
-    // its legacy wrapper hands Node's *bundled* fetch a response with no headers:
-    // gzip bodies stay encoded and youtubei.js fails every lookup with
-    // "Failed to get player id". This dispatcher serves that bundled fetch.
-    undici.setGlobalDispatcher(
-      new undici.Agent({ allowH2: false, connect: { family: 4, autoSelectFamily: false } }),
-    );
-  } catch {
-    /* undici not resolvable — dns/net pins still apply */
-  }
-  return IPV4_BIND;
+// YouTube's player API and media CDN must see the same source address family.
+// HTTP/1.1 keeps compressed player response headers intact with Node's bundled fetch.
+const directDispatcher = new Dispatcher1Wrapper(
+  new Agent({ allowH2: false, connect: { family: 4, autoSelectFamily: false } }),
+);
+
+export function fetchDirectIpv4(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const options = { ...init, dispatcher: directDispatcher };
+  return fetch(input, options);
 }
-
-pinIpv4();
 
 /** RFC 4193 ULA fc00::/7 (includes fd00::/8, e.g. fda3:…). */
 export function isUlaAddress(ip: string): boolean {

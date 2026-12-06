@@ -6,7 +6,8 @@
  * backend, so the semantics live here and only persistence differs.
  */
 
-export type Spend = { at: number; cost: number };
+// Rows written before spend IDs were added still count until they expire.
+export type Spend = { at: number; cost: number; id?: string };
 
 /** A plan as persisted/configured. `refillPerMs` refills to `capacity` in
  * (capacity/refillPerMs) ms; `windowMax` bounds the sliding-window load. */
@@ -25,12 +26,10 @@ export type Bucket = {
 };
 
 export type TakeResult = {
-  ok: boolean;
   remaining: number;
   retryAfterSec: number;
   limit: number;
-  reason: "ok" | "burst" | "window";
-};
+} & ({ ok: true; reason: "ok" } | { ok: false; reason: "burst" | "window" });
 
 export function pruneSpends(spends: Spend[], now: number, windowMs: number): Spend[] {
   const cutoff = now - windowMs;
@@ -84,7 +83,7 @@ export function refill(bucket: Bucket, plan: QuotaPlan, now: number): void {
  * burst bucket is empty would tell a well-behaved caller it has budget and
  * then 429 it on the very next request.
  */
-export function applyTake(bucket: Bucket, plan: QuotaPlan, cost: number, now: number): TakeResult {
+export function applyTake(bucket: Bucket, plan: QuotaPlan, cost: number, now: number, id?: string): TakeResult {
   refill(bucket, plan, now);
   bucket.spends = pruneSpends(bucket.spends, now, plan.windowMs);
   const load = windowLoad(bucket.spends);
@@ -109,7 +108,7 @@ export function applyTake(bucket: Bucket, plan: QuotaPlan, cost: number, now: nu
     };
   }
   bucket.tokens -= cost;
-  bucket.spends.push({ at: now, cost });
+  bucket.spends.push(id === undefined ? { at: now, cost } : { at: now, cost, id });
   return {
     ok: true,
     remaining: Math.max(0, Math.min(plan.windowMax - (load + cost), Math.floor(bucket.tokens))),
@@ -119,17 +118,12 @@ export function applyTake(bucket: Bucket, plan: QuotaPlan, cost: number, now: nu
   };
 }
 
-/**
- * Return `cost` tokens (capped at capacity) and retire one matching spend so
- * the sliding window stops counting a charge that was never served.
- */
-export function applyRefund(bucket: Bucket, plan: QuotaPlan, cost: number, now: number): void {
+/** Credit a live charge once, even when equal-cost requests finish out of order. */
+export function applyRefund(bucket: Bucket, plan: QuotaPlan, id: string, now: number): void {
   refill(bucket, plan, now);
-  bucket.tokens = Math.min(plan.capacity, bucket.tokens + cost);
-  for (let i = bucket.spends.length - 1; i >= 0; i--) {
-    if (bucket.spends[i]?.cost === cost) {
-      bucket.spends.splice(i, 1);
-      break;
-    }
-  }
+  bucket.spends = pruneSpends(bucket.spends, now, plan.windowMs);
+  const index = bucket.spends.findIndex((spend) => spend.id === id);
+  if (index < 0) return;
+  const [spend] = bucket.spends.splice(index, 1);
+  bucket.tokens = Math.min(plan.capacity, bucket.tokens + spend!.cost);
 }

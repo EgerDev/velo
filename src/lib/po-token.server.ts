@@ -1,10 +1,10 @@
+import { fetchDirectIpv4 } from "@/lib/ipv4-bind.server";
 import { BotGuardClient } from "bgutils-js/botguard";
 import type { WebPoSignalOutput } from "bgutils-js/shared-types";
 import { buildURL, getHeaders, parseLooseJSON, USER_AGENT } from "bgutils-js/utils";
 import { createColdStartToken, WebPoMinter } from "bgutils-js/webpo";
 import { JSDOM } from "jsdom";
 import { sliceBalancedObject } from "@/lib/bypass-parse";
-import "@/lib/ipv4-bind.server";
 
 type Minter = {
   mintAsWebsafeString: (binding: string) => Promise<string>;
@@ -157,7 +157,7 @@ async function createMinter(): Promise<Minter> {
   // guards throw, SSR origin checks read youtube.com). The bind must only
   // span synchronous VM work, never awaits that can stall on the network —
   // and without timeouts a blackholed connection holds undici open ~300s.
-  const pageResponse = await fetch("https://www.youtube.com/", {
+  const pageResponse = await fetchDirectIpv4("https://www.youtube.com/", {
     headers: {
       accept: "*/*",
       "accept-language": "en-US,en;q=0.8",
@@ -195,7 +195,7 @@ async function createMinter(): Promise<Minter> {
   const interpreterUrl =
     challenge.interpreterUrl.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue;
   const script = await (
-    await fetch(`https:${interpreterUrl}`, {
+    await fetchDirectIpv4(`https:${interpreterUrl}`, {
       signal: AbortSignal.timeout(MINT_FETCH_TIMEOUT_MS),
     })
   ).text();
@@ -253,7 +253,7 @@ async function createMinter(): Promise<Minter> {
     return { webPoSignalOutput: signals, botguardResponse: response };
   });
 
-  const integrityTokenResponse = await fetch(buildURL("GenerateIT", true), {
+  const integrityTokenResponse = await fetchDirectIpv4(buildURL("GenerateIT", true), {
     method: "POST",
     headers: getHeaders(),
     body: JSON.stringify([REQUEST_KEY, botguardResponse]),

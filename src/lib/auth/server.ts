@@ -74,12 +74,19 @@ const env = (key: string): string | undefined => {
 // provisions auth; set it to "false" to force auth off everywhere (dev user).
 const authDisabled = env("VITE_AUTH_ENABLED") === "false";
 
-// Broker federation creds: the deployer injects a per-app client when deployed;
-// otherwise fall back to the shared live-preview client, which the broker accepts
-// for any `*.grok-sandbox.com` callback (see `./preview`).
+// Broker federation creds: the deployer injects a per-app client when deployed.
+// The shared live-preview client is only for a sandbox with no fixed public URL.
+// A process that already has BETTER_AUTH_URL but no injected client must not
+// sign in as the shared preview app (see `./preview`).
+const explicitBaseURL = env("BETTER_AUTH_URL");
+const injectedClientId = env("GROK_AUTH_CLIENT_ID");
+const injectedClientSecret = env("GROK_AUTH_CLIENT_SECRET");
+// The shared preview client is a pair. Use it only when nothing was injected
+// and there is no public origin. A half-set pair must not borrow the other half.
+const usePreviewClient = !explicitBaseURL && !injectedClientId && !injectedClientSecret;
 const grokIssuer = env("GROK_AUTH_ISSUER") ?? GROK_ISSUER_DEFAULT;
-const grokClientId = env("GROK_AUTH_CLIENT_ID") ?? PREVIEW_CLIENT_ID;
-const grokClientSecret = env("GROK_AUTH_CLIENT_SECRET") ?? PREVIEW_CLIENT_SECRET;
+const grokClientId = injectedClientId ?? (usePreviewClient ? PREVIEW_CLIENT_ID : undefined);
+const grokClientSecret = injectedClientSecret ?? (usePreviewClient ? PREVIEW_CLIENT_SECRET : undefined);
 
 /** True when federated sign-in is active (real auth is enforced). */
 export const authConfigured =
@@ -91,7 +98,6 @@ export const authConfigured =
 // it derives the origin per-request from the (proxied) host, validated against the
 // preview allowlist, which makes the OAuth `redirect_uri` the concrete preview URL
 // the broker's preview client accepts.
-const explicitBaseURL = env("BETTER_AUTH_URL");
 // Explicit `string[]` (not a readonly tuple) — Better Auth's DynamicBaseURLConfig
 // requires a mutable `allowedHosts: string[]`.
 const previewAllowedHosts: string[] = [...PREVIEW_ALLOWED_HOSTS];

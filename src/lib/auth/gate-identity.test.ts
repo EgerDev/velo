@@ -91,7 +91,36 @@ describe("verifyGateIdentityToken", () => {
       email: "viewer@example.com",
       name: "Viewer",
       teamId: "team-9",
+      emailVerified: false,
     });
+  });
+
+  it("sets emailVerified only when email_verified is boolean true", async () => {
+    const key = await makeKey("k1");
+    const token = await signToken(key, {
+      sub: "user-3",
+      email: "viewer@example.com",
+      email_verified: true,
+      jti: "j3",
+    });
+    const identity = await verifyGateIdentityToken(token, {
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      getKey: gateKeyResolver(uniqueUrl(), staticJwks([key.jwk]).fetchImpl),
+    });
+    assert.equal(identity?.emailVerified, true);
+    const stamped = await signToken(key, {
+      sub: "user-4",
+      email: "viewer@example.com",
+      email_verified: "true",
+      jti: "j4",
+    });
+    const unverified = await verifyGateIdentityToken(stamped, {
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      getKey: gateKeyResolver(uniqueUrl(), staticJwks([key.jwk]).fetchImpl),
+    });
+    assert.equal(unverified?.emailVerified, false);
   });
 
   it("omits optional claims as nulls", async () => {
@@ -107,6 +136,7 @@ describe("verifyGateIdentityToken", () => {
       email: null,
       name: null,
       teamId: null,
+      emailVerified: false,
     });
   });
 

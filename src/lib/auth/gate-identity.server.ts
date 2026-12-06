@@ -15,6 +15,8 @@ export type GateIdentity = {
   email: string | null;
   name: string | null;
   teamId: string | null;
+  /** True only when the gate token's `email_verified` claim is boolean true. */
+  emailVerified: boolean;
 };
 
 export type GateJwks = { keys: JWK[] };
@@ -112,6 +114,7 @@ export async function verifyGateIdentityToken(
       email: typeof payload.email === "string" ? payload.email : null,
       name: typeof payload.name === "string" ? payload.name : null,
       teamId: typeof payload.team_id === "string" ? payload.team_id : null,
+      emailVerified: payload.email_verified === true,
     };
   } catch {
     return null;

@@ -1,21 +1,83 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import dns from "node:dns";
+import { createServer } from "node:http";
 import net from "node:net";
-import { IPV4_BIND, pinIpv4, isUlaAddress, diagnoseIpv6, ipv6Hint } from "./ipv4-bind.server.ts";
 import { downloadHint } from "./download-error.ts";
 import { normalizeSocksUrl } from "./socks-pool.server.ts";
 import { ytdlpArgv, ytdlpFamilyArgs } from "./ytdlp-auth.ts";
 import { IPV6_TROUBLESHOOT } from "./youtube.ts";
 
-test("IPv4 is preferred so player and CDN see the same family", () => {
-  assert.equal(IPV4_BIND, "ipv4first");
-  pinIpv4();
-  assert.equal(net.getDefaultAutoSelectFamily(), false);
-  assert.equal(dns.getDefaultResultOrder(), "ipv4first");
+test("loading YouTube networking preserves process DNS, socket, and dispatcher settings", async () => {
+  // Initialize Node's own dispatcher before loading the YouTube module.
+  await fetch("data:,ready");
+  const legacy = Symbol.for("undici.globalDispatcher.1");
+  const modern = Symbol.for("undici.globalDispatcher.2");
+  const lookup = dns.lookup;
+  const order = dns.getDefaultResultOrder();
+  const autoSelectFamily = net.getDefaultAutoSelectFamily();
+  const dispatchers = [Reflect.get(globalThis, legacy), Reflect.get(globalThis, modern)];
+  await import("./ipv4-bind.server.ts");
+  const family = await new Promise<number>((resolve, reject) => {
+    dns.lookup("localhost", { family: 6 }, (error, _address, family) => {
+      if (error) reject(error);
+      else resolve(family);
+    });
+  });
+  assert.equal(family, 6);
+  assert.equal(dns.lookup, lookup);
+  assert.equal(dns.getDefaultResultOrder(), order);
+  assert.equal(net.getDefaultAutoSelectFamily(), autoSelectFamily);
+  assert.equal(Reflect.get(globalThis, legacy), dispatchers[0]);
+  assert.equal(Reflect.get(globalThis, modern), dispatchers[1]);
 });
 
-test("guest 403 hint points at the matching hop, not cookies first", () => {
+test("direct YouTube fetch uses IPv4 and preserves the Request's body and signal", { timeout: 5000 }, async (t) => {
+  const { fetchDirectIpv4 } = await import("./ipv4-bind.server.ts");
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    res.writeHead(200, { "x-remote-address": req.socket.remoteAddress ?? "" });
+    if (req.method === "GET") {
+      res.end();
+      return;
+    }
+    res.write(Buffer.concat(chunks));
+    // Keep streaming until the caller aborts.
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject).listen(0, "::", resolve);
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const order = dns.getDefaultResultOrder();
+  dns.setDefaultResultOrder("ipv6first");
+  t.after(() => dns.setDefaultResultOrder(order));
+  const { port } = server.address() as net.AddressInfo;
+  const url = `http://localhost:${port}/player`;
+  const controller = new AbortController();
+  const request = new Request(url, {
+    method: "POST",
+    body: "player request",
+    signal: controller.signal,
+  });
+  const response = await fetchDirectIpv4(request);
+  assert.match(response.headers.get("x-remote-address") ?? "", /^(::ffff:)?127\.0\.0\.1$/);
+  const reader = response.body!.getReader();
+  const { value } = await reader.read();
+  assert.equal(new TextDecoder().decode(value), "player request");
+  controller.abort();
+  await assert.rejects(reader.read(), { name: "AbortError" });
+
+  const ordinary = await fetch(url);
+  assert.equal(ordinary.headers.get("x-remote-address"), "::1");
+  await ordinary.text();
+});
+
+test("guest 403 hint points at the matching hop, not cookies first", async () => {
+  const { ipv6Hint } = await import("./ipv4-bind.server.ts");
   const hint = downloadHint("blocked", true);
   assert.match(hint, /matching hop/i);
   assert.doesNotMatch(hint, /cookies\.txt/i);
@@ -23,8 +85,8 @@ test("guest 403 hint points at the matching hop, not cookies first", () => {
 });
 
 test("SOCKS URLs resolve DNS on the hop (socks5h)", () => {
-  const url = normalizeSocksUrl("socks5://203.0.113.9:1080");
-  assert.equal(url, "socks5h://203.0.113.9:1080");
+  const url = normalizeSocksUrl("socks5://8.8.8.8:1080");
+  assert.equal(url, "socks5h://8.8.8.8:1080");
 });
 
 test("direct hops pin IPv4; SOCKS hops omit --force-ipv4 and keep socks5h", () => {
@@ -44,7 +106,8 @@ test("direct hops pin IPv4; SOCKS hops omit --force-ipv4 and keep socks5h", () =
   assert.equal(proxied[proxied.indexOf("--proxy") + 1], "socks5h://203.0.113.9:1080");
 });
 
-test("ULA playback ip is a mismatch; IPv4 is not", () => {
+test("ULA playback ip is a mismatch; IPv4 is not", async () => {
+  const { isUlaAddress, diagnoseIpv6 } = await import("./ipv4-bind.server.ts");
   assert.equal(isUlaAddress("fda3:9b4d:1::aa"), true);
   assert.equal(isUlaAddress("203.0.113.9"), false);
   const diag = diagnoseIpv6({
@@ -73,13 +136,11 @@ IQD+gV34oOMXmlMBqdKIFAylubBppuIPSxhocsnln1sHAwIgCPKgr79CTkK6Q3OW
 Z0vZsMEeSCV7eHHOjgqs2pfEw1Q=
 -----END CERTIFICATE-----`;
 
-test("built-in fetch keeps response headers over TLS once the app dispatcher is installed", async () => {
-  // undici 8.11 made HTTP/2 the default; over h2 Node's bundled fetch got a
-  // response with no headers, so gzip stayed encoded and youtubei.js failed
-  // every lookup with "Failed to get player id". Needs TLS + h2 to reproduce.
+test("direct player fetch keeps compressed response headers over TLS", async () => {
+  // HTTP/2 previously dropped response headers when using Node's bundled fetch.
+  const { fetchDirectIpv4 } = await import("./ipv4-bind.server.ts");
   const { createSecureServer } = await import("node:http2");
   const { gzipSync } = await import("node:zlib");
-  pinIpv4();
   const body = "var scriptUrl = 'https://www.youtube.com/s/player/abc123/www-widgetapi.js';";
   const server = createSecureServer({ key: TEST_KEY, cert: TEST_CERT, allowHTTP1: true }, (_req, res) => {
     res.writeHead(200, { "content-type": "text/javascript", "content-encoding": "gzip" });
@@ -90,7 +151,7 @@ test("built-in fetch keeps response headers over TLS once the app dispatcher is 
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
   try {
     const { port } = server.address() as { port: number };
-    const res = await fetch(`https://127.0.0.1:${port}/iframe_api`);
+    const res = await fetchDirectIpv4(`https://127.0.0.1:${port}/iframe_api`);
     assert.equal(res.headers.get("content-encoding"), "gzip");
     assert.equal(await res.text(), body);
   } finally {

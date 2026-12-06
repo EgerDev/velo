@@ -140,16 +140,13 @@ export function BulkDownloader({ onSelectSingleVideo, initialIds, signedIn }: Bu
       itemsRef,
       queueOptions,
       mutate,
-      processItem: processSingleItem,
-    });
-  };
-
-  const processSingleItem = async (item: BulkItem) => {
-    await processBulkItem({
-      item,
-      signedIn,
-      signal: abortControllerRef.current?.signal,
-      mutate,
+      processItem: (item, scope) => processBulkItem({
+        item,
+        scope,
+        signedIn,
+        signal: abortControllerRef.current?.signal,
+        mutate,
+      }),
     });
   };
 

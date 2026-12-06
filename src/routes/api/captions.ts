@@ -8,6 +8,9 @@ export const Route = createFileRoute("/api/captions")({
   server: {
     handlers: {
       GET: async ({ request }) => {
+        const { crossSiteResponse } = await import("@/lib/auth/isolation.server");
+        const crossSite = crossSiteResponse(request);
+        if (crossSite) return crossSite;
         const url = new URL(request.url);
         const id = parseVideoId(url.searchParams.get("id") ?? "");
         const lang = url.searchParams.get("lang") ?? "";

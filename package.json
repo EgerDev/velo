@@ -1,9 +1,6 @@
 {
   "name": "app-builder-workspace",
   "private": true,
-  "sideEffects": [
-    "src/lib/ipv4-bind.server.ts"
-  ],
   "type": "module",
   "overrides": {
     "nf3": "0.3.17"
@@ -100,6 +97,7 @@
     "eslint-plugin-prettier": "^5.2.6",
     "eslint-plugin-react-hooks": "^5.2.0",
     "eslint-plugin-react-refresh": "^0.4.20",
+    "fflate": "^0.8.3",
     "globals": "^15.15.0",
     "lightningcss": "^1.28.0",
     "nitro": "3.0.260610-beta",

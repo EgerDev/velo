@@ -41,20 +41,18 @@ import {
 } from "@/lib/user-proxy";
 import type { SafeProxyView } from "@/lib/proxy-operations";
 
-type RunProgress = {
-  readonly runId: string;
-  readonly total: number;
-  readonly completed: number;
-  readonly failed: number;
-};
-
-type ValidationRun = RunProgress & {
-  readonly status: string;
-  readonly nextCursor: number;
-  readonly cancelRequested: boolean;
-};
+type ValidationRun = Awaited<ReturnType<typeof getProxyValidationRun>>;
 
 const EMPTY_HISTORY: ProxyHistoryPage = { items: [], nextCursor: null };
+const RUN_STORAGE_KEY = "velo:proxy-validation-run";
+
+function rememberRun(runId: string) {
+  try {
+    sessionStorage.setItem(RUN_STORAGE_KEY, runId);
+  } catch {
+    // Private or embedded browsers can deny storage. The open card still works.
+  }
+}
 
 const ROUTE_STEPS = [
   { icon: Route, label: "Ordered pool" },
@@ -89,6 +87,7 @@ export function ProxyToolsCard() {
   const [revealed, setRevealed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [run, setRun] = useState<ValidationRun | null>(null);
+  const runRequest = useRef(0);
   const [historyPage, setHistoryPage] = useState<ProxyHistoryPage>(EMPTY_HISTORY);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -123,12 +122,42 @@ export function ProxyToolsCard() {
     void refresh();
   }, [refresh]);
 
-  async function readRun(runId: string): Promise<ValidationRun | null> {
+  const readRun = useCallback(async (runId: string): Promise<ValidationRun | null> => {
+    const request = ++runRequest.current;
     const next = await getProxyValidationRun({ data: { runId } });
-    if (!mounted.current) return null;
+    if (!mounted.current || request !== runRequest.current) return null;
     setRun(next);
+    rememberRun(runId);
     return next;
-  }
+  }, []);
+
+  useEffect(() => {
+    try {
+      const runId = sessionStorage.getItem(RUN_STORAGE_KEY);
+      if (runId) void readRun(runId).catch(() => undefined);
+    } catch {
+      // The card can still start a new run without session storage.
+    }
+  }, [readRun]);
+
+  const activeRunId = run?.status === "running" && !run.done && busy === null ? run.runId : null;
+  useEffect(() => {
+    if (activeRunId === null) return;
+    let disposed = false;
+    let pending = false;
+    const timer = setInterval(() => {
+      if (pending) return;
+      pending = true;
+      void getProxyValidationRun({ data: { runId: activeRunId } })
+        .then((next) => { if (!disposed) setRun(next); })
+        .catch(() => undefined)
+        .finally(() => { pending = false; });
+    }, 5_000);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  }, [activeRunId]);
 
   async function runAdd(): Promise<void> {
     const input = value.trim();
@@ -168,9 +197,13 @@ export function ProxyToolsCard() {
   }
 
   async function runAll(): Promise<void> {
+    const runId = crypto.randomUUID();
+    ++runRequest.current;
+    rememberRun(runId);
+    setRun(null);
     setBusy("all");
     try {
-      const progress = await startProxyValidationRun({ data: {} });
+      const progress = await startProxyValidationRun({ data: { idempotencyKey: runId } });
       const result = await readRun(progress.runId);
       if (!mounted.current || result === null) return;
       toast.success(
@@ -181,6 +214,7 @@ export function ProxyToolsCard() {
       await refresh();
     } catch {
       if (mounted.current) toast.error(safeFailure("run"));
+      await readRun(runId).catch(() => undefined);
     } finally {
       if (mounted.current) setBusy(null);
     }
@@ -194,13 +228,14 @@ export function ProxyToolsCard() {
       const result = await readRun(progress.runId);
       if (!mounted.current || result === null) return;
       toast.success(
-        result.completed === result.total
-          ? "All route checks are complete."
+        result.done
+          ? "Validation run finished."
           : "The next validation batch is recorded.",
       );
       await refresh();
     } catch {
       if (mounted.current) toast.error(safeFailure("run"));
+      await readRun(run.runId).catch(() => undefined);
     } finally {
       if (mounted.current) setBusy(null);
     }
@@ -434,14 +469,15 @@ export function ProxyToolsCard() {
           ) : null}
           {run ? (
             <p aria-live="polite" className="font-mono text-xs text-muted">
-              {run.status} · completed {run.completed}/{run.total} · {run.failed} need attention ·
-              next cursor {run.nextCursor}
+              {run.done ? "Finished" : run.status} · checked {run.completed}/{run.total} ·{" "}
+              {run.failed} need attention
+              {run.done && run.completed < run.total ? ` · ${run.total - run.completed} skipped` : ""}
             </p>
           ) : (
             <p className="font-mono text-xs text-subtle">Manual only · no scheduled checks</p>
           )}
         </div>
-        {run && run.completed < run.total ? (
+        {runControls.canResume ? (
           <p className="-mt-3 text-xs leading-relaxed text-muted">
             This run processes up to eight routes per operator action. Continue it when you are
             ready; nothing runs in the background.

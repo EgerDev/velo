@@ -48,13 +48,9 @@ test("stamps pot without dropping the host", () => {
   assert.equal(appendParam("https://x.test/a?b=1", "range", "0-1"), "https://x.test/a?b=1&range=0-1");
 });
 
-// The server-side block predicate lives in bypass.server.ts, whose import
-// graph uses "@/" aliases plus two server-only modules (ipv4-bind.server's
-// dns/net patching, youtube.server's Innertube stack) that a unit test must
-// not load. Map the aliases onto src/ and stub just those two modules, so the
-// module under test — and its isBlock — is the real bypass.server.ts.
+// Map the aliases onto src/ and stub the Innertube stack so the test
+// exercises the actual server-side block predicate without loading Innertube.
 const SERVER_STUBS: Record<string, string> = {
-  "@/lib/ipv4-bind.server": "export {};",
   "@/lib/youtube.server":
     "export async function decipherRawFormat() { throw new Error('stubbed in bypass.test.ts'); }",
   // bypass.ts only needs this for /api/unlock; its import graph drags in the

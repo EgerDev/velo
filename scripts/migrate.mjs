@@ -43,20 +43,29 @@ async function main() {
   }
 
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
-  const client = await pool.connect();
+  let client;
   try {
-    await client.query(
-      "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-    );
-    const applied = (await client.query("SELECT name FROM _migrations")).rows.map(
-      (r) => r.name,
-    );
-
+    client = await pool.connect();
+    let ledgerReady = false;
     let count = 0;
-    for (const { name } of pendingMigrations(entries, applied)) {
-      const text = await readFile(join(migrationsDir, name), "utf8");
+    for (const { name } of pendingMigrations(entries, [])) {
       try {
-        await client.query("BEGIN");
+        await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+        // Serialize the ledger check and DDL across deploys. The lock belongs
+        // to this transaction so it also works with transaction pooling.
+        await client.query("SELECT pg_advisory_xact_lock(hashtext('velo:_migrations'))");
+        if (!ledgerReady) {
+          await client.query(
+            "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+          );
+        }
+        const alreadyApplied = await client.query("SELECT 1 FROM _migrations WHERE name = $1", [name]);
+        if (alreadyApplied.rows.length > 0) {
+          await client.query("COMMIT");
+          ledgerReady = true;
+          continue;
+        }
+        const text = await readFile(join(migrationsDir, name), "utf8");
         // pg's simple-query protocol runs a whole multi-statement file at once.
         await client.query(text);
         await client.query("INSERT INTO _migrations (name) VALUES ($1)", [name]);
@@ -67,27 +76,16 @@ async function main() {
         } catch {
           // ROLLBACK fails when the connection died — keep the original error.
         }
-        // Two deploys can build concurrently, read the same pending list, and
-        // both apply it. The loser trips the _migrations primary key — but the
-        // file did land, from the winner's identical bytes, so this is not a
-        // failure worth failing a build over. (An advisory lock is the other
-        // fix; session-level locks are unsafe through a transaction-mode pooler
-        // like PgBouncer/Neon, where a leaked one wedges every later deploy.)
-        // Scoped to that exact constraint so a unique violation from the
-        // migration's own SQL still fails loudly.
-        if (err?.code === "23505" && err?.constraint === "_migrations_pkey") {
-          console.log(`[migrate] ${name} already applied by a concurrent deploy — skipping.`);
-          continue;
-        }
         console.error(`[migrate] error applying ${name}`);
         throw err;
       }
+      ledgerReady = true;
       console.log(`[migrate] applied ${name}`);
       count += 1;
     }
     console.log(count ? `[migrate] done — ${count} migration(s) applied.` : "[migrate] up to date.");
   } finally {
-    client.release();
+    client?.release();
     await pool.end();
   }
 }

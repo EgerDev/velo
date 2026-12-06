@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cacheBudget, cacheKey, isUsableCachedBlob, pickEvictions, planRecentSave, setMediaCacheOwner } from "./media-cache.ts";
+import { mediaCacheScope } from "./media-cache-owner.ts";
+import { cacheBudget, cacheKey, isUsableCachedBlob, pickEvictions, planRecentSave, putCachedMedia, setMediaCacheOwner } from "./media-cache.ts";
 
 test("cache key is unique per account", () => {
   setMediaCacheOwner("guest");
@@ -58,4 +59,59 @@ test("corrupt or tiny blobs are cache misses", () => {
   assert.equal(isUsableCachedBlob(new Blob(["x"], { type: "video/mp4" })), false);
   assert.equal(isUsableCachedBlob(new Blob(["<html></html>"], { type: "text/html" })), false);
   assert.equal(isUsableCachedBlob(new Blob([new Uint8Array(4096)], { type: "video/mp4" })), true);
+});
+
+test("an account switch during a cache write discards the pending copy", async (t) => {
+  const writes: unknown[] = [];
+  const db = {
+    close() {},
+    transaction() {
+      const tx = {
+        oncomplete: () => {},
+        objectStore: () => ({
+          getAll() {
+            const req = { result: [], onsuccess: () => {} };
+            queueMicrotask(() => req.onsuccess());
+            return req;
+          },
+          put(record: unknown) { writes.push(record); },
+        }),
+      };
+      setImmediate(() => tx.oncomplete());
+      return tx;
+    },
+  };
+  const fakeIndexedDb = {
+    open() {
+      const req = { result: db, onsuccess: () => {} };
+      queueMicrotask(() => req.onsuccess());
+      return req;
+    },
+  };
+  let notifyEstimate!: () => void;
+  const estimateStarted = new Promise<void>((resolve) => { notifyEstimate = resolve; });
+  let finishEstimate!: (value: { usage: number; quota: number }) => void;
+  const estimate = new Promise<{ usage: number; quota: number }>((resolve) => { finishEstimate = resolve; });
+  Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: fakeIndexedDb });
+  Object.defineProperty(navigator, "storage", {
+    configurable: true,
+    value: { estimate: () => { notifyEstimate(); return estimate; } },
+  });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, "indexedDB");
+    Reflect.deleteProperty(navigator, "storage");
+    setMediaCacheOwner("guest");
+  });
+  const bytes = new Uint8Array(4096);
+  bytes.set([0, 0, 0, 24, 102, 116, 121, 112]); // MP4 ftyp header
+  const blob = new Blob([bytes], { type: "video/mp4" });
+  setMediaCacheOwner("u:alice");
+  const scope = mediaCacheScope();
+  const pending = putCachedMedia({ videoId: "video", itag: 18, filename: "clip.mp4", blob });
+  await estimateStarted;
+  setMediaCacheOwner("u:bob");
+  assert.equal(scope.signal.aborted, true);
+  finishEstimate({ usage: 0, quota: 1024 ** 3 });
+  await pending;
+  assert.deepEqual(writes, []);
 });

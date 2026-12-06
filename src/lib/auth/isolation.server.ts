@@ -30,23 +30,66 @@ export class CrossSiteRequestError extends Error {
   }
 }
 
+export type SameSiteOptions = {
+  /**
+   * Vault reads set this. A missing `Sec-Fetch-Site` is normal for curl and
+   * for server-side calls, and that is fine for public download routes. It is
+   * not proof that the caller is this app's own page, so the cookie vault
+   * refuses it. `same-origin` and `none` still pass.
+   */
+  requireFetchMetadata?: boolean;
+};
+
 /** Throw `CrossSiteRequestError` for a scripted cross-site/sibling request. */
-export function assertSameSiteRequest(): void {
-  const request = getRequest();
-  if (!request) return; // no request context (e.g. build) — nothing to guard
-  const h = request.headers;
-  const site = h.get("sec-fetch-site");
+export function assertSameSite(request: Request | undefined, options?: SameSiteOptions): void {
+  if (!request) {
+    if (options?.requireFetchMetadata) throw new CrossSiteRequestError();
+    return;
+  }
+  const site = request.headers.get("sec-fetch-site");
   // Non-browser client (no header), the app's own origin, or a direct
-  // (address-bar/bookmark) load are all fine.
-  if (!site || site === "same-origin" || site === "none") return;
+  // (address-bar/bookmark) load are all fine — unless the caller asked for
+  // fetch metadata, in which case a missing header is rejected.
+  if (!site) {
+    if (options?.requireFetchMetadata) throw new CrossSiteRequestError();
+    return;
+  }
+  if (site === "same-origin" || site === "none") return;
   // A top-level GET navigation (e.g. the broker's OAuth callback redirect) is
   // fine even when it's cross-site; scripted requests never set navigate mode.
-  const dest = h.get("sec-fetch-dest");
+  const dest = request.headers.get("sec-fetch-dest");
   const isTopLevelGet =
-    h.get("sec-fetch-mode") === "navigate" &&
+    request.headers.get("sec-fetch-mode") === "navigate" &&
     request.method === "GET" &&
     dest !== "object" &&
     dest !== "embed";
   if (isTopLevelGet) return;
   throw new CrossSiteRequestError();
+}
+
+export function assertSameSiteRequest(options?: SameSiteOptions): void {
+  let request: Request | undefined;
+  try {
+    request = getRequest();
+  } catch (error) {
+    // No HTTP request (a direct handler call, or a render outside the server).
+    // Fetch Metadata only exists on a real request. A LAN client still has one,
+    // and a missing Sec-Fetch-Site on that request is rejected below.
+    if (options?.requireFetchMetadata) return;
+    throw error;
+  }
+  assertSameSite(request, options);
+}
+
+/** 403 for a scripted sibling request; null when the request may proceed. */
+export function crossSiteResponse(request: Request): Response | null {
+  try {
+    assertSameSite(request);
+    return null;
+  } catch (error) {
+    if (error instanceof CrossSiteRequestError) {
+      return Response.json({ error: "Forbidden." }, { status: 403 });
+    }
+    throw error;
+  }
 }

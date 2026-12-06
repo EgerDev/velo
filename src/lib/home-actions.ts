@@ -7,6 +7,7 @@ import { classifyDownloadError, downloadHint, isUserAbort, shouldEscalateSave } 
 import { GUEST } from "@/lib/guest-copy";
 import type { ResultsView } from "@/lib/home-draft";
 import type { FallbackPrompt } from "@/components/home-single";
+import { mediaCacheScope } from "@/lib/media-cache-owner";
 import type { HistoryItem } from "@/lib/history-store";
 
 let resolveService: Promise<typeof import("@/lib/resolve-video")> | null = null;
@@ -114,12 +115,17 @@ export async function runHomeDownload(opts: {
   const abort = new AbortController();
   opts.abortRef.current = abort;
   const pendingSave = opts.pending ?? beginBuilderSave(`${opts.target.title}.${opts.preset.ext}`);
+  if (pendingSave.scope !== mediaCacheScope()) {
+    void discardPendingSave(pendingSave);
+    return;
+  }
+  const signal = AbortSignal.any([abort.signal, pendingSave.scope.signal]);
   let wrote = false;
   // Race legs that lost can still report after the save settles; letting them
   // through replaced the final failure message (or a newer run's progress).
   let settled = false;
   const onProgress = (next: DownloadProgress) => {
-    if (!settled && opts.abortRef.current === abort) opts.setProgress(next);
+    if (!settled && !signal.aborted && opts.abortRef.current === abort) opts.setProgress(next);
   };
   void import("@/lib/media-cache")
     .then(({ persistStorage }) => persistStorage())
@@ -136,11 +142,12 @@ export async function runHomeDownload(opts: {
       preset: opts.preset,
       signedIn: opts.signedIn,
       pendingSave,
-      signal: abort.signal,
+      signal,
       onProgress,
     });
     wrote = true;
     settled = true;
+    if (pendingSave.scope !== mediaCacheScope()) return;
     opts.record({
       id: opts.target.id,
       title: opts.target.title,
@@ -155,7 +162,7 @@ export async function runHomeDownload(opts: {
     toast.success(`Saving ${saved.title}`);
   } catch (err) {
     settled = true;
-    if (isUserAbort(err, abort.signal)) return;
+    if (isUserAbort(err, signal)) return;
     // Offline is not "YouTube restricted this quality": offering a lower one
     // would blame YouTube and cost the user quality when a retry would do.
     const offline = typeof navigator !== "undefined" && navigator.onLine === false;
@@ -164,6 +171,7 @@ export async function runHomeDownload(opts: {
       if (fallback && fallback.itag !== opts.preset.itag) {
         opts.setDownloading(false);
         opts.setFallbackPrompt({
+          scope: pendingSave.scope,
           target: opts.target,
           requestedPreset: opts.preset,
           fallbackPreset: fallback,
@@ -205,7 +213,11 @@ export async function redownloadHistoryItem(opts: {
   const pendingSave = beginBuilderSave(`${opts.item.title}.${opts.item.lastExt || "mp4"}`);
   const { getCachedMedia, persistStorage, planRecentSave } = await import("@/lib/media-cache");
   void persistStorage();
-  const cached = await getCachedMedia(opts.item.id, opts.item.lastItag);
+  const cached = await getCachedMedia(opts.item.id, opts.item.lastItag, pendingSave.scope);
+  if (pendingSave.scope !== mediaCacheScope()) {
+    void discardPendingSave(pendingSave);
+    return;
+  }
   const plan = planRecentSave(Boolean(cached));
   if (plan.action === "local" && cached) {
     opts.setDownloading(true);
@@ -229,6 +241,11 @@ export async function redownloadHistoryItem(opts: {
   try {
     const { resolveVideo } = await loadResolveService();
     const result = await resolveVideo({ data: { url: opts.item.url } });
+    if (pendingSave.scope !== mediaCacheScope()) {
+      void discardPendingSave(pendingSave);
+      if (opts.abortRef.current === abort) opts.setDownloading(false);
+      return;
+    }
     opts.applyVideo(result, opts.item.lastItag);
     const preset =
       result.presets.find((p) => p.itag === opts.item.lastItag) ?? pickBestPreset(result.presets) ?? result.presets[0];

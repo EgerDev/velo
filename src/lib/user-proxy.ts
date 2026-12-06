@@ -184,28 +184,15 @@ export const runAllProxyValidations = createServerFn({ method: "POST" })
   .validator((input: unknown) => z.object({ videoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/).optional(), idempotencyKey: z.string().uuid().optional() }).parse(input))
   .handler(async ({ data, context }) => {
     return proxyActionHandlers.runAllProxyValidations({ userId: context.userId, gate: gateOrThrow, run: async () => {
-    const [{ getProxyDatabase }, { createUserProxyRepository }, { createDatabaseRunStore, runAllProxyChecks }, { validateProxyRoute }] = await Promise.all([
-      import("@/lib/user-proxy-repository-db.server"), import("@/lib/user-proxy-repository.server"),
-      import("@/lib/proxy-run-service.server"), import("@/lib/proxy-validator.server"),
-    ]);
-    const database = await getProxyDatabase();
-    if (data.idempotencyKey !== undefined) {
-      const existing = await database.query<{ total_count: number; completed_count: number; failed_count: number; next_cursor: number }>("select total_count,completed_count,failed_count,next_cursor from velo_proxy_validation_run where id=$1", [data.idempotencyKey]);
-      const row = existing.rows[0];
-      if (row !== undefined) return { runId: data.idempotencyKey, total: row.total_count, completed: row.completed_count, failed: row.failed_count, nextCursor: row.next_cursor, done: row.next_cursor >= row.total_count };
-    }
-    const repository = createUserProxyRepository(database);
-    const routes = await repository.list();
-    if (data.idempotencyKey !== undefined) {
-      await createDatabaseRunStore(database, repository).create(routes, data.idempotencyKey);
-      const claimed = await database.query<{ id: string }>("update velo_proxy_validation_run set lease_token=$2,lease_expires_at=now()+interval '120 seconds' where id=$1 and lease_token is null returning id", [data.idempotencyKey, crypto.randomUUID()]);
-      if (claimed.rows.length === 0) {
-        const current = await database.query<{ total_count: number; completed_count: number; failed_count: number; next_cursor: number }>("select total_count,completed_count,failed_count,next_cursor from velo_proxy_validation_run where id=$1", [data.idempotencyKey]);
-        const row = current.rows[0];
-        if (row !== undefined) return { runId: data.idempotencyKey, total: row.total_count, completed: row.completed_count, failed: row.failed_count, nextCursor: row.next_cursor, done: row.next_cursor >= row.total_count };
-      }
-    }
-      return runAllProxyChecks(routes, createDatabaseRunStore(database, repository), (url, signal) => validateProxyRoute(url, { videoId: data.videoId, signal }), 2, data.idempotencyKey);
+      const [{ getProxyDatabase }, { createUserProxyRepository }, { createDatabaseRunStore }, { validateProxyRoute }] = await Promise.all([
+        import("@/lib/user-proxy-repository-db.server"), import("@/lib/user-proxy-repository.server"),
+        import("@/lib/proxy-run-service.server"), import("@/lib/proxy-validator.server"),
+      ]);
+      const database = await getProxyDatabase();
+      const repository = createUserProxyRepository(database);
+      return createDatabaseRunStore(database, repository).start(
+        await repository.list(), (url, signal) => validateProxyRoute(url, { videoId: data.videoId, signal }), 2, data.idempotencyKey,
+      );
     } });
   });
 
@@ -253,7 +240,7 @@ export const testProxyValidation = createServerFn({ method: "POST" })
   .validator((input: unknown) => z.object({ id: z.string().min(1).max(64), videoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/).optional() }).parse(input))
   .handler(async ({ data, context }) => {
     return proxyActionHandlers.testProxyValidation({ userId: context.userId, gate: gateOrThrow, run: async () => {
-    const [{ ProxyIdSchema }, { getProxyDatabase }, { createUserProxyRepository }, { createDatabaseRunStore, runAllProxyChecks }, { validateProxyRoute }] = await Promise.all([
+    const [{ ProxyIdSchema }, { getProxyDatabase }, { createUserProxyRepository }, { createDatabaseRunStore }, { validateProxyRoute }] = await Promise.all([
       import("@/lib/proxy-operations"), import("@/lib/user-proxy-repository-db.server"), import("@/lib/user-proxy-repository.server"),
       import("@/lib/proxy-run-service.server"), import("@/lib/proxy-validator.server"),
     ]);
@@ -261,7 +248,7 @@ export const testProxyValidation = createServerFn({ method: "POST" })
     const repository = createUserProxyRepository(database);
     const id = ProxyIdSchema.parse(data.id);
     const route = (await repository.list()).find((item) => item.id === id);
-      return runAllProxyChecks(route === undefined ? [] : [route], createDatabaseRunStore(database, repository), (url, signal) => validateProxyRoute(url, { videoId: data.videoId, signal }), 1);
+      return createDatabaseRunStore(database, repository).start(route === undefined ? [] : [route], (url, signal) => validateProxyRoute(url, { videoId: data.videoId, signal }), 1);
     } });
   });
 
@@ -272,9 +259,11 @@ export const cancelProxyValidationRun = createServerFn({ method: "POST" })
   .validator((input: unknown) => z.object({ runId: runIdSchema }).parse(input))
   .handler(async ({ data, context }): Promise<{ readonly ok: true }> => {
     return proxyActionHandlers.cancelProxyValidationRun({ userId: context.userId, gate: gateOrThrow, run: async () => {
-      const [{ getProxyDatabase }, { abortProxyValidationRun }] = await Promise.all([import("@/lib/user-proxy-repository-db.server"), import("@/lib/proxy-run-service.server")]);
-      await (await getProxyDatabase()).query("update velo_proxy_validation_run set cancel_requested=true,status=case when status in ('pending','running') then 'cancelled' else status end,completed_at=case when status in ('pending','running') then now() else completed_at end where id=$1", [data.runId]);
-      abortProxyValidationRun(data.runId);
+      const [{ getProxyDatabase }, { createUserProxyRepository }, { createDatabaseRunStore }] = await Promise.all([
+        import("@/lib/user-proxy-repository-db.server"), import("@/lib/user-proxy-repository.server"), import("@/lib/proxy-run-service.server"),
+      ]);
+      const database = await getProxyDatabase();
+      await createDatabaseRunStore(database, createUserProxyRepository(database)).cancel(data.runId);
       return { ok: true };
     } });
   });
@@ -284,22 +273,14 @@ export const resumeProxyValidationRun = createServerFn({ method: "POST" })
   .validator((input: unknown) => z.object({ runId: runIdSchema }).parse(input))
   .handler(async ({ data, context }) => {
     return proxyActionHandlers.resumeProxyValidationRun({ userId: context.userId, gate: gateOrThrow, run: async () => {
-    const [{ getProxyDatabase }, { createUserProxyRepository }, { createDatabaseRunStore, remainingResumeRoutes, runAllProxyChecks }, { validateProxyRoute }, { ProxyIdSchema }] = await Promise.all([
-      import("@/lib/user-proxy-repository-db.server"), import("@/lib/user-proxy-repository.server"), import("@/lib/proxy-run-service.server"), import("@/lib/proxy-validator.server"),
-      import("@/lib/proxy-operations"),
-    ]);
-    const database = await getProxyDatabase();
-    const result = await database.query<{ route_ids: string[]; next_cursor: number; total_count: number; completed_count: number; failed_count: number }>("update velo_proxy_validation_run set status='running',lease_token=$2,lease_expires_at=now()+interval '120 seconds' where id=$1 and not cancel_requested and status in ('pending','partial','failed') and (lease_expires_at is null or lease_expires_at<now()) returning route_ids,next_cursor,total_count,completed_count,failed_count", [data.runId, crypto.randomUUID()]);
-    const row = result.rows[0];
-    if (row === undefined) throw new ProxyActionError("not_resumable", "Run is not resumable.");
-    const repository = createUserProxyRepository(database);
-    const snapshot = { runId: data.runId, routeIds: row.route_ids.map((id) => ProxyIdSchema.parse(id)), nextCursor: row.next_cursor };
-    const routes = remainingResumeRoutes(snapshot, await repository.list());
-    await runAllProxyChecks(routes, createDatabaseRunStore(database, repository), (url, signal) => validateProxyRoute(url, { signal }), 2, data.runId);
-    const fresh = await database.query<{ total_count: number; completed_count: number; failed_count: number; next_cursor: number }>("select total_count,completed_count,failed_count,next_cursor from velo_proxy_validation_run where id=$1", [data.runId]);
-    const progress = fresh.rows[0];
-    if (progress === undefined) throw new ProxyActionError("not_found", "Run was not found.");
-      return { runId: data.runId, total: progress.total_count, completed: progress.completed_count, failed: progress.failed_count, nextCursor: progress.next_cursor, done: progress.next_cursor >= progress.total_count };
+      const [{ getProxyDatabase }, { createUserProxyRepository }, { createDatabaseRunStore }, { validateProxyRoute }] = await Promise.all([
+        import("@/lib/user-proxy-repository-db.server"), import("@/lib/user-proxy-repository.server"), import("@/lib/proxy-run-service.server"), import("@/lib/proxy-validator.server"),
+      ]);
+      const database = await getProxyDatabase();
+      const progress = await createDatabaseRunStore(database, createUserProxyRepository(database))
+        .resume(data.runId, (url, signal) => validateProxyRoute(url, { signal }));
+      if (progress === undefined) throw new ProxyActionError("not_resumable", "Run is not resumable.");
+      return progress;
     } });
   });
 
@@ -310,11 +291,13 @@ export const getProxyValidationRun = createServerFn({ method: "GET" })
   .validator((input: unknown) => z.object({ runId: runIdSchema }).parse(input))
   .handler(async ({ data, context }) => {
     return proxyActionHandlers.getProxyValidationRun({ userId: context.userId, gate: gateOrThrow, run: async () => {
-      const { getProxyDatabase } = await import("@/lib/user-proxy-repository-db.server");
-      const result = await (await getProxyDatabase()).query<{ id: string; status: string; total_count: number; completed_count: number; failed_count: number; next_cursor: number; cancel_requested: boolean }>("select id,status,total_count,completed_count,failed_count,next_cursor,cancel_requested from velo_proxy_validation_run where id=$1", [data.runId]);
-      const row = result.rows[0];
-      if (row === undefined) throw new ProxyActionError("not_found", "Run was not found.");
-      return { runId: row.id, status: row.status, total: row.total_count, completed: row.completed_count, failed: row.failed_count, nextCursor: row.next_cursor, done: row.next_cursor >= row.total_count, cancelRequested: row.cancel_requested };
+      const [{ getProxyDatabase }, { createUserProxyRepository }, { createDatabaseRunStore }] = await Promise.all([
+        import("@/lib/user-proxy-repository-db.server"), import("@/lib/user-proxy-repository.server"), import("@/lib/proxy-run-service.server"),
+      ]);
+      const database = await getProxyDatabase();
+      const run = await createDatabaseRunStore(database, createUserProxyRepository(database)).get(data.runId);
+      if (run === undefined) throw new ProxyActionError("not_found", "Run was not found.");
+      return run;
     } });
   });
 

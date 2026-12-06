@@ -1,3 +1,4 @@
+import { fetchDirectIpv4 } from "@/lib/ipv4-bind.server";
 import type { CaptionTrack, TranslationLanguage } from "@/lib/youtube";
 import { YOUTUBE_TRANSLATE_LANGUAGES } from "@/lib/youtube";
 import { fileBasename } from "@/lib/safe-filename";
@@ -101,7 +102,7 @@ export async function streamYoutubeCaptions(
 
   const target = new URL(track.base_url);
   target.searchParams.set("fmt", "vtt");
-  const upstream = await fetch(target.toString(), {
+  const upstream = await fetchDirectIpv4(target.toString(), {
     headers: {
       accept: "text/vtt, text/plain, */*",
       referer: "https://www.youtube.com/",
@@ -219,7 +220,7 @@ export async function getTranscriptText(
   // --- Direct fetch with yt-dlp fallback on 429 ----------------------------
   let vttText: string | null = null;
 
-  const upstream = await fetch(target.toString(), {
+  const upstream = await fetchDirectIpv4(target.toString(), {
     headers: {
       accept: "text/vtt, text/plain, */*",
       referer: "https://www.youtube.com/",

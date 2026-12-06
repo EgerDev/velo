@@ -1,17 +1,21 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
-async function assertMetadataBudget(): Promise<void> {
+async function assertMetadataBudget(cost = 1): Promise<void> {
   const { getRequest } = await import("@tanstack/react-start/server");
+  const { assertSameSite } = await import("@/lib/auth/isolation.server");
   const { metadataBackstopResponse } = await import("@/lib/guest-limit.server");
   let request: Request | undefined;
   try {
     request = getRequest();
   } catch {
-    return;
+    request = undefined;
   }
-  if (!request) return;
-  const limited = await metadataBackstopResponse(request);
+  // No request context means we cannot name a network or see Fetch Metadata.
+  // Charging nobody, or skipping the check, would leave the lookup uncapped.
+  if (!request) throw new Error("Lookup is unavailable right now.");
+  assertSameSite(request);
+  const limited = await metadataBackstopResponse(request, cost);
   if (limited) throw new Error("Too many lookups from this network. Wait a moment, then retry.");
 }
 
@@ -108,7 +112,7 @@ export const resolveBulkVideos = createServerFn({ method: "POST" })
       .parse(input),
   )
   .handler(async ({ data }) => {
-    await assertMetadataBudget();
+    await assertMetadataBudget(data.ids.length);
     const { resolveBulkMetadata } = await import("@/lib/youtube.server");
     return resolveBulkMetadata(data.ids);
   });

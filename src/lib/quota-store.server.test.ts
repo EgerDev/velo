@@ -41,7 +41,7 @@ test("the shared store survives two handles: spend, block, refund, spend again",
   const blocked = await takeTokensShared("guest:shared-a", GUEST, 1, 1_800_000_000_001, database);
   assert.equal(blocked.ok, false);
   assert.equal(blocked.reason, "burst");
-  await refundTokensShared("guest:shared-a", GUEST, 3, 1_800_000_000_002, database);
+  await refundTokensShared("guest:shared-a", GUEST, first.spendId, 1_800_000_000_002, database);
   const again = await takeTokensShared("guest:shared-a", GUEST, 3, 1_800_000_000_003, database);
   assert.equal(again.ok, true);
 });
@@ -121,14 +121,21 @@ test("sliding window ages cost out instead of cliff-resetting (durable)", async 
   assert.equal(afterFirstExpires.reason, "window");
 });
 
-test("refundTokens restores a failed hop (durable)", async () => {
+test("an out-of-order refund removes only its persisted charge", async () => {
   const database = await fixture();
   const now = 1_800_080_000_000;
   const key = "guest:refund";
-  assert.equal((await takeTokensShared(key, GUEST_PLAN, 1, now, database)).ok, true);
-  await refundTokensShared(key, GUEST, 1, now, database);
-  const again = await takeTokensShared(key, GUEST, 3, now, database);
-  assert.equal(again.ok, true);
+  const first = await takeTokensShared(key, GUEST, 1, now, database);
+  const second = await takeTokensShared(key, GUEST, 1, now + 1, database);
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  await refundTokensShared(key, GUEST, first.spendId, now + 2, database);
+  await refundTokensShared(key, GUEST, first.spendId, now + 2, database);
+  const { rows: [row] } = await database.query<{ spends: unknown; tokens: number }>(
+    "select spends, tokens from velo_quota_state where key = $1", [key],
+  );
+  assert.deepEqual(row?.spends, [{ id: second.spendId, cost: 1, at: now + 1 }]);
+  assert.ok(Number(row?.tokens) < GUEST.capacity);
 });
 
 test("rotating the guest header cannot outrun the per-IP backstop (durable)", async () => {

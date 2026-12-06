@@ -90,12 +90,18 @@ test("keeps cancellation reachable after a synchronous validation batch returns 
   assert.deepEqual(
     validationRunControls({
       status: "partial",
-      total: 16,
-      completed: 8,
+      done: false,
       cancelRequested: false,
     }),
     { canResume: true, canCancel: true, cancelLabel: "Cancel remaining checks" },
   );
+});
+
+test("a finished validation snapshot with a skipped route has no run controls", () => {
+  const run = { status: "partial", total: 3, completed: 2, done: true, cancelRequested: false };
+  const controls = validationRunControls(run);
+  assert.equal(controls.canResume, false);
+  assert.equal(controls.canCancel, false);
 });
 
 test("renders a deterministic stale-evidence message from the safe stale flag", () => {
