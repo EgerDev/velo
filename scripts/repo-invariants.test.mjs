@@ -239,6 +239,60 @@ export function apiRouteQuotaViolations(source, filename = "<route>") {
   return violations;
 }
 
+/**
+ * Server functions use `.validator(` uniformly — `.inputValidator(` is not part
+ * of the convention. Only fires in files that actually declare a createServerFn.
+ */
+export function inputValidatorViolations(source, filename = "<source>") {
+  if (!source.includes("createServerFn")) return [];
+  const violations = [];
+  for (const m of source.matchAll(/\.inputValidator\s*\(/g)) {
+    const line = source.slice(0, m.index).split("\n").length;
+    violations.push(`${filename}: .inputValidator() at line ${line} — use .validator()`);
+  }
+  return violations;
+}
+
+/**
+ * App migrations must not add foreign keys to the `"user"` table: the preview
+ * dev-user (`DEV_USER_ID = "dev-user"`) has no row there, so the constraint
+ * fails on insert. 0001_auth.sql owns the auth schema and is exempt.
+ */
+export function appMigrationUserFkViolations(sql, filename = "<migration>") {
+  const violations = [];
+  const seen = new Set();
+  const patterns = [
+    /\breferences\s+(?:(?:"[^"]+"|[\w$]+)\s*\.\s*)?"user"/gi,
+    /\breferences\s+(?:(?:"[^"]+"|[\w$]+)\s*\.\s*)?user\s*\(/gi,
+  ];
+  for (const re of patterns) {
+    for (const m of sql.matchAll(re)) {
+      if (seen.has(m.index)) continue;
+      seen.add(m.index);
+      const line = sql.slice(0, m.index).split("\n").length;
+      violations.push(
+        `${filename}: line ${line} adds a foreign key to the "user" table — preview's dev-user has no row in "user"`,
+      );
+    }
+  }
+  return violations;
+}
+
+/**
+ * API route responses must never leak stack traces — handlers return fixed
+ * safe messages or redacted codes, so `.stack` must not be referenced.
+ */
+export function apiRouteStackLeakViolations(source, filename = "<route>") {
+  const violations = [];
+  for (const m of source.matchAll(/\.stack\b/g)) {
+    const line = source.slice(0, m.index).split("\n").length;
+    violations.push(
+      `${filename}: .stack reference at line ${line} — never leak stack traces in API responses`,
+    );
+  }
+  return violations;
+}
+
 /** Recursively list files under `dir` as sorted posix-style relative paths. */
 function listTree(dir, base = dir) {
   const out = [];
@@ -248,6 +302,30 @@ function listTree(dir, base = dir) {
     else if (entry.isFile()) out.push(full.slice(base.length + 1).split(sep).join("/"));
   }
   return out.sort();
+}
+
+/** Sorted top-level migration file names — migrations/*.sql only (the
+ * migrations/auth/ schema is applied by Better Auth, not the migration chain,
+ * matching the non-recursive glob in src/lib/db.ts). */
+function migrationFiles() {
+  return readdirSync(join(ROOT, "migrations"), { withFileTypes: true })
+    .filter((d) => d.isFile() && d.name.endsWith(".sql"))
+    .map((d) => d.name)
+    .sort();
+}
+
+/**
+ * src/lib-relative paths of non-test .ts modules declaring both createServerFn
+ * and authMiddleware — the set the auth contract guards, discovered so future
+ * authenticated server-fn modules are covered automatically.
+ */
+function discoverAuthServerFnModules() {
+  return listTree(join(ROOT, "src", "lib"))
+    .filter((rel) => rel.endsWith(".ts") && !rel.endsWith(".test.ts"))
+    .filter((rel) => {
+      const src = read(`src/lib/${rel}`);
+      return src.includes("createServerFn") && src.includes("authMiddleware");
+    });
 }
 
 test("router contract: named getRouter, error boundary, no app/ dir", () => {
@@ -397,23 +475,24 @@ test("secret hygiene: .env ignored and absent from repo root", () => {
 });
 
 test("server-fn auth contract: authMiddleware + no client userId + tenant scoping", () => {
-  const files = [
-    "src/lib/vault.ts",
-    "src/lib/user-proxy.ts",
-    "src/lib/tool-updates.ts",
-    "src/lib/session-isolation.ts",
-  ];
-  for (const rel of files) {
-    const src = read(rel);
+  const discovered = discoverAuthServerFnModules();
+  for (const core of ["vault.ts", "user-proxy.ts", "tool-updates.ts", "session-isolation.ts"]) {
+    assert.ok(
+      discovered.includes(core),
+      `src/lib/${core} must be discovered as an authMiddleware server-fn module`,
+    );
+  }
+  for (const rel of discovered) {
+    const src = read(`src/lib/${rel}`);
     assert.deepEqual(
       serverFnAuthViolations(src),
       [],
-      `${rel}: every createServerFn must chain .middleware([authMiddleware])`,
+      `src/lib/${rel}: every createServerFn must chain .middleware([authMiddleware])`,
     );
     assert.deepEqual(
       clientUserIdSchemaViolations(src),
       [],
-      `${rel}: input schemas must not accept a client-supplied userId`,
+      `src/lib/${rel}: input schemas must not accept a client-supplied userId`,
     );
   }
   assert.deepEqual(
@@ -421,6 +500,16 @@ test("server-fn auth contract: authMiddleware + no client userId + tenant scopin
     [],
     "every youtube_vault query in src/lib/vault.ts must scope by context.userId",
   );
+});
+
+test("server-fn validator convention: .validator( only, never .inputValidator(", () => {
+  const offenders = [];
+  for (const rel of listTree(join(ROOT, "src")).filter(
+    (r) => (r.endsWith(".ts") || r.endsWith(".tsx")) && !r.endsWith(".test.ts"),
+  )) {
+    offenders.push(...inputValidatorViolations(read(`src/${rel}`), rel));
+  }
+  assert.deepEqual(offenders, [], "server functions must use .validator(), not .inputValidator()");
 });
 
 test("api route abuse-control contract: quota/backstop on every route", () => {
@@ -438,6 +527,45 @@ test("api route abuse-control contract: quota/backstop on every route", () => {
       [],
       `src/routes/api/${name} violates the download-quota/metadata-backstop contract`,
     );
+  }
+});
+
+test("api route hygiene: no .stack references (leak guard)", () => {
+  const offenders = [];
+  for (const rel of listTree(join(ROOT, "src", "routes", "api")).filter((r) =>
+    r.endsWith(".ts"),
+  )) {
+    offenders.push(...apiRouteStackLeakViolations(read(`src/routes/api/${rel}`), rel));
+  }
+  assert.deepEqual(offenders, [], "API routes must never reference .stack — return fixed safe messages");
+});
+
+test("migration contract: app migrations never FK to the \"user\" table", () => {
+  const files = migrationFiles();
+  assert.ok(files.length > 0, "migrations/ must contain .sql files");
+  for (const name of files) {
+    if (name === "0001_auth.sql") continue; // the auth schema owns the "user" table
+    const sql = readFileSync(join(ROOT, "migrations", name), "utf8");
+    assert.deepEqual(
+      appMigrationUserFkViolations(sql, name),
+      [],
+      `${name} must not add a foreign key to the "user" table`,
+    );
+  }
+});
+
+test("migration chain applies cleanly on in-memory PGLite", async () => {
+  const files = migrationFiles();
+  assert.ok(files.length > 0, "migrations/ must contain .sql files");
+  const { PGlite } = await import("@electric-sql/pglite");
+  const pg = new PGlite();
+  try {
+    await pg.waitReady;
+    for (const name of files) {
+      await pg.exec(readFileSync(join(ROOT, "migrations", name), "utf8"));
+    }
+  } finally {
+    await pg.close();
   }
 });
 
@@ -522,4 +650,50 @@ test("invariant helpers self-test on synthetic snippets", () => {
   assert.deepEqual(apiRouteQuotaViolations("metadataBackstopResponse(request);", "x.ts"), []);
   assert.equal(apiRouteQuotaViolations("const x = 1;", "x.ts").length, 1, "no abuse-control call flags once");
   assert.equal(apiRouteQuotaViolations("await downloadQuotaResponse(r);", "x.ts").length, 1, "charge without refund flags once");
+
+  // inputValidatorViolations
+  assert.deepEqual(
+    inputValidatorViolations('const f = createServerFn({ method: "GET" }).validator(v).handler(h);'),
+    [],
+  );
+  assert.equal(
+    inputValidatorViolations('const f = createServerFn({ method: "GET" }).inputValidator(v).handler(h);').length,
+    1,
+  );
+  assert.deepEqual(
+    inputValidatorViolations("someObj.inputValidator(x)"),
+    [],
+    "files without createServerFn are out of scope",
+  );
+
+  // appMigrationUserFkViolations
+  assert.deepEqual(
+    appMigrationUserFkViolations('alter table t add constraint fk foreign key (id) references "vault"(id);'),
+    [],
+  );
+  assert.equal(
+    appMigrationUserFkViolations('references "user"(id) on delete cascade').length,
+    1,
+    "quoted user FK flags",
+  );
+  assert.equal(appMigrationUserFkViolations("references user(id)").length, 1, "unquoted user( flags");
+  assert.equal(
+    appMigrationUserFkViolations('references public."user" (id)').length,
+    1,
+    "schema-qualified user still flags",
+  );
+  assert.deepEqual(
+    appMigrationUserFkViolations('references "users"(id); references user_settings(id);'),
+    [],
+    "similarly-named tables must not match",
+  );
+
+  // apiRouteStackLeakViolations
+  assert.deepEqual(apiRouteStackLeakViolations("return json({ error: err.message });"), []);
+  assert.equal(apiRouteStackLeakViolations("return json({ error: String(err.stack) });").length, 1);
+  assert.deepEqual(
+    apiRouteStackLeakViolations("const label = err.stackTrace;"),
+    [],
+    "stackTrace is a different property",
+  );
 });

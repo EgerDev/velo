@@ -164,7 +164,6 @@ export default tseslint.config(
   {
     files: [
       "src/**/*.server.ts",
-      "src/routes/api/**/*.ts",
       "src/lib/db.ts",
       "src/lib/vault-crypto.ts",
       "src/lib/auth/server.ts",
@@ -174,6 +173,40 @@ export default tseslint.config(
       "@typescript-eslint/no-restricted-imports": [
         "error",
         { paths: DEV_ONLY_PATHS },
+      ],
+    },
+  },
+  // API routes run on the server but keep the *.server boundary: helpers are
+  // reached via dynamic import() inside the HTTP handler (captions.ts,
+  // download.ts, relay.ts). Two static edges stay legal — ipv4-bind.server
+  // (binds the socket at import time) and auth/server (Better Auth handler).
+  {
+    files: ["src/routes/api/**/*.ts"],
+    rules: {
+      "@typescript-eslint/no-restricted-imports": [
+        "error",
+        {
+          paths: DEV_ONLY_PATHS,
+          patterns: [
+            {
+              group: [
+                "**/*.server",
+                "**/*.server.ts",
+                "./*.server",
+                "./*.server.ts",
+                "../*.server",
+                "../*.server.ts",
+                "@/**/*.server",
+                "@/**/*.server.ts",
+                "!@/lib/ipv4-bind.server",
+                "!@/lib/auth/server",
+              ],
+              allowTypeImports: true,
+              message:
+                "API routes must not statically import *.server helpers — use dynamic import() inside the HTTP handler (see captions.ts/download.ts/relay.ts).",
+            },
+          ],
+        },
       ],
     },
   },
