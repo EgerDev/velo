@@ -41,6 +41,7 @@ async function readGood(): Promise<string[]> {
 export async function markSocksGood(proxy: string) {
   const url = normalizeSocksUrl(proxy);
   if (!url) return;
+  memoryDead.delete(url);
   if (cache) {
     const existing = cache.socks.find((row) => row.url === url);
     if (existing) existing.deadUntil = 0;
@@ -60,7 +61,54 @@ type Sock = { url: string; deadUntil: number };
 let cache: { at: number; socks: Sock[] } | null = null;
 let cursor = 0;
 const inUse = new Set<string>();
+/** Cooldowns that must survive a pool refresh. Credentialed URLs live only here. */
+const memoryDead = new Map<string, number>();
 let lock: Promise<void> = Promise.resolve();
+
+function pruneMemoryDead(now: number) {
+  for (const [url, until] of memoryDead) if (until <= now) memoryDead.delete(url);
+}
+
+/** URLs a refresh may probe. Disk and in-memory cooldowns both exclude a hop. */
+export function socksProbeCandidates(
+  urls: readonly string[],
+  diskDead: Record<string, number>,
+  remembered: ReadonlyMap<string, number>,
+  now: number,
+): string[] {
+  return urls.filter((url) => (diskDead[url] ?? 0) < now && (remembered.get(url) ?? 0) < now);
+}
+
+/**
+ * Proxies that may be handed out after a refresh replaced the pool rows.
+ * A credentialed env proxy with no row still stays out while its memory cooldown lasts.
+ */
+export function socksAfterRefresh(opts: {
+  probed: readonly Sock[];
+  env: string | null;
+  memoryDead: ReadonlyMap<string, number>;
+  diskDead: Record<string, number>;
+  now: number;
+  inUse?: ReadonlySet<string>;
+}): Sock[] {
+  const busy = opts.inUse ?? new Set<string>();
+  const fresh = opts.probed.filter(
+    (row) =>
+      row.deadUntil < opts.now &&
+      (opts.memoryDead.get(row.url) ?? 0) < opts.now &&
+      (opts.diskDead[row.url] ?? 0) < opts.now &&
+      !busy.has(row.url),
+  );
+  if (fresh.length) return fresh;
+  const env = opts.env;
+  if (!env || busy.has(env)) return [];
+  const rowUntil = opts.probed.find((row) => row.url === env)?.deadUntil ?? 0;
+  const stillDead =
+    rowUntil > opts.now ||
+    (opts.memoryDead.get(env) ?? 0) > opts.now ||
+    (opts.diskDead[env] ?? 0) > opts.now;
+  return stillDead ? [] : [{ url: env, deadUntil: 0 }];
+}
 
 function withLock<T>(fn: () => T | Promise<T>): Promise<T> {
   const run = lock.then(fn, fn);
@@ -165,7 +213,8 @@ function probe(proxy: string): Promise<boolean> {
 async function refresh(): Promise<Sock[]> {
   const dead = await readDead();
   const now = Date.now();
-  const list = (await loadList()).filter((url) => (dead[url] ?? 0) < now);
+  pruneMemoryDead(now);
+  const list = socksProbeCandidates(await loadList(), dead, memoryDead, now);
   const live: Sock[] = [];
   const batch = 10;
   // ponytail: probe at most ~45s of the free list. Six live proxies is the
@@ -190,29 +239,36 @@ export async function takeSocks(count: number): Promise<string[]> {
     const now = Date.now();
     if (!cache || now - cache.at > CACHE_MS) await refresh();
     const live = (cache?.socks ?? []).filter(
-      (item) => item.deadUntil < Date.now() && !inUse.has(item.url),
+      (item) =>
+        item.deadUntil < Date.now() &&
+        (memoryDead.get(item.url) ?? 0) < Date.now() &&
+        !inUse.has(item.url),
     );
     if (!live.length) {
       if (!(cache && Date.now() - cache.at < 30_000)) await refresh();
     }
-    const fresh = (cache?.socks ?? []).filter(
-      (item) => item.deadUntil < Date.now() && !inUse.has(item.url),
-    );
-    const env = envProxy();
-    let pool: Sock[];
-    if (fresh.length) {
-      pool = fresh;
-    } else if (env) {
-      // `refresh` filters dead URLs out of the probe list, so a still-dead env
-      // proxy simply won't be in `cache.socks` — inferring "is it dead" from its
-      // absence there re-pinned it. Consult the persisted dead map instead.
-      const cacheDead = cache?.socks.some((row) => row.url === env && row.deadUntil > Date.now());
-      const dead = await readDead();
-      const stillDead = cacheDead || (dead[env] ?? 0) > Date.now();
-      pool = stillDead ? [] : [{ url: env, deadUntil: 0 }];
-    } else {
-      pool = [];
-    }
+    const rows = cache?.socks ?? [];
+    const nowPick = Date.now();
+    const ready = socksAfterRefresh({
+      probed: rows,
+      env: null,
+      memoryDead,
+      diskDead: {},
+      now: nowPick,
+      inUse,
+    });
+    // Absence from the refreshed pool is not a cooldown. Disk covers public
+    // hops; memory covers credentialed ones, which never touch the dead file.
+    const pool = ready.length
+      ? ready
+      : socksAfterRefresh({
+          probed: rows,
+          env: envProxy(),
+          memoryDead,
+          diskDead: await readDead(),
+          now: Date.now(),
+          inUse,
+        });
     const out: string[] = [];
     for (let i = 0; i < pool.length && out.length < count; i++) {
       const item = pool[(cursor + i) % pool.length];
@@ -233,6 +289,8 @@ export async function markSocksDead(proxy: string) {
   const url = normalizeSocksUrl(proxy);
   if (!url) return;
   const until = Date.now() + DEAD_MS;
+  pruneMemoryDead(Date.now());
+  memoryDead.set(url, until);
   if (cache) {
     const item = cache.socks.find((row) => row.url === url);
     if (item) item.deadUntil = until;
