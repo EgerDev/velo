@@ -1,49 +1,53 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { readFile } from "node:fs/promises";
+import { PGlite } from "@electric-sql/pglite";
+import { test, type TestContext } from "node:test";
 import { PrioritySchema, ProxyIdSchema, type SafeProxyView } from "./proxy-operations.ts";
-import { abortProxyValidationRun, remainingResumeRoutes, runAllProxyChecks, type ProxyRunStore } from "./proxy-run-service.server.ts";
+import { abortProxyValidationRun, createDatabaseRunStore, runAllProxyChecks, type ProxyRunStore } from "./proxy-run-service.server.ts";
+
+import { createUserProxyRepository } from "./user-proxy-repository.server.ts";
 
 const rows: readonly SafeProxyView[] = ["a", "b", "c"].map((id, index) => ({ id: ProxyIdSchema.parse(id), routeRef: id.repeat(64), maskedLabel: `HTTP ${id.repeat(8)} ••••:80`, protocol: "http", priority: PrioritySchema.parse(index + 1), enabled: true, eligible: true, verdict: "unknown", stale: false, lastCheckedAt: null, evidence: [] }));
 
 test("Given ordered routes and a concurrency cap, When run-all executes, Then persistence remains ordered and progress is bounded", async () => {
   // Given
   let active = 0; let peak = 0; const committed: string[] = [];
-  const store: ProxyRunStore = { create: async () => "run", secret: async (id, callback) => callback(`http://${id}:80`),
+  const store: ProxyRunStore = { secret: async (id, callback) => callback(`http://${id}:80`),
     commit: async (record) => { committed.push(record.proxyId); }, finish: async () => undefined };
   // When
-  const result = await runAllProxyChecks(rows, store, async () => { active += 1; peak = Math.max(peak, active); await Promise.resolve(); active -= 1; return { classification: { attribution: "route", verdict: "healthy" }, errorCode: null, evidence: [] }; }, 2);
+  const result = await runAllProxyChecks("run", rows, store, async () => { active += 1; peak = Math.max(peak, active); await Promise.resolve(); active -= 1; return { classification: { attribution: "route", verdict: "healthy" }, errorCode: null, evidence: [] }; }, 2);
   // Then
   assert.equal(peak, 2); assert.deepEqual(committed, ["a", "b", "c"]); assert.deepEqual(result, { runId: "run", total: 3, completed: 3, failed: 0, nextCursor: 3, done: true });
 });
 
 test("Given no routes, When run-all executes, Then a durable empty run completes safely", async () => {
   // Given
-  let status = ""; const store: ProxyRunStore = { create: async () => "empty", secret: async () => null, commit: async () => undefined, finish: async (_id, value) => { status = value; } };
+  let status = ""; const store: ProxyRunStore = { secret: async () => null, commit: async () => undefined, finish: async (_id, value) => { status = value; } };
   // When
-  const result = await runAllProxyChecks([], store, async () => { throw new TypeError("unreachable"); });
+  const result = await runAllProxyChecks("empty", [], store, async () => { throw new TypeError("unreachable"); }, 1);
   // Then
   assert.equal(status, "completed"); assert.equal(result.total, 0);
 });
 
 test("Given a durable commit failure, When run-all persists ordered evidence, Then the run is marked failed and rejects", async () => {
   // Given
-  let status = ""; const store: ProxyRunStore = { create: async () => "run", secret: async (_id, callback) => callback("http://safe:80"), commit: async () => { throw new TypeError("commit failed"); }, finish: async (_id, value) => { status = value; } };
+  let status = ""; const store: ProxyRunStore = { secret: async (_id, callback) => callback("http://safe:80"), commit: async () => { throw new TypeError("commit failed"); }, finish: async (_id, value) => { status = value; } };
   // When / Then
-  await assert.rejects(() => runAllProxyChecks(rows.slice(0, 1), store, async () => ({ classification: { attribution: "route", verdict: "healthy" }, errorCode: null, evidence: [] })));
+  await assert.rejects(() => runAllProxyChecks("run", rows.slice(0, 1), store, async () => ({ classification: { attribution: "route", verdict: "healthy" }, errorCode: null, evidence: [] }), 1));
   assert.equal(status, "failed");
 });
 
 test("Given an excessive requested concurrency, When a batch runs, Then active validation never exceeds two", async () => {
   let active = 0; let peak = 0;
-  const store: ProxyRunStore = { create: async () => "run", secret: async (_id, callback) => callback("http://safe:80"), commit: async () => undefined, finish: async () => undefined };
-  await runAllProxyChecks(rows, store, async () => { active += 1; peak = Math.max(peak, active); await new Promise<void>((resolve) => setImmediate(resolve)); active -= 1; return { classification: { attribution: "route", verdict: "healthy" }, errorCode: null, evidence: [] }; }, 99);
+  const store: ProxyRunStore = { secret: async (_id, callback) => callback("http://safe:80"), commit: async () => undefined, finish: async () => undefined };
+  await runAllProxyChecks("run", rows, store, async () => { active += 1; peak = Math.max(peak, active); await new Promise<void>((resolve) => setImmediate(resolve)); active -= 1; return { classification: { attribution: "route", verdict: "healthy" }, errorCode: null, evidence: [] }; }, 99);
   assert.equal(peak, 2);
 });
 
 test("Given cancellation before the next batch, When run-all checks durable state, Then no route is attempted and status is partial", async () => {
   let status = ""; let attempts = 0;
-  const store: ProxyRunStore = { create: async () => "run", secret: async (_id, callback) => { attempts += 1; return callback("http://safe:80"); }, commit: async () => undefined, finish: async (_id, value) => { status = value; }, cancelled: async () => true };
-  const result = await runAllProxyChecks(rows, store, async () => ({ classification: { attribution: "route", verdict: "healthy" }, errorCode: null, evidence: [] }));
+  const store: ProxyRunStore = { secret: async (_id, callback) => { attempts += 1; return callback("http://safe:80"); }, commit: async () => undefined, finish: async (_id, value) => { status = value; }, cancelled: async () => true };
+  const result = await runAllProxyChecks("run", rows, store, async () => ({ classification: { attribution: "route", verdict: "healthy" }, errorCode: null, evidence: [] }), 2);
   assert.equal(attempts, 0); assert.equal(status, ""); assert.equal(result.completed, 0);
 });
 
@@ -51,24 +55,23 @@ test("Given cancellation after the first concurrency wave, When run-all starts t
   const many: readonly SafeProxyView[] = Array.from({ length: 6 }, (_, index) => ({ ...rows[0], id: ProxyIdSchema.parse(`cancel-${index}`), routeRef: String(index).padStart(64, "0"), priority: PrioritySchema.parse(index + 1) }));
   let cancellationChecks = 0; let status = ""; const attempted: string[] = [];
   const store: ProxyRunStore = {
-    create: async () => "run",
     secret: async (id, callback) => { attempted.push(id); return callback("http://safe:80"); },
     commit: async () => undefined,
     finish: async (_id, value) => { status = value; },
     cancelled: async () => { cancellationChecks += 1; return cancellationChecks > 1; },
   };
-  const result = await runAllProxyChecks(many, store, async () => ({ classification: { attribution: "route", verdict: "healthy" }, errorCode: null, evidence: [] }), 2);
+  const result = await runAllProxyChecks("run", many, store, async () => ({ classification: { attribution: "route", verdict: "healthy" }, errorCode: null, evidence: [] }), 2);
   assert.deepEqual(attempted, ["cancel-0", "cancel-1"]); assert.equal(status, ""); assert.equal(result.completed, 2); assert.equal(result.done, false);
 });
 
 test("Given cancellation during an active wave, When durable state changes, Then in-flight validation receives an abort signal", async () => {
   let aborted = 0;
   const store: ProxyRunStore = {
-    create: async () => "run", secret: async (_id, operation) => operation("http://safe:80"),
+    secret: async (_id, operation) => operation("http://safe:80"),
     commit: async () => undefined, finish: async () => undefined,
     cancelled: async () => false,
   };
-  const pending = runAllProxyChecks(rows, store, async (_url, signal) => new Promise((resolve) => {
+  const pending = runAllProxyChecks("run", rows, store, async (_url, signal) => new Promise((resolve) => {
     signal?.addEventListener("abort", () => { aborted += 1; resolve({ classification: { attribution: "none", verdict: "unknown" }, errorCode: "caller_abort", evidence: [] }); }, { once: true });
   }), 2);
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -77,24 +80,166 @@ test("Given cancellation during an active wave, When durable state changes, Then
   assert.equal(aborted, 2); assert.equal(result.completed, 0); assert.equal(result.nextCursor, 0); assert.equal(result.done, false);
 });
 
-test("Given a partial durable cursor, When resumed then replayed at the completed cursor, Then only remaining routes commit once", async () => {
-  const committed: string[] = [];
-  const store: ProxyRunStore = { create: async () => "run", secret: async (_id, callback) => callback("http://safe:80"), commit: async (record) => { committed.push(record.proxyId); }, finish: async () => undefined };
-  const partial = { runId: "run", routeIds: rows.map((row) => row.id), nextCursor: 1 };
-  const remaining = remainingResumeRoutes(partial, rows);
-  await runAllProxyChecks(remaining, store, async () => ({ classification: { attribution: "route", verdict: "healthy" }, errorCode: null, evidence: [] }), 2, partial.runId);
-  const replay = remainingResumeRoutes({ ...partial, nextCursor: 3 }, rows);
-  await runAllProxyChecks(replay, store, async () => ({ classification: { attribution: "route", verdict: "healthy" }, errorCode: null, evidence: [] }), 2, partial.runId);
-  assert.deepEqual(committed, ["b", "c"]); assert.equal(replay.length, 0);
+const healthy = { classification: { attribution: "route", verdict: "healthy" } as const, errorCode: null, evidence: [] };
+const validate = async () => healthy;
+
+async function databaseFixture(context: TestContext, names = ["a", "b", "c"]) {
+  const key = process.env.VELO_VAULT_KEY;
+  process.env.VELO_VAULT_KEY = "proxy-run-test-key";
+  const database = new PGlite();
+  context.after(async () => {
+    if (key === undefined) delete process.env.VELO_VAULT_KEY;
+    else process.env.VELO_VAULT_KEY = key;
+    await database.close();
+  });
+  for (const file of ["0004_user_proxies.sql", "0005_proxy_operations.sql"]) {
+    await database.exec(await readFile(new URL(`../../migrations/${file}`, import.meta.url), "utf8"));
+  }
+  const repository = createUserProxyRepository(database);
+  for (const name of names) await repository.add(`http://${name}.example:80`);
+  return { database, repository, routes: await repository.list(), runs: createDatabaseRunStore(database, repository) };
+}
+
+test("Resuming a snapshot advances over a deleted route without replaying results", async (context) => {
+  const { database, repository, routes, runs } = await databaseFixture(context);
+  await database.query("insert into velo_proxy_validation_run (id,status,route_ids,total_count) values ('run','partial',$1,3)", [routes.map((route) => route.id)]);
+  await repository.delete(routes[0].id);
+
+  const first = await runs.resume("run", validate);
+  assert.deepEqual(first, { runId: "run", total: 3, completed: 2, failed: 0, nextCursor: 3, done: true });
+  assert.equal(await runs.resume("run", validate), undefined);
+  const { rows: results } = await database.query<{ proxy_id: string }>("select proxy_id from velo_proxy_validation_result");
+  assert.deepEqual(new Set(results.map(({ proxy_id }) => proxy_id)), new Set([routes[1].id, routes[2].id]));
 });
 
-test("Given more than eight ordered routes, When start then resume run, Then each invocation commits one batch and total reaches every route", async () => {
-  const many: readonly SafeProxyView[] = Array.from({ length: 10 }, (_, index) => ({ ...rows[0], id: ProxyIdSchema.parse(`route-${index}`), routeRef: String(index).padStart(64, "0"), priority: PrioritySchema.parse(index + 1) }));
-  const committed: string[] = [];
-  const store: ProxyRunStore = { create: async () => "run", secret: async (_id, callback) => callback("http://safe:80"), commit: async (record) => { committed.push(record.proxyId); }, finish: async () => undefined };
-  const validate = async () => ({ classification: { attribution: "route", verdict: "healthy" } as const, errorCode: null, evidence: [] });
-  const first = await runAllProxyChecks(many, store, validate, 2, "run");
-  const remaining = remainingResumeRoutes({ runId: "run", routeIds: many.map((route) => route.id), nextCursor: first.completed }, many);
-  const second = await runAllProxyChecks(remaining, store, validate, 2, "run");
-  assert.equal(first.completed, 8); assert.equal(second.completed, 2); assert.equal(new Set(committed).size, 10);
+test("Resuming repairs a legacy cursor after a reordered batch committed out of order", async (context) => {
+  const { database, repository, routes, runs } = await databaseFixture(context);
+  const [, , third] = routes;
+  await database.query("insert into velo_proxy_validation_run (id,status,route_ids,total_count,next_cursor,completed_count) values ('run','failed',$1,3,1,1)", [routes.map((route) => route.id)]);
+  await database.query("insert into velo_proxy_validation_result (id,run_id,proxy_id,route_ref,masked_label,verdict) values ('prior','run',$1,$2,$3,'healthy')", [third.id, third.routeRef, third.maskedLabel]);
+  await repository.reorder([third.id, routes[1].id, routes[0].id]);
+
+  const attempted: string[] = [];
+  const progress = await runs.resume("run", async (url) => { attempted.push(new URL(url).hostname); return healthy; });
+  assert.deepEqual(attempted, ["a.example", "b.example"]);
+  assert.deepEqual(progress, { runId: "run", total: 3, completed: 3, failed: 0, nextCursor: 3, done: true });
+});
+
+test("After an expired running lease is reclaimed, the old worker cannot commit or finish", async (context) => {
+  const { database, routes, runs } = await databaseFixture(context);
+  let oldStarted!: () => void;
+  const started = new Promise<void>((resolve) => { oldStarted = resolve; });
+  let releaseOld!: () => void;
+  const blocked = new Promise<void>((resolve) => { releaseOld = resolve; });
+  const old = runs.start(routes, async () => { oldStarted(); await blocked; return healthy; }, 1, "run");
+  await started;
+  const replay = await runs.start([...routes].reverse(), async () => assert.fail("Replayed start must not validate"), 1, "run");
+  assert.equal(replay.completed, 0);
+  assert.equal(await runs.resume("run", validate), undefined);
+  await database.query("update velo_proxy_validation_run set lease_expires_at=now()-interval '1 second' where id='run'");
+  assert.equal((await runs.get("run"))?.status, "partial");
+  let currentStarted!: () => void;
+  const takeover = new Promise<void>((resolve) => { currentStarted = resolve; });
+  let releaseCurrent!: () => void;
+  const currentBlocked = new Promise<void>((resolve) => { releaseCurrent = resolve; });
+  const current = runs.resume("run", async () => { currentStarted(); await currentBlocked; return healthy; });
+  await takeover;
+
+  releaseOld();
+  const staleProgress = await old;
+  assert.equal(staleProgress.completed, 0);
+  const { rows: [owned] } = await database.query<{ status: string; lease_token: string | null }>("select status,lease_token from velo_proxy_validation_run where id='run'");
+  assert.equal(owned.status, "running");
+  assert.ok(owned.lease_token);
+  releaseCurrent();
+  assert.equal((await current)?.completed, 3);
+  const { rows: verdicts } = await database.query<{ full_passes: number }>("select full_passes from velo_proxy");
+  assert.deepEqual(verdicts.map(({ full_passes }) => full_passes), [1, 1, 1]);
+  assert.deepEqual(await runs.start([], async () => assert.fail("Completed run must not restart"), 1, "run"), await current);
+});
+
+test("A legacy run with all results but no finalization can still be resumed", async (context) => {
+  const { database, routes, runs } = await databaseFixture(context);
+  const [route] = routes;
+  await database.query(
+    "insert into velo_proxy_validation_run (id,status,route_ids,total_count,next_cursor,completed_count) values ('run','running',$1,1,1,1)",
+    [[route.id]],
+  );
+  await database.query("insert into velo_proxy_validation_result (id,run_id,proxy_id,route_ref,masked_label,verdict) values ('prior','run',$1,$2,$3,'healthy')", [route.id, route.routeRef, route.maskedLabel]);
+
+  assert.equal((await runs.get("run"))?.done, false);
+  const recovered = await runs.resume("run", async () => assert.fail("The committed route must not run again"));
+  assert.equal(recovered?.done, true);
+  assert.equal((await runs.get("run"))?.status, "completed");
+});
+
+test("A durable cancellation fences a result that arrives before the next poll", async (context) => {
+  const { database, routes, runs } = await databaseFixture(context);
+  const progress = await runs.start(routes, async () => {
+    // Model an operator request handled in another process.
+    await database.query("update velo_proxy_validation_run set cancel_requested=true,status='cancelled' where id='run'");
+    return healthy;
+  }, 1, "run");
+
+  assert.equal(progress.completed, 0);
+  assert.equal(await runs.resume("run", validate), undefined);
+  assert.deepEqual((await database.query("select status,completed_count from velo_proxy_validation_run where id='run'")).rows, [{ status: "cancelled", completed_count: 0 }]);
+});
+
+test("An asynchronous cancellation poll can retry after a read error", async (context) => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  let reads = 0;
+  let started!: () => void;
+  const validating = new Promise<void>((resolve) => { started = resolve; });
+  const store: ProxyRunStore = {
+    secret: async (_id, callback) => callback("http://safe:80"),
+    commit: async () => assert.fail("Cancellation must prevent a commit"),
+    finish: async () => undefined,
+    cancelled: async () => {
+      reads += 1;
+      if (reads === 2) throw new Error("transient read");
+      return reads > 2;
+    },
+  };
+  const pending = runAllProxyChecks("run", rows, store, (_url, signal) => new Promise((resolve) => {
+    signal?.addEventListener("abort", () => resolve(healthy), { once: true });
+    started();
+  }), 1);
+  await validating;
+  context.mock.timers.tick(250);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.mock.timers.tick(250);
+  assert.equal((await pending).completed, 0);
+});
+
+test("A resumed batch keeps the original order and can finish after a route disappears during validation", async (context) => {
+  const names = Array.from({ length: 10 }, (_, index) => `route-${index}`);
+  const { repository, routes, runs } = await databaseFixture(context, names);
+  const first = await runs.start(routes, validate, 2, "run");
+  assert.deepEqual(first, { runId: "run", total: 10, completed: 8, failed: 0, nextCursor: 8, done: false });
+  await repository.reorder(routes.map((route) => route.id).reverse());
+
+  const attempted: string[] = [];
+  const second = await runs.resume("run", async (url) => {
+    const host = new URL(url).hostname;
+    attempted.push(host);
+    if (host === "route-9.example") await repository.delete(routes[9].id);
+    return healthy;
+  });
+
+  assert.deepEqual(attempted, ["route-8.example", "route-9.example"]);
+  assert.deepEqual(second, { runId: "run", total: 10, completed: 9, failed: 0, nextCursor: 10, done: true });
+});
+
+test("Cancelling between batches persists a terminal status and prevents resume", async (context) => {
+  const { database, runs } = await databaseFixture(context);
+  await database.query("insert into velo_proxy_validation_run (id,status,total_count) values ('run','partial',3)");
+
+  await runs.cancel("run");
+  assert.deepEqual(await runs.get("run"), {
+    runId: "run", status: "cancelled", cancelRequested: true,
+    total: 3, completed: 0, failed: 0, nextCursor: 0, done: false,
+  });
+  assert.equal(await runs.resume("run", validate), undefined);
+  assert.equal((await database.query("select id from velo_proxy_validation_run where id='run' and completed_at is not null")).rows.length, 1);
 });

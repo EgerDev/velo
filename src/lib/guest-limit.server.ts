@@ -24,8 +24,9 @@
  * On grok.me the session rides a bearer token (partitioned cookies). Quota and
  * cookie gates must read Authorization from the download request itself.
  */
+import { getRequestIP } from "@tanstack/react-start/server";
 import { readSessionTokenFromHeaders } from "./session-token.ts";
-import type { QuotaPlan, TakeResult } from "./quota-math.ts";
+import type { QuotaPlan } from "./quota-math.ts";
 import { refundTokensShared, takeTokensShared } from "./quota-store.server.ts";
 
 // Re-exported so the pure math keeps one home and the existing unit tests (and
@@ -75,52 +76,69 @@ export const IP_PLAN: QuotaPlan = {
  * caption lookup — so an unmetered flood of attacker-chosen ids can get the
  * server IP rate-banned by YouTube. Sized generously above honest browsing.
  * Separate plan from `IP_PLAN` so metadata traffic and download traffic don't
- * drain each other's backstop.
+ * drain each other's backstop. Capacity holds one full bulk batch (50 ids
+ * charged together). The window still refills 300 lookups per 10 minutes.
  */
 export const META_PLAN: QuotaPlan = {
   name: "meta",
-  capacity: 40,
+  capacity: 50,
   refillPerMs: 300 / (10 * 60_000),
   windowMax: 300,
   windowMs: 10 * 60_000,
 };
 
+/** Email sign-ups: 8 per network per 10 minutes, stored with the other buckets. */
+export const SIGNUP_PLAN: QuotaPlan = {
+  name: "signup",
+  capacity: 8,
+  refillPerMs: 8 / (10 * 60_000),
+  windowMax: 8,
+  windowMs: 10 * 60_000,
+};
+
+/**
+ * A verified session has its own budget. A guest, or an email account that
+ * never proved the mailbox, still shares the network cap — otherwise a pile
+ * of fresh sign-ups each spend a full user budget from one address.
+ */
+export function sharesNetworkCap(signedIn: boolean, emailVerified: boolean): boolean {
+  return !signedIn || !emailVerified;
+}
+
 /** What each in-flight request actually spent, so a refund cannot land elsewhere. */
-const charged = new WeakMap<Request, Array<{ key: string; plan: QuotaPlan }>>();
+type Charge = { key: string; plan: QuotaPlan; spendId: string };
+const charged = new WeakMap<Request, Charge[]>();
 
 const GUEST_ID_RE = /^[a-z0-9_-]{8,64}$/i;
 
-export function clientIp(request: Request): string {
-  // `cf-ray` / `cf-connecting-ip` are only trustworthy when Cloudflare actually
-  // fronts the origin and strips inbound copies. On a bare Vercel deploy (this
-  // app's target) they are client-settable and reach the function verbatim, so
-  // trusting them ahead of the platform headers lets a guest rotate the per-IP
-  // backstop key at will — a spoofed `cf-ray` plus a rotating `cf-connecting-ip`
-  // mints a fresh full bucket every request and defeats the cap on every
-  // download route. Gate the branch behind an explicit opt-in that is only set
-  // when a Cloudflare edge is really in front; default off.
+function attachedSocket(request: Request, explicit?: string | null): string | null {
+  const given = explicit?.trim();
+  if (given) return given;
+  const extra = request as Request & { context?: { clientAddress?: string }; ip?: string };
+  const attached = extra.context?.clientAddress?.trim() || extra.ip?.trim();
+  if (attached) return attached;
+  try {
+    // Socket address only. x-forwarded-for stays off: the caller can set it.
+    return getRequestIP()?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+export function clientIp(request: Request, socketIp?: string | null): string {
+  // cf-* is client-settable unless a Cloudflare edge strips inbound copies.
   if (process.env.TRUST_CLOUDFLARE === "1") {
     const cfRay = request.headers.get("cf-ray")?.trim();
     const cfIp = request.headers.get("cf-connecting-ip")?.trim();
     if (cfRay && cfIp) return cfIp;
   }
-  // On Vercel, x-vercel-forwarded-for / x-real-ip are platform-attested (the
-  // edge overwrites any client-supplied copies), so they are safe to read
-  // unconditionally. Prefer the vercel one and treat the nginx-convention
-  // x-real-ip as a fallback for other hosts.
-  const vercel = request.headers.get("x-vercel-forwarded-for")?.trim();
-  if (vercel) return vercel.split(",")[0].trim();
-  const real = request.headers.get("x-real-ip")?.trim();
-  if (real) return real;
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const hops = forwarded
-      .split(",")
-      .map((hop) => hop.trim())
-      .filter(Boolean);
-    return hops.at(-1) || hops[0] || "local";
+  // Vercel sets VERCEL=1 and overwrites this header. Elsewhere it is just a header.
+  if (process.env.VERCEL === "1") {
+    const first = request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+    if (first) return first;
   }
-  return "local";
+  // No attested address shares one bucket. A missing socket must not mean "unlimited".
+  return attachedSocket(request, socketIp) || "local";
 }
 
 function cookieValue(request: Request, name: string): string | null {
@@ -159,20 +177,6 @@ export function quotaIdentity(
   return { key: `guest:${clientIp(request)}`, plan: GUEST_PLAN, signedIn: false, guestId: null };
 }
 
-/**
- * Spend from the shared bucket for `key` (user / guest / ip / meta identity).
- * Persisted across instances; see `quota-store.server.ts` for the locking and
- * the reclaim policy.
- */
-export async function takeTokens(
-  key: string,
-  plan: QuotaPlan,
-  cost: number,
-  now = Date.now(),
-): Promise<TakeResult> {
-  return takeTokensShared(key, plan, cost, now);
-}
-
 export function quotaHeaders(result: {
   remaining: number;
   retryAfterSec: number;
@@ -186,20 +190,33 @@ export function quotaHeaders(result: {
   };
 }
 
-/** Return tokens to the shared bucket (refunded charges that served no bytes). */
-export async function refundTokens(key: string, plan: QuotaPlan, cost: number, now = Date.now()): Promise<void> {
-  await refundTokensShared(key, plan, cost, now);
+type DownloadActor =
+  | { kind: "guest" }
+  | { kind: "user"; id: string; emailVerified: boolean }
+  | { kind: "unavailable" };
+
+/** Session for quota. A lookup failure is not a guest: that would bill the wrong bucket. */
+async function downloadActor(request: Request): Promise<DownloadActor> {
+  const { getSessionUser } = await import("@/lib/auth/verify.server");
+  try {
+    const token = readSessionTokenFromHeaders(request.headers);
+    const user = await getSessionUser(token || undefined);
+    if (!user) return { kind: "guest" };
+    return { kind: "user", id: user.id, emailVerified: user.emailVerified };
+  } catch {
+    // A presented session that we could not check must not be billed as a guest.
+    // An anonymous request whose lookup merely threw still shares the network cap.
+    const presented =
+      Boolean(readSessionTokenFromHeaders(request.headers)) ||
+      (request.headers.get("cookie") ?? "").includes("grok-auth.session_token=");
+    return presented ? { kind: "unavailable" } : { kind: "guest" };
+  }
 }
 
 /** Resolve the signed-in person from this download request's bearer (grok.me iframe). */
 export async function userIdFromDownloadRequest(request: Request): Promise<string | null> {
-  const { getSessionUser } = await import("@/lib/auth/verify.server");
-  try {
-    const token = readSessionTokenFromHeaders(request.headers);
-    return (await getSessionUser(token || undefined))?.id ?? null;
-  } catch {
-    return null;
-  }
+  const actor = await downloadActor(request);
+  return actor.kind === "user" ? actor.id : null;
 }
 
 export async function cookiesNeedSession(
@@ -216,15 +233,20 @@ export async function cookiesNeedSession(
 }
 
 export async function downloadQuotaResponse(request: Request, cost = 1): Promise<Response | null> {
-  const userId = await userIdFromDownloadRequest(request);
-  const ident = quotaIdentity(request, userId);
+  const actor = await downloadActor(request);
+  if (actor.kind === "unavailable") {
+    return Response.json(
+      { error: "Could not check this session. Try again in a moment.", code: "session" },
+      { status: 503 },
+    );
+  }
+  const ident = quotaIdentity(request, actor.kind === "user" ? actor.id : null);
 
-  // Guests clear the per-IP backstop FIRST. The per-browser bucket exists so
-  // 100 tabs on one NAT are not one bucket, but `x-velo-guest` is client-set
-  // and unsigned, so it caps nothing on its own. Charging it first would also
-  // let a rotating header mint one bucket per request before being refused.
-  let ipCharge: { key: string; plan: QuotaPlan } | null = null;
-  if (!ident.signedIn) {
+  // Guests and unverified accounts clear the per-IP backstop FIRST. The
+  // per-browser bucket exists so 100 tabs on one NAT are not one bucket, but
+  // `x-velo-guest` is client-set and unsigned, so it caps nothing on its own.
+  let ipCharge: Charge | null = null;
+  if (sharesNetworkCap(ident.signedIn, actor.kind === "user" && actor.emailVerified)) {
     const ipKey = `ip:${clientIp(request)}`;
     const ip = await takeTokensShared(ipKey, IP_PLAN, cost);
     if (!ip.ok) {
@@ -237,16 +259,20 @@ export async function downloadQuotaResponse(request: Request, cost = 1): Promise
         { status: 429, headers: quotaHeaders(ip) },
       );
     }
-    ipCharge = { key: ipKey, plan: IP_PLAN };
+    ipCharge = { key: ipKey, plan: IP_PLAN, spendId: ip.spendId };
   }
 
-  const quota = await takeTokensShared(ident.key, ident.plan, cost);
+  const quota = await takeTokensShared(ident.key, ident.plan, cost).catch(async (error: unknown) => {
+    if (ipCharge) await refundCharge(ipCharge);
+    throw error;
+  });
   if (quota.ok) {
-    charged.set(request, ipCharge ? [{ key: ident.key, plan: ident.plan }, ipCharge] : [{ key: ident.key, plan: ident.plan }]);
+    const charge = { key: ident.key, plan: ident.plan, spendId: quota.spendId };
+    charged.set(request, ipCharge ? [charge, ipCharge] : [charge]);
     return null;
   }
   // This browser is capped but the network was not — give the IP token back.
-  if (ipCharge) await refundTokensShared(ipCharge.key, ipCharge.plan, cost);
+  if (ipCharge) await refundCharge(ipCharge);
   const message = ident.signedIn
     ? "Too many downloads on this account. Wait a few minutes, then try again."
     : quota.reason === "burst"
@@ -265,8 +291,14 @@ export async function downloadQuotaResponse(request: Request, cost = 1): Promise
  * billing a person; signed-in callers clear it too. Returns a 429 Response
  * when the network is over its metadata budget, else null.
  */
-export async function metadataBackstopResponse(request: Request): Promise<Response | null> {
-  const result = await takeTokensShared(`meta:${clientIp(request)}`, META_PLAN, 1);
+export async function metadataBackstopResponse(request: Request, cost = 1): Promise<Response | null> {
+  if (!Number.isInteger(cost) || cost < 1 || cost > META_PLAN.capacity) {
+    return Response.json(
+      { error: "Too many requests from this network. Wait a moment, then retry.", code: "rate" },
+      { status: 429 },
+    );
+  }
+  const result = await takeTokensShared(`meta:${clientIp(request)}`, META_PLAN, cost);
   if (result.ok) return null;
   return Response.json(
     { error: "Too many requests from this network. Wait a moment, then retry.", code: "rate" },
@@ -282,11 +314,17 @@ export async function metadataBackstopResponse(request: Request): Promise<Respon
  * failure would credit the guest bucket for a spend made against the user
  * bucket — losing the user's token and minting a free one somewhere else.
  */
-export async function downloadQuotaRefund(request: Request, cost = 1): Promise<void> {
+export async function downloadQuotaRefund(request: Request): Promise<void> {
   const spent = charged.get(request);
   if (!spent) return;
   charged.delete(request);
-  for (const { key, plan } of spent) {
-    await refundTokensShared(key, plan, cost);
+  await Promise.all(spent.map(refundCharge));
+}
+
+async function refundCharge({ key, plan, spendId }: Charge): Promise<void> {
+  try {
+    await refundTokensShared(key, plan, spendId);
+  } catch {
+    console.warn("[velo quota] Could not refund download charge.");
   }
 }

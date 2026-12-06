@@ -1,4 +1,4 @@
-import "@/lib/ipv4-bind.server";
+import { fetchDirectIpv4 } from "@/lib/ipv4-bind.server";
 import { createFileRoute } from "@tanstack/react-router";
 import { isMediaHostTarget, isRelayTarget, publicRelayUrls } from "@/lib/cors-relays";
 
@@ -42,6 +42,9 @@ export const Route = createFileRoute("/api/relay")({
   server: {
     handlers: {
       GET: async ({ request }) => {
+        const { crossSiteResponse } = await import("@/lib/auth/isolation.server");
+        const crossSite = crossSiteResponse(request);
+        if (crossSite) return crossSite;
         const target = new URL(request.url).searchParams.get("url") ?? "";
         if (!isRelayTarget(target)) {
           return Response.json(
@@ -85,7 +88,8 @@ export const Route = createFileRoute("/api/relay")({
             };
             if (range) headers.range = range;
             const signal = AbortSignal.any([request.signal, controller.signal]);
-            const upstream = await fetch(href, { headers, redirect: "manual", signal });
+            const fetchHop = href === target ? fetchDirectIpv4 : fetch;
+            const upstream = await fetchHop(href, { headers, redirect: "manual", signal });
             if (upstream.status >= 300 && upstream.status < 400) {
               const location = upstream.headers.get("location");
               await upstream.body?.cancel().catch(() => undefined);
@@ -93,7 +97,7 @@ export const Route = createFileRoute("/api/relay")({
                 errors.push(`${new URL(href).hostname} redirect`);
                 continue;
               }
-              const hopped = await fetch(new URL(location, href).toString(), {
+              const hopped = await fetchDirectIpv4(new URL(location, href).toString(), {
                 headers,
                 redirect: "manual",
                 signal,
@@ -135,7 +139,7 @@ export const Route = createFileRoute("/api/relay")({
           }
         }
 
-        if (media) await downloadQuotaRefund(request, 1);
+        if (media) await downloadQuotaRefund(request);
         return Response.json(
           { error: errors.slice(0, 4).join(" · ") || "Every relay missed." },
           { status: 502 },

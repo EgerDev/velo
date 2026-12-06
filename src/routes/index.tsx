@@ -7,7 +7,7 @@ import { HomeModes } from "@/components/home-modes";
 import { HomeSingle, type FallbackPrompt } from "@/components/home-single";
 import { parseVideoId, pickBestPreset, type ResolvedVideo, type VideoPreset } from "@/lib/youtube";
 import { type DownloadProgress, type OfferedFile } from "@/lib/download-client";
-import { useHistoryHydrated, useHistoryStore, type HistoryItem } from "@/lib/history-store";
+import { accountOwnerId, useHistoryHydrated, useHistoryStore, type HistoryItem } from "@/lib/history-store";
 import { useAccountScope } from "@/lib/use-account-scope";
 import { MODE_TABS } from "@/components/mode-tabs";
 import { anyBehind } from "@/lib/tool-versions";
@@ -162,6 +162,8 @@ function Home() {
   }
 
   const [fallbackPrompt, setFallbackPrompt] = useState<FallbackPrompt | null>(null);
+  const visibleFallback = !isPending && fallbackPrompt?.scope.owner === accountOwnerId(user?.id)
+    && !fallbackPrompt.scope.signal.aborted ? fallbackPrompt : null;
 
   async function runDownload(target: ResolvedVideo, preset: VideoPreset, usedFallback = false, pending?: Parameters<typeof runHomeDownload>[0]["pending"]) {
     await runHomeDownload({
@@ -245,7 +247,7 @@ function Home() {
           progress={progress}
           offer={offer}
           results={results}
-          fallbackPrompt={fallbackPrompt}
+          fallbackPrompt={visibleFallback}
           onUrl={updateUrl}
           onLookup={(raw) => void lookup(raw)}
           onClearError={() => {

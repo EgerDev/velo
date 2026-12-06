@@ -9,6 +9,7 @@ import {
   pruneSpends,
   quotaIdentity,
   readGuestId,
+  sharesNetworkCap,
   windowLoad,
 } from "./guest-limit.server.ts";
 
@@ -32,47 +33,84 @@ test("signed-in plan has a larger window than guests", () => {
 
 test("metadata backstop is separate from the download backstop", () => {
   assert.ok(META_PLAN.windowMax > IP_PLAN.windowMax);
+  assert.ok(META_PLAN.capacity >= 50);
 });
 
-test("reads client IP from platform headers, not the leftmost spoofable hop", () => {
-  const spoofed = new Request("https://velo.test/api/download", {
-    headers: {
+function withSocket(headers: HeadersInit, ip: string): Request {
+  const request = new Request("https://velo.test/api/download", { headers });
+  (request as Request & { ip?: string }).ip = ip;
+  return request;
+}
+
+test("ignores client IP headers and uses the socket", () => {
+  const spoofed = withSocket(
+    {
       "x-forwarded-for": "203.0.113.9, 10.0.0.1",
+      "x-real-ip": "192.0.2.8",
+      "x-vercel-forwarded-for": "198.51.100.7",
       "cf-connecting-ip": "198.51.100.4",
+      "cf-ray": "abc-SJC",
     },
-  });
-  assert.equal(clientIp(spoofed), "10.0.0.1");
-  const forwarded = new Request("https://velo.test/api/download", {
-    headers: { "x-forwarded-for": "203.0.113.9, 10.0.0.1" },
-  });
-  assert.equal(clientIp(forwarded), "10.0.0.1");
-  const real = new Request("https://velo.test/api/download", {
-    headers: { "x-real-ip": "192.0.2.8", "x-forwarded-for": "203.0.113.9, 10.0.0.1" },
-  });
-  assert.equal(clientIp(real), "192.0.2.8");
+    "8.8.8.8",
+  );
+  const previousVercel = process.env.VERCEL;
+  const previousCf = process.env.TRUST_CLOUDFLARE;
+  delete process.env.VERCEL;
+  delete process.env.TRUST_CLOUDFLARE;
+  try {
+    assert.equal(clientIp(spoofed), "8.8.8.8");
+    assert.equal(clientIp(new Request("https://velo.test/api/download")), "local");
+  } finally {
+    if (previousVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previousVercel;
+    if (previousCf === undefined) delete process.env.TRUST_CLOUDFLARE;
+    else process.env.TRUST_CLOUDFLARE = previousCf;
+  }
+});
+
+test("trusts x-vercel-forwarded-for only when Vercel sets the platform flag", () => {
+  const spoofed = withSocket(
+    {
+      "x-vercel-forwarded-for": "198.51.100.7, 10.0.0.1",
+      "x-real-ip": "192.0.2.8",
+    },
+    "8.8.8.8",
+  );
+  const previous = process.env.VERCEL;
+  process.env.VERCEL = "1";
+  try {
+    assert.equal(clientIp(spoofed), "198.51.100.7");
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previous;
+  }
 });
 
 test("ignores client-set cf-* headers unless a Cloudflare edge is trusted", () => {
-  const spoofed = new Request("https://velo.test/api/download", {
-    headers: {
+  const spoofed = withSocket(
+    {
       "cf-ray": "abc-SJC",
       "cf-connecting-ip": "198.51.100.4",
       "x-forwarded-for": "203.0.113.9, 10.0.0.1",
     },
-  });
-  // Default (no Cloudflare in front): cf-* is attacker-settable, so it must not
-  // win over the platform-appended last hop — otherwise the per-IP backstop key
-  // is rotatable and the guest cap is defeated.
-  assert.equal(clientIp(spoofed), "10.0.0.1");
-
+    "8.8.8.8",
+  );
   const previous = process.env.TRUST_CLOUDFLARE;
-  process.env.TRUST_CLOUDFLARE = "1";
+  delete process.env.TRUST_CLOUDFLARE;
   try {
+    assert.equal(clientIp(spoofed), "8.8.8.8");
+    process.env.TRUST_CLOUDFLARE = "1";
     assert.equal(clientIp(spoofed), "198.51.100.4");
   } finally {
     if (previous === undefined) delete process.env.TRUST_CLOUDFLARE;
     else process.env.TRUST_CLOUDFLARE = previous;
   }
+});
+
+test("unverified accounts share the network cap", () => {
+  assert.equal(sharesNetworkCap(false, false), true);
+  assert.equal(sharesNetworkCap(true, false), true);
+  assert.equal(sharesNetworkCap(true, true), false);
 });
 
 test("guest identity prefers x-velo-guest over shared NAT IP", () => {
@@ -91,11 +129,9 @@ test("guest identity prefers x-velo-guest over shared NAT IP", () => {
 });
 
 test("rejects tiny or junk guest ids so the header cannot be a one-byte bucket", () => {
-  const bad = new Request("https://velo.test/api/builder", {
-    headers: { "x-velo-guest": "x", "x-real-ip": "10.0.0.1" },
-  });
+  const bad = withSocket({ "x-velo-guest": "x", "x-real-ip": "10.0.0.1" }, "8.8.8.8");
   const ident = quotaIdentity(bad, null);
-  assert.equal(ident.key, "guest:10.0.0.1");
+  assert.equal(ident.key, "guest:8.8.8.8");
 });
 
 test("signed-in quota keys are unique per person and ignore the shared guest id", () => {

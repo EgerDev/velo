@@ -1,4 +1,3 @@
-import "@/lib/ipv4-bind.server";
 import { PUBLIC_RELAYS } from "@/lib/cors-relays";
 import {
   appendParam,

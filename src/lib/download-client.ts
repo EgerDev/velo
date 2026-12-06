@@ -162,16 +162,16 @@ export async function downloadPresetFile(opts: {
   // caller passed one in, the caller owns its disposal.
   const owned = !opts.pendingSave;
   const pending = opts.pendingSave ?? beginBuilderSave(name);
-  const signal = opts.signal;
+  const signal = opts.signal ? AbortSignal.any([opts.signal, pending.scope.signal]) : pending.scope.signal;
   try {
     const { cookiesForDownload } = await import("@/lib/cookie-store");
-    signal?.throwIfAborted();
+    signal.throwIfAborted();
     const cookies = cookiesForDownload(signedIn);
     return await saveViaBuilderThenHybrid({
       signal,
       runBuilder: async () => {
         const { downloadViaBuilder } = await import("@/lib/builder-download");
-        signal?.throwIfAborted();
+        signal.throwIfAborted();
         await downloadViaBuilder({
           videoId,
           title,
@@ -195,7 +195,7 @@ export async function downloadPresetFile(opts: {
               throw new Error("Need an audio track for this quality.");
             }
             const { downloadViaHybrid } = await import("@/lib/hybrid-download");
-            signal?.throwIfAborted();
+            signal.throwIfAborted();
             await downloadViaHybrid({
               videoId,
               itag: preset.itag,

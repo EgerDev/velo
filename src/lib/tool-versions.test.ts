@@ -97,14 +97,31 @@ test("operator gate: loopback-only in local dev, closed by default with auth, al
   );
 });
 
-test("proxy management is available in the isolated local workspace without unlocking installs", () => {
+test("proxy management in the isolated local workspace is loopback only", () => {
   assert.deepEqual(
     proxyManagementDecision({
       authConfigured: false,
       databaseConfigured: false,
+      clientIp: "127.0.0.1",
       operator: { allowed: false, reason: "Installing is off." },
     }),
     { allowed: true },
+  );
+  const lan = proxyManagementDecision({
+    authConfigured: false,
+    databaseConfigured: false,
+    clientIp: "192.168.1.20",
+    operator: { allowed: false, reason: "Installing is off." },
+  });
+  assert.equal(lan.allowed, false);
+  assert.match(lan.allowed ? "" : lan.reason, /localhost/);
+  assert.equal(
+    proxyManagementDecision({
+      authConfigured: false,
+      databaseConfigured: false,
+      operator: { allowed: false, reason: "Installing is off." },
+    }).allowed,
+    false,
   );
 });
 

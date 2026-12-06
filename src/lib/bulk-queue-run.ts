@@ -1,4 +1,5 @@
 import { toast } from "@/lib/lazy-toast";
+import { mediaCacheScope, type MediaCacheScope } from "@/lib/media-cache-owner";
 import type { MutableRefObject } from "react";
 import type { BulkItem, BulkQueueOptions } from "@/lib/bulk-download";
 
@@ -13,7 +14,7 @@ export async function startBulkQueue(opts: {
   itemsRef: MutableRefObject<BulkItem[]>;
   queueOptions: BulkQueueOptions;
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void;
-  processItem: (item: BulkItem) => Promise<void>;
+  processItem: (item: BulkItem, scope: MediaCacheScope) => Promise<void>;
 }) {
   if (opts.isProcessing) return;
   opts.setIsProcessing(true);
@@ -22,12 +23,13 @@ export async function startBulkQueue(opts: {
   opts.isPausedRef.current = false;
   opts.abortControllerRef.current = new AbortController();
   const run = ++opts.runRef.current;
+  const scope = mediaCacheScope();
   toast.info(`Starting batch download queue (Concurrency: ${opts.queueOptions.maxConcurrency})...`);
   if (opts.itemsRef.current.some((i) => i.preset === "transcript")) {
     toast.info("Captions-only items are export-only — use Export → yt-dlp script.");
   }
   const runWorker = async () => {
-    while (opts.runRef.current === run && opts.isProcessingRef.current && !opts.isPausedRef.current) {
+    while (scope === mediaCacheScope() && opts.runRef.current === run && opts.isProcessingRef.current && !opts.isPausedRef.current) {
       const current = opts.itemsRef.current;
       const downloadingCount = current.filter((i) => i.status === "downloading").length;
       const nextItem =
@@ -52,7 +54,7 @@ export async function startBulkQueue(opts: {
       opts.mutate((prev) =>
         prev.map((item) => (item.id === claimedId ? { ...item, status: "downloading", progress: 5 } : item)),
       );
-      await opts.processItem(nextItem);
+      await opts.processItem(nextItem, scope);
       await new Promise((r) => setTimeout(r, opts.queueOptions.staggerDelayMs));
     }
   };
@@ -63,5 +65,6 @@ export async function startBulkQueue(opts: {
   await Promise.all(workers);
   if (opts.runRef.current !== run || !opts.isProcessingRef.current) return;
   opts.setIsProcessing(false);
+  if (scope !== mediaCacheScope()) return;
   toast.success("Batch download queue completed!");
 }

@@ -10,6 +10,7 @@ import {
   detectShort,
   parsePlaylistId,
   parseVideoId,
+  publishedAtFromInfo,
   youtubeWatchUrl,
 } from "@/lib/youtube";
 import { getClient, getPlayableInfo, type PlayableInfo } from "@/lib/youtube-client.server";
@@ -26,7 +27,10 @@ export {
 } from "@/lib/youtube-stream.server";
 export type { PlaybackFile } from "@/lib/youtube-stream.server";
 
-export async function resolveYoutubeVideo(input: string): Promise<ResolvedVideo> {
+export async function resolveYoutubeVideo(
+  input: string,
+  options?: { enrich?: boolean },
+): Promise<ResolvedVideo> {
   const id = parseVideoId(input);
   if (!id) {
     throw new Error("Paste a valid YouTube link or 11-character video ID.");
@@ -62,7 +66,9 @@ export async function resolveYoutubeVideo(input: string): Promise<ResolvedVideo>
     raw.map((f) => toFormat(f as unknown as RawFormat)).filter((f): f is VideoFormat => f !== null),
   );
   const has1080 = formats.some((item) => (item.height ?? 0) >= 1080);
-  if (!has1080) {
+  // A bulk lookup is one metadata token for many ids. Starting yt-dlp per id
+  // would turn that token into a process fan-out. Single resolve still enriches.
+  if (options?.enrich !== false && !has1080) {
     try {
       const { listYtdlpFormats } = await import("@/lib/ytdlp.server");
       const extra = await listYtdlpFormats(id);
@@ -80,10 +86,7 @@ export async function resolveYoutubeVideo(input: string): Promise<ResolvedVideo>
 
   const title = basic.title?.trim() || "YouTube video";
   const author = basic.author?.trim() || basic.channel?.name?.trim() || "Unknown channel";
-  const publishedAt =
-    basic.start_timestamp instanceof Date && !Number.isNaN(basic.start_timestamp.getTime())
-      ? basic.start_timestamp.toISOString()
-      : null;
+  const publishedAt = publishedAtFromInfo(basic);
 
   const flags = basic as Record<string, unknown>;
   const isShort =
@@ -122,7 +125,7 @@ export async function resolveBulkMetadata(
     const chunk = ids.slice(i, i + chunkSize);
     const chunkPromises = chunk.map(async (id) => {
       try {
-        const video = await resolveYoutubeVideo(id);
+        const video = await resolveYoutubeVideo(id, { enrich: false });
         return { id, ok: true, video };
       } catch (err) {
         return {

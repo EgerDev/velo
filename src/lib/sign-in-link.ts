@@ -20,6 +20,7 @@ async function availability(): Promise<SignInLinkAvailability> {
     allowlist: process.env.VELO_SIGNIN_LINK_EMAILS,
     authConfigured,
     production: process.env.NODE_ENV === "production",
+    databaseConfigured: Boolean(process.env.DATABASE_URL?.trim()),
   });
 }
 
@@ -94,8 +95,8 @@ export const requestSignInLink = createServerFn({ method: "POST" })
     );
     const sql = await getSql();
     const token = randomBytes(24).toString("hex");
-    // Minting touches the account but does NOT mark the address verified —
-    // that flag is earned at redeem time, when a human holds the token.
+    // Minting touches the account but does NOT mark the address verified.
+    // Holding the token is not proof of the mailbox.
     await createUserRowForLinkEmail(sql, data.email, displayName(data.email));
     await storeLinkToken(sql, data.email, await hashToken(token));
     const path = `/login?link=${token}`;
@@ -109,42 +110,15 @@ export const redeemSignInLink = createServerFn({ method: "POST" })
     // still be spendable afterwards.
     const available = await availability();
     if (!available.enabled) throw new Error(available.reason);
-    const { randomBytes } = await import("node:crypto");
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
+    const { redeemCopyPasteSession } = await import("@/lib/sign-in-link-store.server");
     const tokenHash = await hashToken(data.token);
-    const rows = await sql<{ identifier: string; value: string }>`
-      select identifier, value from "verification"
-      where value = ${tokenHash} and "expiresAt" > now()
-      limit 1
-    `;
-    const row = rows[0];
-    if (!row?.identifier.startsWith("velo-link:")) {
-      throw new Error("That sign-in link is invalid or expired.");
-    }
-    const email = row.identifier.slice("velo-link:".length);
-    // Spend the token before deciding — a refused redeem must not leave a live
-    // token behind for another attempt.
-    await sql`delete from "verification" where value = ${tokenHash}`;
-    const denial = signInLinkDenial(email, available);
-    if (denial) throw new Error(denial);
-    const users = await sql<{ id: string }>`
-      select id from "user" where email = ${email} limit 1
-    `;
-    const user = users[0];
-    if (!user) throw new Error("No account for that sign-in link.");
-    // A redeem grants a SESSION and nothing else: the token comes back to the
-    // caller instead of a mailbox, so it must never flip `emailVerified` —
-    // that flag is operator-gate/account-linking trust and only real
-    // mailbox-delivered verification may set it (Devin PR-review P1).
-    const sessionId = randomBytes(16).toString("hex");
-    const sessionToken = randomBytes(32).toString("hex");
-    await sql`
-      delete from "session" where "userId" = ${user.id}
-    `;
-    await sql`
-      insert into "session" (id, "expiresAt", token, "createdAt", "updatedAt", "userId")
-      values (${sessionId}, now() + interval '7 days', ${sessionToken}, now(), now(), ${user.id})
-    `;
-    return { token: sessionToken };
+    const redeemed = await redeemCopyPasteSession(
+      sql,
+      tokenHash,
+      (email) => signInLinkDenial(email, available),
+    );
+    if (!redeemed.ok) throw new Error(redeemed.reason);
+    return { token: redeemed.token };
   });

@@ -1,4 +1,3 @@
-import "@/lib/ipv4-bind.server";
 import { run } from "@/lib/ytdlp-proc.server";
 import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -54,6 +53,11 @@ async function runClient(opts: {
   impersonate?: boolean;
   signal?: AbortSignal;
 }): Promise<string> {
+  if (opts.proxy) {
+    const { resolveProxyEndpoint } = await import("@/lib/proxy-transport.server");
+    const resolved = await resolveProxyEndpoint(opts.proxy);
+    if (!resolved.ok) throw new Error(resolved.error.safeMessage);
+  }
   const args = ytdlpArgv(opts);
   return withRetry(
     async () => {
@@ -203,10 +207,20 @@ async function muxOne(opts: {
     // healthy-proxy "stop" verdict (private video) must not poison it — same
     // rule as the pool loop below. Its own stage, outside `!loggedIn`, so a
     // logged-in session also gets the proxy hop.
-    const [{ userProxyLadderSafe }, { attemptSelectedRoutes }] = await Promise.all([
+    const [{ userProxyLadder }, { attemptSelectedRoutes }] = await Promise.all([
       import("@/lib/user-proxy.server"), import("@/lib/proxy-selector.server"),
     ]);
-    const userProxies = await userProxyLadderSafe("ytdlp");
+    let userProxies: Awaited<ReturnType<typeof userProxyLadder>> = [];
+    try {
+      userProxies = await userProxyLadder("ytdlp");
+    } catch (error) {
+      if (loggedIn) {
+        throw new Error(
+          "Saved proxies could not be loaded. The YouTube session stays off a direct connection.",
+        );
+      }
+      errors.push(error instanceof Error ? error.message : "proxy list unavailable");
+    }
     const savedRoutes = userProxies.map((route) => ({ kind: "proxy", id: route.id, protocol: route.protocol, trusted: true } as const));
     const savedOutcome = await attemptSelectedRoutes<MuxResult>(savedRoutes, async (selected) => {
       if (selected.kind !== "proxy") return { ok: false };
@@ -287,6 +301,14 @@ async function muxOne(opts: {
           releaseSocks(socks);
         }
       }
+    }
+
+    // A configured proxy that failed must not be replaced by this server's
+    // address while the YouTube session file is still on the command.
+    if (loggedIn && userProxies.length > 0) {
+      throw new Error(
+        "Saved proxies did not finish this save. The YouTube session stays off a direct connection.",
+      );
     }
 
     // Direct is the final fallback, after every configured and free route.

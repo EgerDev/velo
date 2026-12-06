@@ -72,20 +72,17 @@ test("applyTake does not refill a drained bucket across a backwards clock step",
   assert.equal(applyTake(b, GUEST, 1, 7_300_000 + 1000).ok, false);
 });
 
-test("applyRefund removes exactly one matching spend and caps at capacity", () => {
-  const b = bucket();
-  // Same instant every time, so the assertions isolate the refund math from
-  // the tiny refill fractions the clock would otherwise contribute.
-  applyTake(b, GUEST, 6, 1_000_000);
-  assert.equal(applyTake(b, GUEST, 1, 1_000_000).ok, false);
-  applyRefund(b, GUEST, 1, 1_000_000);
-  // the 1-cost spend was never added (request was refused); the 6-cost one
-  // remains and still binds the sliding window
-  assert.deepEqual(b.spends, [{ at: 1_000_000, cost: 6 }]);
-  assert.equal(b.tokens, 1);
-  applyRefund(b, GUEST, 6, 1_000_000);
-  assert.deepEqual(b.spends, []);
-  assert.equal(b.tokens, 6, "1 + 6 capped at plan capacity");
-  applyRefund(b, GUEST, 5, 1_000_000);
-  assert.equal(b.tokens, 6);
+test("refund uses the spend ID and ignores repeated or expired refunds", () => {
+  const t = 1_000_000;
+  const b = bucket({ updatedAt: t, tokens: 4, spends: [{ at: t - 100, cost: 1 }] });
+  applyTake(b, GUEST, 1, t, "first");
+  applyTake(b, GUEST, 1, t, "second");
+  applyRefund(b, GUEST, "first", t);
+  applyRefund(b, GUEST, "first", t);
+  assert.deepEqual(b.spends, [{ at: t - 100, cost: 1 }, { at: t, cost: 1, id: "second" }]);
+  assert.equal(b.tokens, 3);
+  const expired = bucket({ updatedAt: t, tokens: 2, spends: [{ at: t - GUEST.windowMs, cost: 1, id: "expired" }] });
+  applyRefund(expired, GUEST, "expired", t);
+  assert.equal(expired.tokens, 2);
+  assert.deepEqual(expired.spends, []);
 });

@@ -1,40 +1,36 @@
 import { randomUUID } from "node:crypto";
+import { ProxyActionError } from "./proxy-action-contracts.ts";
 import type { Classification, ProxyId, SafeErrorCode, SafeProxyView, StageEvidence } from "./proxy-operations.ts";
+import type { ProxyDatabase } from "./user-proxy-repository-db.server.ts";
+import type { UserProxyRepository } from "./user-proxy-repository.server.ts";
 import type { ProxyValidation } from "./proxy-validator.server.ts";
 
 export type RunRecord = { readonly proxyId: ProxyId; readonly routeRef: string; readonly maskedLabel: string; readonly classification: Classification; readonly errorCode: SafeErrorCode | null; readonly evidence: readonly StageEvidence[] };
 export interface ProxyRunStore {
-  create(routes: readonly SafeProxyView[], requestedId?: string): Promise<string>;
   secret<Result>(id: ProxyId, use: (url: string) => Promise<Result>): Promise<Result | null>;
-  commit(record: RunRecord, runId: string): Promise<void>;
+  commit(record: RunRecord, runId: string): Promise<void | false>;
   finish(runId: string, status: "completed" | "partial" | "failed"): Promise<void>;
   cancelled?(runId: string): Promise<boolean>;
 }
 export type RunProgress = { readonly runId: string; readonly total: number; readonly completed: number; readonly failed: number; readonly nextCursor: number; readonly done: boolean };
-export type ResumeSnapshot = { readonly runId: string; readonly routeIds: readonly ProxyId[]; readonly nextCursor: number };
+type Validate = (url: string, signal?: AbortSignal) => Promise<ProxyValidation>;
+const BATCH_SIZE = 8;
 const activeRunControllers = new Map<string, Set<AbortController>>();
 
 export function abortProxyValidationRun(runId: string): void {
   for (const controller of activeRunControllers.get(runId) ?? []) controller.abort();
 }
 
-export function remainingResumeRoutes(snapshot: ResumeSnapshot, routes: readonly SafeProxyView[]): readonly SafeProxyView[] {
-  const remaining = new Set(snapshot.routeIds.slice(snapshot.nextCursor, snapshot.nextCursor + 8));
-  return routes.filter((route) => remaining.has(route.id)).sort((left, right) => snapshot.routeIds.indexOf(left.id) - snapshot.routeIds.indexOf(right.id));
-}
-
 export async function runAllProxyChecks(
-  routes: readonly SafeProxyView[], store: ProxyRunStore,
-  validate: (url: string, signal?: AbortSignal) => Promise<ProxyValidation>, concurrency = 3, existingRunId?: string,
+  runId: string, routes: readonly SafeProxyView[], store: ProxyRunStore,
+  validate: Validate, concurrency: number,
 ): Promise<RunProgress> {
   const cap = Math.max(1, Math.min(2, Math.floor(concurrency)));
-  const ordered = [...routes].sort((left, right) => left.priority - right.priority || left.id.localeCompare(right.id));
-  const runId = existingRunId === undefined ? await store.create(ordered) : existingRunId;
   const records: RunRecord[] = [];
   let wasCancelled = false;
   try {
     if (await store.cancelled?.(runId)) wasCancelled = true;
-    const batch = wasCancelled ? [] : ordered.slice(0, 8);
+    const batch = wasCancelled ? [] : routes.slice(0, BATCH_SIZE);
     for (let start = 0; start < batch.length; start += cap) {
       if (start > 0 && await store.cancelled?.(runId)) {
         wasCancelled = true;
@@ -49,6 +45,8 @@ export async function runAllProxyChecks(
         polling = true;
         void store.cancelled?.(runId).then((cancelled) => {
           if (cancelled) { wasCancelled = true; controller.abort(); }
+        }).catch(() => {
+          // A transient poll failure can retry. The database still fences every write.
         }).finally(() => { polling = false; });
       }, 250);
       let completed: RunRecord[];
@@ -64,37 +62,170 @@ export async function runAllProxyChecks(
         if (activeControllers.size === 0) activeRunControllers.delete(runId);
       }
       if (wasCancelled) break;
-      for (const record of completed) { await store.commit(record, runId); records.push(record); }
+      for (const record of completed) {
+        if (await store.commit(record, runId) === false) {
+          wasCancelled = true;
+          break;
+        }
+        records.push(record);
+      }
+      if (wasCancelled) break;
     }
     const failed = records.filter((record) => record?.classification.verdict !== "healthy").length;
     if (!wasCancelled) await store.finish(runId, failed > 0 ? "partial" : "completed");
-    return { runId, total: ordered.length, completed: records.length, failed, nextCursor: records.length, done: records.length >= ordered.length };
+    return { runId, total: routes.length, completed: records.length, failed, nextCursor: records.length, done: records.length >= routes.length };
   } catch (error: unknown) {
     await store.finish(runId, "failed");
     throw error;
   }
 }
 
-export function createDatabaseRunStore(database: import("./user-proxy-repository-db.server.ts").ProxyDatabase, repository: import("./user-proxy-repository.server.ts").UserProxyRepository): ProxyRunStore {
+type RunRow = {
+  readonly status: string;
+  readonly total_count: number;
+  readonly completed_count: number;
+  readonly failed_count: number;
+  readonly next_cursor: number;
+  readonly cancel_requested: boolean;
+  readonly finalized: boolean;
+};
+type RunView = RunProgress & { readonly status: string; readonly cancelRequested: boolean };
+
+export function createDatabaseRunStore(database: ProxyDatabase, repository: UserProxyRepository) {
+  // Use the same fence for committing results, finishing, and detecting loss of ownership.
+  const ownsLease = "id=$1 and lease_token=$2 and lease_expires_at>clock_timestamp() and status='running' and not cancel_requested";
+
+  async function get(runId: string): Promise<RunView | undefined> {
+    const { rows: [row] } = await database.query<RunRow>(`
+      select case when status='running' and (lease_expires_at is null or lease_expires_at<=clock_timestamp())
+        then 'partial' else status end as status, total_count,completed_count,failed_count,next_cursor,cancel_requested,
+        completed_at is not null as finalized
+      from velo_proxy_validation_run where id=$1`, [runId]);
+    if (row === undefined) return undefined;
+    return {
+      runId, status: row.status, cancelRequested: row.cancel_requested,
+      total: row.total_count, completed: row.completed_count, failed: row.failed_count,
+      nextCursor: row.next_cursor,
+      done: row.finalized && row.status !== "cancelled" && row.next_cursor >= row.total_count,
+    };
+  }
+
+  async function progress(runId: string): Promise<RunProgress> {
+    const view = await get(runId);
+    if (view === undefined) throw new ProxyActionError("not_found", "Run was not found.");
+    const { total, completed, failed, nextCursor, done } = view;
+    return { runId, total, completed, failed, nextCursor, done };
+  }
+
+  async function execute(
+    runId: string, token: string, routeIds: readonly string[], routes: readonly SafeProxyView[],
+    validate: Validate, concurrency: number,
+  ): Promise<RunProgress> {
+    const { rows: previous } = await database.query<{ proxy_id: string | null; route_ref: string }>(
+      "select proxy_id,route_ref from velo_proxy_validation_result where run_id=$1", [runId],
+    );
+    const recordedIds = new Set(previous.map((row) => row.proxy_id));
+    const recordedRefs = new Set(previous.map((row) => row.route_ref));
+    const routeById = new Map<string, SafeProxyView>(routes.map((route) => [route.id, route]));
+    // Rebuild the remaining work from the saved snapshot and committed results.
+    // Older workers could advance the cursor past a route without recording it.
+    const pending = routeIds.map((id) => {
+      const route = routeById.get(id);
+      return route !== undefined && !recordedIds.has(id) && !recordedRefs.has(route.routeRef) ? route : undefined;
+    });
+    const firstPending = pending.findIndex((route) => route !== undefined);
+    const start = firstPending === -1 ? routeIds.length : firstPending;
+    const batchEnd = Math.min(start + BATCH_SIZE, routeIds.length);
+    const batch = pending.slice(start, batchEnd).filter((route) => route !== undefined);
+    const positions = new Map(routeIds.map((id, index) => [id, index + 1]));
+    const lease = [runId, token] as const;
+    await runAllProxyChecks(runId, batch, {
+      secret: (id, use) => repository.withSecret(id, use),
+      commit: async (record) => {
+        const accepted = await database.transaction(async (transaction) => {
+          // Lock the run before writing any dependent rows. Cancellation and lease
+          // takeover serialize with this transaction on the same run row.
+          // Only finish marks the last slot done so an interrupted finish can resume.
+          const claimed = await transaction.query(`
+            update velo_proxy_validation_run set next_cursor=least($3,total_count-1),lease_expires_at=clock_timestamp()+interval '120 seconds'
+            where ${ownsLease} returning id`, [...lease, positions.get(record.proxyId)]);
+          if (claimed.rows.length === 0) return false;
+          // A route can be removed after the list was loaded or while validation runs.
+          const current = await transaction.query("select id from velo_proxy where id=$1 for key share", [record.proxyId]);
+          if (current.rows.length === 0) return true;
+
+          const id = randomUUID();
+          const verdict = record.classification.verdict ?? "unknown";
+          const inserted = await transaction.query(`
+            insert into velo_proxy_validation_result (id,run_id,proxy_id,route_ref,masked_label,verdict,error_code,completed_at)
+            values ($1,$2,$3,$4,$5,$6,$7,now()) on conflict (run_id,route_ref) do nothing returning id`,
+          [id, runId, record.proxyId, record.routeRef, record.maskedLabel, verdict, record.errorCode]);
+          if (inserted.rows.length === 0) return true;
+          for (const item of record.evidence) {
+            await transaction.query("insert into velo_proxy_validation_evidence (id,result_id,stage,outcome,code,http_status,duration_ms,bytes_read) values ($1,$2,$3,$4,$5,$6,$7,$8)", [randomUUID(), id, item.stage, item.outcome, item.code, item.httpStatus, item.durationMs, item.bytesRead]);
+          }
+          await transaction.query("update velo_proxy set verdict=$1,last_checked_at=now(),last_evidence_at=now(),last_error_code=$2,hard_failures=case when $1 = 'misconfigured' then 0 when $1 in ('blocked','unreachable','unsafe_tls') then hard_failures+1 when $1 in ('healthy','degraded') then 0 else hard_failures end,full_passes=case when $1='healthy' then full_passes+1 else 0 end,eligible=case when $1 = 'misconfigured' then false when $1 in ('blocked','unreachable','unsafe_tls') then hard_failures+1<2 when $1='healthy' and full_passes+1>=2 then true else eligible end where id=$3", [verdict, record.errorCode, record.proxyId]);
+          await transaction.query("update velo_proxy_validation_run set completed_count=completed_count+1,failed_count=failed_count+$2 where id=$1", [runId, verdict === "healthy" ? 0 : 1]);
+          return true;
+        });
+        if (!accepted) return false;
+        repository.invalidateListCache();
+      },
+      finish: async (_id, status) => {
+        if (status === "failed") {
+          await database.query(`
+            update velo_proxy_validation_run set status='failed',lease_token=null,lease_expires_at=null
+            where ${ownsLease}`, lease);
+          return;
+        }
+        await database.query(`
+          update velo_proxy_validation_run set next_cursor=$3,
+            status=case when $3>=total_count and failed_count=0 and completed_count=total_count then 'completed' else 'partial' end,
+            completed_at=case when $3>=total_count then now() else null end,lease_token=null,lease_expires_at=null
+          where ${ownsLease}`, [...lease, batchEnd]);
+      },
+      cancelled: async () => {
+        const result = await database.query(`select id from velo_proxy_validation_run where ${ownsLease}`, lease);
+        return result.rows.length === 0;
+      },
+    }, validate, concurrency);
+    return progress(runId);
+  }
+
   return {
-    create: async (routes, requestedId) => { const id = requestedId ?? randomUUID(); await database.transaction(async (transaction) => { await transaction.query("delete from velo_proxy_validation_run where completed_at<now()-interval '30 days'"); await transaction.query("delete from velo_proxy_event where created_at<now()-interval '180 days'"); await transaction.query("insert into velo_proxy_validation_run (id,status,route_ids,total_count) values ($1,'running',$2,$3) on conflict (id) do nothing", [id, routes.map((route) => route.id), routes.length]); }); return id; },
-    secret: (id, use) => repository.withSecret(id, use),
-    commit: async (record, runId) => {
-      await database.transaction(async (transaction) => {
-      const id = randomUUID(); const verdict = record.classification.verdict ?? "unknown";
-      await transaction.query("insert into velo_proxy_validation_result (id,run_id,proxy_id,route_ref,masked_label,verdict,error_code,completed_at) values ($1,$2,$3,$4,$5,$6,$7,now())", [id, runId, record.proxyId, record.routeRef, record.maskedLabel, verdict, record.errorCode]);
-      for (const item of record.evidence) await transaction.query("insert into velo_proxy_validation_evidence (id,result_id,stage,outcome,code,http_status,duration_ms,bytes_read) values ($1,$2,$3,$4,$5,$6,$7,$8)", [randomUUID(), id, item.stage, item.outcome, item.code, item.httpStatus, item.durationMs, item.bytesRead]);
-      await transaction.query("update velo_proxy set verdict=$1,last_checked_at=now(),last_evidence_at=now(),last_error_code=$2,hard_failures=case when $1 in ('blocked','unreachable','unsafe_tls') then hard_failures+1 when $1 in ('healthy','degraded') then 0 else hard_failures end,full_passes=case when $1='healthy' then full_passes+1 else 0 end,eligible=case when $1 in ('blocked','unreachable','unsafe_tls') then hard_failures+1<2 when $1='healthy' and full_passes+1>=2 then true else eligible end where id=$3", [verdict, record.errorCode, record.proxyId]);
-      await transaction.query("update velo_proxy_validation_run set completed_count=completed_count+1,next_cursor=next_cursor+1,failed_count=failed_count+$1,lease_expires_at=case when lease_token is null then null else now()+interval '120 seconds' end where id=$2", [verdict === "healthy" ? 0 : 1, runId]);
+    get,
+    start: async (routes: readonly SafeProxyView[], validate: Validate, concurrency: number, requestedId?: string) => {
+      const runId = requestedId ?? randomUUID();
+      const token = randomUUID();
+      const ordered = [...routes].sort((left, right) => left.priority - right.priority || left.id.localeCompare(right.id));
+      const routeIds = ordered.map((route) => route.id);
+      const created = await database.transaction(async (transaction) => {
+        await transaction.query("delete from velo_proxy_validation_run where completed_at<now()-interval '30 days'");
+        await transaction.query("delete from velo_proxy_event where created_at<now()-interval '180 days'");
+        return transaction.query(`
+          insert into velo_proxy_validation_run (id,status,route_ids,total_count,lease_token,lease_expires_at)
+          values ($1,'running',$2,$3,$4,clock_timestamp()+interval '120 seconds')
+          on conflict (id) do nothing returning id`, [runId, routeIds, routeIds.length, token]);
       });
-      // The verdict write above bypasses repository methods, so the route-list
-      // snapshot wouldn't see it on its own.
-      repository.invalidateListCache();
+      return created.rows.length === 0 ? progress(runId) : execute(runId, token, routeIds, ordered, validate, concurrency);
     },
-    finish: async (runId, status) => { await database.query("update velo_proxy_validation_run set status=case when next_cursor<total_count and $1='completed' then 'partial' else $1 end,completed_at=case when next_cursor>=total_count then now() else null end,lease_token=null,lease_expires_at=null where id=$2", [status, runId]); },
-    cancelled: async (runId) => {
-      const result = await database.query<{ cancel_requested: boolean }>("select cancel_requested from velo_proxy_validation_run where id=$1", [runId]);
-      return result.rows[0]?.cancel_requested ?? true;
+    resume: async (runId: string, validate: Validate) => {
+      const token = randomUUID();
+      const { rows: [snapshot] } = await database.query<{ route_ids: string[] }>(`
+        update velo_proxy_validation_run set status='running',lease_token=$2,lease_expires_at=clock_timestamp()+interval '120 seconds'
+        where id=$1 and not cancel_requested and completed_at is null
+          and status in ('pending','running','partial','failed')
+          and (lease_expires_at is null or lease_expires_at<=clock_timestamp())
+        returning route_ids`, [runId, token]);
+      if (snapshot === undefined) return undefined;
+      repository.invalidateListCache();
+      return execute(runId, token, snapshot.route_ids, await repository.list(), validate, 2);
+    },
+    cancel: async (runId: string) => {
+      await database.query(`
+        update velo_proxy_validation_run set cancel_requested=true,status='cancelled',completed_at=now(),lease_token=null,lease_expires_at=null
+        where id=$1 and status in ('pending','running','partial','failed') and not cancel_requested and completed_at is null`, [runId]);
+      abortProxyValidationRun(runId);
     },
   };
 }

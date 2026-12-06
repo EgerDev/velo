@@ -3,6 +3,7 @@ import { withRetry, isRetryable } from "@/lib/retry";
 import { mintPoToken, resolvePlayback } from "@/lib/resolve-video";
 import { isBuilderPreview, isSandboxHost } from "@/lib/builder-env";
 import { saveMediaBlob, type PendingSave } from "@/lib/builder-save";
+import { mediaCacheScope } from "@/lib/media-cache-owner";
 import { nameForBlob } from "@/lib/media-name";
 import { isAudioItag, isVideoOnlyItag } from "@/lib/ytdlp-auth";
 import { linkAbort } from "@/lib/abort-link";
@@ -145,16 +146,6 @@ function raceFirstBlob(
   }).finally(detach);
 }
 
-function saveBlob(
-  blob: Blob,
-  filename: string,
-  pending?: PendingSave,
-  cache?: { videoId: string; itag: number },
-  signal?: AbortSignal,
-) {
-  return saveMediaBlob(blob, filename, pending, cache, signal);
-}
-
 const INITIAL_STEPS: HybridStep[] = [
   { id: "server", label: "Server + PO token", status: "pending" },
   { id: "botguard", label: "BotGuard / PO token", status: "pending" },
@@ -277,10 +268,12 @@ export async function downloadViaHybrid(opts: {
   onProgress?: (label: string, percent: number) => void;
   onSteps?: StepHandler;
 }): Promise<void> {
+  const scope = opts.pendingSave?.scope ?? mediaCacheScope();
+  scope.signal.throwIfAborted();
   const blob = await hybridFetchBlob(opts);
   if (opts.signal?.aborted) throw new Error("aborted");
   opts.onProgress?.("Saving file", 100);
-  await saveBlob(blob, nameForBlob(opts.filename, blob), opts.pendingSave, { videoId: opts.videoId, itag: opts.itag }, opts.signal);
+  await saveMediaBlob(blob, nameForBlob(opts.filename, blob), opts.pendingSave, { videoId: opts.videoId, itag: opts.itag, scope }, opts.signal);
 }
 
 export { downloadViaHybrid as downloadViaBypass };

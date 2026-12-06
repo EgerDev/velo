@@ -9,14 +9,17 @@
  * is reused here — one shared second handle per process — which also gives the
  * bucket store the preview (PGLite) implementation for free.
  *
- * Rows never persist identity material: the key is the quota-identity string
- * built by `guest-limit.server.ts` (guest id, IP, or user id), and `spends`
- * holds `{ at, cost }` numbers only.
+ * The bucket key is the quota identity built by `guest-limit.server.ts`.
+ * Spends hold timestamps, costs, and opaque IDs for exact refunds.
  */
+import { randomUUID } from "node:crypto";
 import type { ProxyDatabase } from "./user-proxy-repository-db.server.ts";
 import { applyRefund, applyTake, type Bucket, type QuotaPlan, type TakeResult } from "./quota-math.ts";
 
 export { type Bucket, type QuotaPlan, type TakeResult } from "./quota-math.ts";
+
+type SharedTakeResult = Extract<TakeResult, { ok: false }>
+  | (Extract<TakeResult, { ok: true }> & { spendId: string });
 
 /** How far past any plan window a row may sit before the sweeper reclaims it. */
 const SWEEP_AFTER_MS = 60 * 60_000;
@@ -24,7 +27,7 @@ const SWEEP_AFTER_MS = 60 * 60_000;
 const SWEEP_EVERY_MS = 120_000;
 let lastSweepAt = 0;
 
-/** `{ at, cost }` array; junk entries are dropped instead of poisoning a bucket. */
+/** Read both legacy and ID-bearing spends, dropping malformed entries. */
 function parseSpends(raw: unknown): Bucket["spends"] {
   if (!Array.isArray(raw)) return [];
   const out: Bucket["spends"] = [];
@@ -34,7 +37,8 @@ function parseSpends(raw: unknown): Bucket["spends"] {
     const cost = (item as { cost?: unknown }).cost;
     if (typeof at !== "number" || !Number.isFinite(at)) continue;
     if (typeof cost !== "number" || !Number.isFinite(cost) || cost <= 0) continue;
-    out.push({ at, cost });
+    const id = (item as { id?: unknown }).id;
+    out.push(typeof id === "string" ? { at, cost, id } : { at, cost });
   }
   return out;
 }
@@ -92,9 +96,10 @@ export async function takeTokensShared(
   cost: number,
   now = Date.now(),
   database?: ProxyDatabase,
-): Promise<TakeResult> {
+): Promise<SharedTakeResult> {
   const store = await getStore(database);
   await maybeSweep(store, now);
+  const spendId = randomUUID();
   return store.transaction(async (transaction) => {
     await transaction.query(INITIALIZE_ROW, [
       key,
@@ -118,7 +123,7 @@ export async function takeTokensShared(
           spends: parseSpends(row.spends),
         }
       : { tokens: plan.capacity, updatedAt: now, spends: [] };
-    const outcome = applyTake(bucket, plan, cost, now);
+    const outcome = applyTake(bucket, plan, cost, now, spendId);
     if (row) {
       await transaction.query(
         "update velo_quota_state set tokens = $2, updated_at = $3, spends = $4::jsonb where key = $1",
@@ -133,7 +138,7 @@ export async function takeTokensShared(
         JSON.stringify(bucket.spends),
       ]);
     }
-    return outcome;
+    return outcome.ok ? { ...outcome, spendId } : outcome;
   });
 }
 
@@ -144,7 +149,7 @@ export async function takeTokensShared(
 export async function refundTokensShared(
   key: string,
   plan: QuotaPlan,
-  cost: number,
+  spendId: string,
   now = Date.now(),
   database?: ProxyDatabase,
 ): Promise<void> {
@@ -161,7 +166,7 @@ export async function refundTokensShared(
       updatedAt: new Date(row.updated_at).getTime(),
       spends: parseSpends(row.spends),
     };
-    applyRefund(bucket, plan, cost, now);
+    applyRefund(bucket, plan, spendId, now);
     await transaction.query(
       "update velo_quota_state set tokens = $2, updated_at = $3, spends = $4::jsonb where key = $1",
       [key, bucket.tokens, new Date(bucket.updatedAt), JSON.stringify(bucket.spends)],

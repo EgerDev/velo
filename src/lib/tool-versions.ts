@@ -173,17 +173,28 @@ export type OperatorDecision = { allowed: true } | { allowed: false; reason: str
 
 /**
  * Proxy setup is distinct from installing executable code. The isolated local
- * workspace can safely manage its PGLite-backed routes without unlocking npm
- * or pip writes. A shared auth-off database stays closed because its encrypted
- * credentials would otherwise become world-writable; authenticated deployments
- * continue to inherit the explicit operator allowlist.
+ * workspace can manage its PGLite-backed routes from loopback without unlocking
+ * npm or pip writes. A shared auth-off database stays closed because its
+ * encrypted credentials would otherwise become world-writable; authenticated
+ * deployments continue to inherit the explicit operator allowlist.
  */
 export function proxyManagementDecision(input: {
   readonly authConfigured: boolean;
   readonly databaseConfigured: boolean;
+  /** Socket address. Consulted only when auth and the shared database are both off. */
+  readonly clientIp?: string | null;
   readonly operator: OperatorDecision;
 }): OperatorDecision {
-  if (!input.authConfigured && !input.databaseConfigured) return { allowed: true };
+  // Same loopback rule as tool install, without the install opt-in: a LAN
+  // neighbor of `vite --host 0.0.0.0` must not write proxy credentials into
+  // the embedded store just because sign-in is off.
+  if (!input.authConfigured && !input.databaseConfigured) {
+    if (isLoopbackAddress(input.clientIp)) return { allowed: true };
+    return {
+      allowed: false,
+      reason: "With sign-in off, proxy setup is only allowed from this machine (localhost).",
+    };
+  }
   if (!input.authConfigured) {
     return {
       allowed: false,

@@ -1,12 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  ByteCountSchema,
   EpochMillisecondsSchema,
+  MillisecondsSchema,
   PrioritySchema,
   ProxyIdSchema,
+  SAFE_ERROR_CODES,
+  VALIDATION_STAGES,
+  isEvidenceStale,
   type ProxyId,
-  type ProxyProtocol,
+  type SafeErrorCode,
   type SafeProxyView,
+  type StageEvidence,
+  type ValidationStage,
+  type ProxyProtocol,
 } from "./proxy-operations.ts";
 import type { ProxyDatabase, ProxyQueryExecutor } from "./user-proxy-repository-db.server.ts";
 import {
@@ -139,6 +147,69 @@ function isProxyConfigurationError(error: unknown): boolean {
   return error instanceof ProxySecretDecryptError || error instanceof ProxyVaultKeyError;
 }
 
+const EvidenceQuerySchema = z.object({
+  result_id: z.string(),
+  proxy_id: z.string(),
+  stage: z.string(),
+  outcome: z.string(),
+  code: z.string().nullable(),
+  http_status: z.number().int().nullable(),
+  duration_ms: z.number().int().nullable(),
+  bytes_read: z.number().int().nullable(),
+});
+
+function stageEvidence(row: z.infer<typeof EvidenceQuerySchema>): StageEvidence | null {
+  if (!(VALIDATION_STAGES as readonly string[]).includes(row.stage)) return null;
+  const stage = row.stage as ValidationStage;
+  const durationParsed = row.duration_ms === null ? null : MillisecondsSchema.safeParse(row.duration_ms);
+  if (durationParsed && !durationParsed.success) return null;
+  const bytesParsed = row.bytes_read === null ? null : ByteCountSchema.safeParse(row.bytes_read);
+  if (bytesParsed && !bytesParsed.success) return null;
+  const httpStatus = row.http_status;
+  if (httpStatus !== null && (httpStatus < 100 || httpStatus > 599)) return null;
+  const durationMs = durationParsed?.success ? durationParsed.data : null;
+  const bytesRead = bytesParsed?.success ? bytesParsed.data : null;
+  if (row.outcome === "passed" || row.outcome === "skipped") {
+    if (row.code !== null) return null;
+    return { stage, outcome: row.outcome, durationMs, code: null, httpStatus, bytesRead };
+  }
+  if (row.outcome !== "failed" || row.code === null) return null;
+  if (!(SAFE_ERROR_CODES as readonly string[]).includes(row.code)) return null;
+  return { stage, outcome: "failed", durationMs, code: row.code as SafeErrorCode, httpStatus, bytesRead };
+}
+
+/** Latest validation result's stages for each proxy. No secrets, no exit address. */
+async function latestEvidence(
+  database: ProxyDatabase,
+  ids: readonly string[],
+): Promise<Map<string, StageEvidence[]>> {
+  const grouped = new Map<string, StageEvidence[]>();
+  if (ids.length === 0) return grouped;
+  const result = await database.query(
+    `select r.id as result_id, r.proxy_id, e.stage, e.outcome, e.code, e.http_status, e.duration_ms, e.bytes_read
+     from velo_proxy_validation_result r
+     join velo_proxy_validation_evidence e on e.result_id = r.id
+     where r.proxy_id = any($1::text[])
+     order by r.proxy_id, r.completed_at desc nulls last, e.created_at`,
+    [ids],
+  );
+  const latestResult = new Map<string, string>();
+  for (const raw of result.rows) {
+    const parsed = EvidenceQuerySchema.safeParse(raw);
+    if (!parsed.success) continue;
+    const row = parsed.data;
+    const chosen = latestResult.get(row.proxy_id);
+    if (chosen === undefined) latestResult.set(row.proxy_id, row.result_id);
+    else if (chosen !== row.result_id) continue;
+    const item = stageEvidence(row);
+    if (!item) continue;
+    const list = grouped.get(row.proxy_id) ?? [];
+    list.push(item);
+    grouped.set(row.proxy_id, list);
+  }
+  return grouped;
+}
+
 /**
  * `list()` output, keyed on the (process-shared) ProxyDatabase. Route rows only
  * change through this module's mutators or the run store's verdict write, both
@@ -195,19 +266,25 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
     if (cached && Date.now() - cached.at < LIST_TTL_MS) return cached.rows;
     await backfillLegacyFingerprints();
     const result = await database.query("select * from velo_proxy order by priority,id");
-    const rows = parseRows(result.rows).map((row) => {
+    const stored = parseRows(result.rows);
+    const evidenceByProxy = await latestEvidence(database, stored.map((row) => row.id));
+    const clock = { now: () => EpochMillisecondsSchema.parse(Date.now()) };
+    const rows = stored.map((row) => {
+      const evidence = evidenceByProxy.get(row.id) ?? [];
+      const lastCheckedAt = row.last_checked_at === null ? null : EpochMillisecondsSchema.parse(row.last_checked_at.getTime());
+      const stale = isEvidenceStale(lastCheckedAt, clock);
       try {
         const decrypted = decryptSecret(row.url_encrypted);
         const ref = row.credential_fingerprint ?? fingerprintSecret(decrypted.plaintext);
         return {
           id: row.id, routeRef: ref, maskedLabel: maskedLabel(row.protocol, ref, decrypted.plaintext), protocol: row.protocol,
           priority: row.priority, enabled: row.enabled, eligible: row.eligible, verdict: row.verdict,
-          stale: false, lastCheckedAt: row.last_checked_at === null ? null : EpochMillisecondsSchema.parse(row.last_checked_at.getTime()), evidence: [],
+          stale, lastCheckedAt, evidence,
         } satisfies SafeProxyView;
       } catch (error) {
         if (!isProxyConfigurationError(error)) throw error;
         const ref = fallbackRef(row.id);
-        return { id: row.id, routeRef: ref, maskedLabel: `${row.protocol.toUpperCase()} ${ref.slice(0, 8)} ••••:0`, protocol: row.protocol, priority: row.priority, enabled: false, eligible: false, verdict: "misconfigured", stale: false, lastCheckedAt: null, evidence: [] } satisfies SafeProxyView;
+        return { id: row.id, routeRef: ref, maskedLabel: `${row.protocol.toUpperCase()} ${ref.slice(0, 8)} ••••:0`, protocol: row.protocol, priority: row.priority, enabled: false, eligible: false, verdict: "misconfigured", stale, lastCheckedAt, evidence } satisfies SafeProxyView;
       }
     });
     listCache.set(database, { at: Date.now(), rows });

@@ -4,6 +4,9 @@
  * client can import it; this module must never be imported client-side.
  */
 
+import { isIP } from "node:net";
+import { fetchDirectIpv4 } from "./ipv4-bind.server.ts";
+import { isForbiddenAddress } from "./proxy-transport.server.ts";
 import type { ProxyCapability, ProxyId } from "./proxy-operations.ts";
 import {
   createUserProxyCompatibilityFacade,
@@ -48,8 +51,9 @@ export async function userProxyLadder(capability: ProxyCapability): Promise<read
       .filter((route) => route.kind === "proxy")
       .map((route) => new ProxySecretLease(store, route.id, route.protocol));
   } catch (error: unknown) {
+    // Leave the original error intact. Relabeling it as "no proxies" made
+    // callers download direct, cookies included.
     if (error instanceof ProxyRepositoryUnavailableError) throw error;
-    if (error instanceof Error) throw new ProxyRepositoryUnavailableError();
     throw error;
   }
 }
@@ -61,10 +65,10 @@ export async function activeUserProxy(capability: ProxyCapability = "ytdlp"): Pr
 let warnedRoutingDegraded = false;
 
 /**
- * The routing-side ladder: when the proxy ROUTE REPOSITORY is unreachable, a
- * fetch must degrade to a direct hop instead of failing — a database outage
- * must not take every YouTube lookup/download with it (user-facing proxy
- * mutations still surface the real error through `userProxyLadder`).
+ * Metadata and player fetches only. A database outage degrades to direct so a
+ * lookup still works. Downloads that carry a YouTube session must call
+ * `userProxyLadder` and stop — this helper cannot tell "no proxies" from
+ * "the list failed", and direct would send the session from this server.
  */
 async function resolveRoutingLadder(
   provider: (capability: ProxyCapability) => Promise<readonly ProxySecretLease[]>,
@@ -72,8 +76,7 @@ async function resolveRoutingLadder(
 ): Promise<readonly ProxySecretLease[]> {
   try {
     return await provider(capability);
-  } catch (error) {
-    if (!(error instanceof ProxyRepositoryUnavailableError)) throw error;
+  } catch {
     if (!warnedRoutingDegraded) {
       warnedRoutingDegraded = true;
       console.warn("[proxy-routing] route repository unavailable — egress falls back to direct");
@@ -100,15 +103,16 @@ export async function proxiedFetch(
   ladderProvider: (capability: ProxyCapability) => Promise<readonly ProxySecretLease[]> = userProxyLadder,
 ): Promise<Response> {
   const ladder = await resolveRoutingLadder(ladderProvider, "metadata");
-  if (ladder.length === 0) return fetch(input, init);
+  // No saved route: direct is the only hop. A saved route must not silently
+  // add one — that is a different address than the operator configured.
+  if (ladder.length === 0) return fetchDirectIpv4(input, init);
   const [{ fetchWithHttpProxy }, { attemptSelectedRoutes }] = await Promise.all([
-    import("@/lib/proxy-fetch.server"), import("./proxy-selector.server"),
+    import("./proxy-fetch.server.ts"), import("./proxy-selector.server.ts"),
   ]);
   let lastError: Error | null = null;
-  const selected = [...ladder.map((route) => ({ kind: "proxy", id: route.id, protocol: route.protocol, trusted: true } as const)), { kind: "direct", trusted: false } as const];
+  const selected = ladder.map((route) => ({ kind: "proxy", id: route.id, protocol: route.protocol, trusted: true } as const));
   const outcome = await attemptSelectedRoutes<Response>(selected, async (choice) => {
-    if (choice.kind === "direct") return { ok: true, value: await fetch(input, init) };
-    if (choice.kind === "free_socks") return { ok: false };
+    if (choice.kind !== "proxy") return { ok: false };
     const route = ladder.find((candidate) => candidate.id === choice.id);
     if (route === undefined) return { ok: false };
     try {
@@ -118,14 +122,14 @@ export async function proxiedFetch(
       if (!(error instanceof Error)) throw error;
       lastError = error; return { ok: false };
     }
-  });
+  }, { allowDirectFallback: false });
   if (outcome.result !== null) return outcome.result;
   throw new ProxyRouteUnavailableError(lastError);
 }
 
 export class ProxyRouteUnavailableError extends Error {
   constructor(cause: Error | null) {
-    super("Every configured proxy route and direct fallback failed.", cause === null ? undefined : { cause });
+    super("Every configured proxy route failed.", cause === null ? undefined : { cause });
     this.name = "ProxyRouteUnavailableError";
   }
 }
@@ -141,6 +145,16 @@ export async function probeProxy(
 }
 
 export async function saveUserProxy(normalized: { url: string; display: string }): Promise<void> {
+  let host = "";
+  try {
+    host = new URL(normalized.url).hostname;
+  } catch {
+    host = "";
+  }
+  // Literals are known now. Hostnames are checked again at use, after DNS.
+  if (host && isIP(host) !== 0 && isForbiddenAddress(host)) {
+    throw new Error("That proxy points at a private or local address.");
+  }
   await (await repository()).add(normalized.url);
 }
 

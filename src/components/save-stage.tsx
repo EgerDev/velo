@@ -56,7 +56,7 @@ export function SaveStage({ files, videoId, thumbnail, onClose }: SaveStageProps
     const abort = new AbortController();
     abortRef.current = abort;
     const pendingSave = beginBuilderSave(file.filename);
-    const signal = abort.signal;
+    const signal = AbortSignal.any([abort.signal, pendingSave.scope.signal]);
     // The picker created the destination file on confirm; release the handle
     // unless this run actually writes it, so a failure or cancel doesn't leave a
     // 0-byte file where the user chose to save.

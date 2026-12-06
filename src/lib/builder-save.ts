@@ -1,4 +1,5 @@
-import { isBuilderPreview, safeDownloadName } from "@/lib/builder-env";
+import { isBuilderPreview, safeDownloadName } from "./builder-env.ts";
+import { mediaCacheScope, type MediaCacheScope } from "./media-cache-owner.ts";
 
 type WritableSink = {
   write: (data: Blob) => Promise<void> | void;
@@ -13,26 +14,41 @@ type PickerWindow = Window & {
   }) => Promise<{ createWritable: () => Promise<WritableSink> }>;
 };
 
-export type PendingSave = Promise<WritableSink | null>;
+export type PendingSave = {
+  writable: Promise<WritableSink | null>;
+  scope: MediaCacheScope;
+  /** True after the user dismisses the picker. Distinct from "no picker". */
+  pickerCancelled: () => boolean;
+};
 
 /**
  * Must run in the same tick as the click. Grok’s preview iframe drops the
  * user-gesture if we `await` a download first, then the Save picker is blocked
  * and `<a download>` may navigate the iframe instead of saving.
  */
-export function beginBuilderSave(filename: string): PendingSave {
-  if (typeof window === "undefined") return Promise.resolve(null);
-  const picker = (window as PickerWindow).showSaveFilePicker;
-  if (typeof picker !== "function") return Promise.resolve(null);
+export function beginBuilderSave(filename: string, scope = mediaCacheScope()): PendingSave {
+  const picker = typeof window === "undefined" ? undefined : (window as PickerWindow).showSaveFilePicker;
+  if (typeof picker !== "function" || scope !== mediaCacheScope()) {
+    return { writable: Promise.resolve(null), scope, pickerCancelled: () => false };
+  }
   const name = safeDownloadName(filename);
   const ext = name.includes(".") ? `.${name.split(".").pop()}` : ".mp4";
-  return picker
+  let cancelled = false;
+  const writable = picker
     .call(window, {
       suggestedName: name,
       types: [{ description: "Media", accept: { "application/octet-stream": [ext] } }],
     })
     .then((handle) => handle.createWritable())
-    .catch(() => null);
+    .catch((error: unknown) => {
+      // The user dismissed the picker. That is a cancel, not "no picker",
+      // so the caller must not fall through to an `<a download>` click.
+      // Resolve instead of rejecting: the download is still in flight and
+      // nothing is awaiting this promise yet.
+      if (error instanceof Error && error.name === "AbortError") cancelled = true;
+      return null;
+    });
+  return { writable, scope, pickerCancelled: () => cancelled };
 }
 
 /**
@@ -55,7 +71,7 @@ export type WriteResult = "saved" | "unavailable" | "failed";
 export async function discardPendingSave(pending: PendingSave | undefined): Promise<void> {
   if (!pending) return;
   try {
-    const writable = await pending;
+    const writable = await pending.writable;
     await writable?.abort?.();
   } catch {
     /* already closed, aborted, or never opened */
@@ -67,8 +83,13 @@ export async function writePendingSave(
   blob: Blob,
 ): Promise<WriteResult> {
   if (!pending) return "unavailable";
-  const writable = await pending;
+  const writable = await pending.writable;
+  if (pending.pickerCancelled()) throw new DOMException("aborted", "AbortError");
   if (!writable) return "unavailable";
+  if (pending.scope !== mediaCacheScope()) {
+    await discardPendingSave(pending);
+    throw new DOMException("aborted", "AbortError");
+  }
   try {
     await writable.write(blob);
     await writable.close();
@@ -96,18 +117,19 @@ export async function saveMediaBlob(
   blob: Blob,
   filename: string,
   pending?: PendingSave,
-  cache?: { videoId: string; itag: number },
+  cache?: { videoId: string; itag: number; scope?: MediaCacheScope },
   signal?: AbortSignal,
 ): Promise<"picker" | "download" | "tab"> {
-  const { blobIsMedia, putCachedMedia } = await import("@/lib/media-cache");
-  if (signal?.aborted) throw new Error("aborted");
+  const scope = pending?.scope ?? cache?.scope ?? mediaCacheScope();
+  const { blobIsMedia, putCachedMedia } = await import("./media-cache.ts");
+  if (signal?.aborted || scope !== mediaCacheScope()) throw new DOMException("aborted", "AbortError");
   if (!(await blobIsMedia(blob))) {
     throw new Error("Got a block page instead of media.");
   }
-  if (signal?.aborted) throw new Error("aborted");
+  if (signal?.aborted || scope !== mediaCacheScope()) throw new DOMException("aborted", "AbortError");
   const name = safeDownloadName(filename);
   if (cache) {
-    void putCachedMedia({ ...cache, filename: name, blob }).catch(() => undefined);
+    void putCachedMedia({ ...cache, filename: name, blob }, scope).catch(() => undefined);
   }
   const written = await writePendingSave(pending, blob);
   if (written === "saved") return "picker";
@@ -117,7 +139,7 @@ export async function saveMediaBlob(
     // the caller shows "Saved".
     throw new Error("Couldn’t write to the location you picked. Check free space and try again.");
   }
-  if (signal?.aborted) throw new Error("aborted");
+  if (signal?.aborted || scope !== mediaCacheScope()) throw new DOMException("aborted", "AbortError");
 
   const href = URL.createObjectURL(blob);
   const framed = window.parent !== window;

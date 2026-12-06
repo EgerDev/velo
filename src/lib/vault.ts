@@ -3,6 +3,12 @@ import { z } from "zod";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { parseCookieImport } from "@/lib/cookies";
 
+/** The vault is a credential. A request with no Fetch Metadata is not this page. */
+async function assertVaultBrowser(): Promise<void> {
+  const { assertSameSiteRequest } = await import("@/lib/auth/isolation.server");
+  assertSameSiteRequest({ requireFetchMetadata: true });
+}
+
 const cookiesSchema = z.object({
   cookies: z.string().max(400_000),
 });
@@ -10,8 +16,9 @@ const cookiesSchema = z.object({
 export const loadVault = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
+    await assertVaultBrowser();
     const { getSql } = await import("@/lib/db");
-    const { decryptCookies } = await import("@/lib/vault-crypto");
+    const { decryptCookiesDetailed, encryptCookies } = await import("@/lib/vault-crypto");
     const sql = await getSql();
     const rows = await sql<{ cookies: string; cookie_count: number }>`
       select cookies, cookie_count from youtube_vault where user_id = ${context.userId} limit 1
@@ -19,8 +26,18 @@ export const loadVault = createServerFn({ method: "GET" })
     const vault = rows[0];
     if (!vault) return null;
     // Stored encrypted at rest (or as a legacy plaintext row); only the
-    // in-memory copy handed back here is cleartext.
-    return { ...vault, cookies: decryptCookies(vault.cookies) };
+    // in-memory copy handed back here is cleartext. A row opened with the
+    // previous key is rewritten so the next process does not need that key.
+    const opened = decryptCookiesDetailed(vault.cookies);
+    if (opened.key === "previous") {
+      const storedCookies = encryptCookies(opened.plaintext);
+      await sql`
+        update youtube_vault
+        set cookies = ${storedCookies}, updated_at = now()
+        where user_id = ${context.userId}
+      `;
+    }
+    return { ...vault, cookies: opened.plaintext };
   });
 
 export const saveVault = createServerFn({ method: "POST" })
@@ -29,6 +46,7 @@ export const saveVault = createServerFn({ method: "POST" })
     cookiesSchema.extend({ replaceExisting: z.boolean().default(false) }).parse(input),
   )
   .handler(async ({ context, data }) => {
+    await assertVaultBrowser();
     const parsed = parseCookieImport(data.cookies);
     const { getSql } = await import("@/lib/db");
     const { encryptCookies } = await import("@/lib/vault-crypto");
@@ -52,6 +70,7 @@ export const saveVault = createServerFn({ method: "POST" })
 export const clearVault = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
+    await assertVaultBrowser();
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
     await sql`delete from youtube_vault where user_id = ${context.userId}`;
@@ -61,6 +80,7 @@ export const clearVault = createServerFn({ method: "POST" })
 export const validateVaultSession = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
+    await assertVaultBrowser();
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
     const rows = await sql<{ cookies: string; cookie_count: number }>`
@@ -71,8 +91,17 @@ export const validateVaultSession = createServerFn({ method: "POST" })
       return { probed: false, error: "No credentials saved in vault." };
     }
     const { parseCookieImport, analyzeCookieFormat } = await import("@/lib/cookies");
-    const { decryptCookies } = await import("@/lib/vault-crypto");
-    const cookies = decryptCookies(vault.cookies);
+    const { decryptCookiesDetailed, encryptCookies } = await import("@/lib/vault-crypto");
+    const opened = decryptCookiesDetailed(vault.cookies);
+    if (opened.key === "previous") {
+      const storedCookies = encryptCookies(opened.plaintext);
+      await sql`
+        update youtube_vault
+        set cookies = ${storedCookies}, updated_at = now()
+        where user_id = ${context.userId}
+      `;
+    }
+    const cookies = opened.plaintext;
     const report = analyzeCookieFormat(cookies);
     const parsed = parseCookieImport(cookies);
 
@@ -95,7 +124,8 @@ export const validateVaultSession = createServerFn({ method: "POST" })
     // so the UI can say "saved but unverified" instead of inventing a verdict.
     const startedAt = Date.now();
     try {
-      const resp = await fetch("https://www.youtube.com/", {
+      const { fetchDirectIpv4 } = await import("@/lib/ipv4-bind.server");
+      const resp = await fetchDirectIpv4("https://www.youtube.com/", {
         headers: {
           "User-Agent":
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",

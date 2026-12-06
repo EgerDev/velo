@@ -11,13 +11,25 @@
 
 import { spawn } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isForbiddenAddress } from "./proxy-transport.server.ts";
 
 export const SOCKS_PROBE_URL = "https://redirector.googlevideo.com/generate_204";
 
-const LIST_URL =
-  "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/socks5/data.json";
+/** HTTPS list pinned by the operator. An unpinned @main URL is not fetched. */
+function socksListUrl(): string | null {
+  const raw = process.env.VELO_SOCKS_LIST_URL?.trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:") return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
 
 function socksStateDir(): string {
   const override = process.env.VELO_SOCKS_STATE_DIR?.trim();
@@ -181,6 +193,10 @@ export function normalizeSocksUrl(raw: string): string | null {
     }
     if (!url.hostname || !url.port) return null;
     if (!/^\d{1,5}$/.test(url.port) || Number(url.port) < 1 || Number(url.port) > 65535) return null;
+    // IP literals on private, link-local, and loopback ranges are not hops.
+    // Hostnames stay; the probe resolves them and applies the same rule.
+    const literal = url.hostname.replace(/^\[|\]$/g, "");
+    if (isIP(literal) !== 0 && isForbiddenAddress(literal)) return null;
     const auth = url.username ? `${url.username}${url.password ? `:${url.password}` : ""}@` : "";
     return `socks5h://${auth}${url.hostname}:${url.port}`;
   } catch {
@@ -204,8 +220,10 @@ async function loadList(): Promise<string[]> {
     }
     return [...new Set(urls)];
   }
+  const listUrl = socksListUrl();
+  if (!listUrl) return [...new Set(urls)];
   try {
-    const response = await fetch(LIST_URL, { signal: AbortSignal.timeout(12_000) });
+    const response = await fetch(listUrl, { signal: AbortSignal.timeout(12_000) });
     if (!response.ok) return urls;
     const data = (await response.json()) as Array<{ proxy?: string } | string>;
     for (const row of data) {
@@ -219,9 +237,17 @@ async function loadList(): Promise<string[]> {
   return [...new Set(urls)];
 }
 
+async function egressAllowed(proxy: string): Promise<boolean> {
+  const { resolveProxyEndpoint } = await import("./proxy-transport.server");
+  const resolved = await resolveProxyEndpoint(proxy);
+  return resolved.ok;
+}
+
 function probe(proxy: string): Promise<boolean> {
   if (probeOverride) return probeOverride(proxy);
-  return new Promise((resolve) => {
+  return (async () => {
+    if (!(await egressAllowed(proxy))) return false;
+    return await new Promise<boolean>((resolve) => {
     const child = spawn(
       "curl",
       ["-sS", "-m", "7", "-o", "/dev/null", "-w", "%{http_code}", "-x", proxy, SOCKS_PROBE_URL],
@@ -243,7 +269,8 @@ function probe(proxy: string): Promise<boolean> {
       clearTimeout(timer);
       resolve(false);
     });
-  });
+    });
+  })();
 }
 
 async function refresh(): Promise<Sock[]> {

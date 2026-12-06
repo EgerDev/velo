@@ -14,6 +14,7 @@ import {
   parseClock,
   parsePlaylistId,
   parseVideoId,
+  publishedAtFromInfo,
   isShortVideo,
   detectShort,
   type VideoFormat,
@@ -23,6 +24,31 @@ describe("cleanYoutubeInput", () => {
   it("strips wrapping quotes and brackets", () => {
     assert.equal(cleanYoutubeInput('"https://youtu.be/dQw4w9WgXcQ"'), "https://youtu.be/dQw4w9WgXcQ");
     assert.equal(cleanYoutubeInput("<https://youtu.be/dQw4w9WgXcQ>"), "https://youtu.be/dQw4w9WgXcQ");
+  });
+});
+
+describe("publishedAtFromInfo", () => {
+  it("prefers the microformat publish date over the premiere clock", () => {
+    assert.equal(
+      publishedAtFromInfo({
+        publish_date: "2024-03-02",
+        upload_date: "2024-03-01",
+        start_timestamp: new Date("2020-01-01T00:00:00.000Z"),
+      }),
+      "2024-03-02T00:00:00.000Z",
+    );
+  });
+
+  it("falls back to the upload date, then the premiere timestamp", () => {
+    assert.equal(
+      publishedAtFromInfo({ upload_date: "2024-03-01T15:04:05.000Z" }),
+      "2024-03-01T15:04:05.000Z",
+    );
+    assert.equal(
+      publishedAtFromInfo({ start_timestamp: new Date("2020-01-01T00:00:00.000Z") }),
+      "2020-01-01T00:00:00.000Z",
+    );
+    assert.equal(publishedAtFromInfo({ publish_date: "not-a-date" }), null);
   });
 });
 

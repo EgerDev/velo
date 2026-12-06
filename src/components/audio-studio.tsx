@@ -39,7 +39,7 @@ type Phase =
 export function AudioStudio({ videoId, title, author, duration, audioPreset }: AudioStudioProps) {
   // Derived here like SaveStage does — VideoPanel never carried the flag, so
   // the converter fetched anonymously even with a vault jar loaded.
-  const { user } = useCurrentUserState();
+  const { user, isPending } = useCurrentUserState();
   const signedIn = Boolean(user);
   const [profileId, setProfileId] = useState<AudioProfileId>("mp3_320");
   const [loudness, setLoudness] = useState<number | null>(null);
@@ -83,6 +83,10 @@ export function AudioStudio({ videoId, title, author, duration, audioPreset }: A
   }
 
   async function convert() {
+    if (isPending) {
+      toast.error("Still checking your session.");
+      return;
+    }
     if (!audioPreset) {
       toast.error("No audio track available for this video.");
       return;
@@ -98,6 +102,7 @@ export function AudioStudio({ videoId, title, author, duration, audioPreset }: A
     // preview. encodeAudio derives result.filename from this same call.
     const outName = outputFilename(title, profile, audioPreset.ext);
     const pending = beginBuilderSave(outName);
+    const signal = AbortSignal.any([abort.signal, pending.scope.signal]);
     // The picker created the destination on confirm; release it unless this run
     // writes it, so a cancel or failure leaves no 0-byte file behind.
     let wrote = false;
@@ -107,7 +112,8 @@ export function AudioStudio({ videoId, title, author, duration, audioPreset }: A
 
       // Reuse a copy already in this browser before hitting YouTube again.
       const { getCachedMedia } = await import("@/lib/media-cache");
-      const cached = await getCachedMedia(videoId, audioPreset.itag).catch(() => null);
+      const cached = await getCachedMedia(videoId, audioPreset.itag, pending.scope).catch(() => null);
+      signal.throwIfAborted();
       let source: Blob;
       if (cached?.blob) {
         source = cached.blob;
@@ -115,21 +121,22 @@ export function AudioStudio({ videoId, title, author, duration, audioPreset }: A
       } else {
         const { cookiesForDownload } = await import("@/lib/cookie-store");
         const { hybridFetchBlob } = await import("@/lib/hybrid-download");
+        signal.throwIfAborted();
         source = await hybridFetchBlob({
           videoId,
           itag: audioPreset.itag,
           cookies: cookiesForDownload(signedIn),
-          signal: abort.signal,
+          signal,
           onProgress: (label, percent) => {
-            if (abort.signal.aborted) return;
+            if (signal.aborted) return;
             setPhase({ kind: "fetching", percent, label });
           },
         });
       }
-      if (abort.signal.aborted) return;
+      if (signal.aborted) return;
 
       const cover = await fetchCover();
-      if (abort.signal.aborted) return;
+      if (signal.aborted) return;
 
       setPhase({ kind: "converting", percent: 0 });
       const { encodeAudio } = await import("@/lib/audio-encoder");
@@ -141,29 +148,29 @@ export function AudioStudio({ videoId, title, author, duration, audioPreset }: A
         title,
         cover,
         metadata: { title, artist: author, comment: `https://www.youtube.com/watch?v=${videoId}` },
-        signal: abort.signal,
+        signal,
         onProgress: (progress: EncodeProgress) => {
-          if (abort.signal.aborted) return;
+          if (signal.aborted) return;
           // "loading" is the one-time ~30 MB engine download: on a slow link it
           // used to sit at "Converting… 0%" looking frozen.
           setPhase({ kind: "converting", percent: progress.percent, loading: progress.stage === "loading" });
         },
       });
-      if (abort.signal.aborted) return;
+      if (signal.aborted) return;
 
-      await saveMediaBlob(result.blob, result.filename, pending, { videoId, itag: audioPreset.itag }, abort.signal);
+      await saveMediaBlob(result.blob, result.filename, pending, { videoId, itag: audioPreset.itag }, signal);
       wrote = true;
       setPhase({ kind: "done", filename: result.filename, size: result.blob.size });
       toast.success(`Saved ${result.filename}`);
     } catch (err) {
-      if (abort.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+      if (signal.aborted || (err instanceof Error && err.name === "AbortError")) {
         setPhase({ kind: "idle" });
         return;
       }
       setPhase({ kind: "idle" });
       toast.error(err instanceof Error ? err.message : "Couldn’t convert that audio.");
     } finally {
-      // Covers the three `abort.signal.aborted` early returns above too.
+      // Covers the three `signal.aborted` early returns above too.
       if (!wrote) void discardPendingSave(pending);
     }
   }

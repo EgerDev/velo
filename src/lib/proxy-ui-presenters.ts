@@ -44,12 +44,11 @@ export function proxyPoolSummary(routes: readonly SafeProxyView[]): ProxyPoolSum
 export function validationRunControls(
   run: {
     readonly status: string;
-    readonly total: number;
-    readonly completed: number;
+    readonly done: boolean;
     readonly cancelRequested: boolean;
   } | null,
 ): ValidationRunControls {
-  const unfinished = run !== null && run.completed < run.total;
+  const unfinished = run !== null && !run.done;
   const canResume =
     unfinished &&
     !run.cancelRequested &&
