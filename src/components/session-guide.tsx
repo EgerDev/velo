@@ -13,7 +13,7 @@ import {
   Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { toast } from "sonner";
+import { toast } from "@/lib/lazy-toast";
 import { cn } from "@/lib/utils";
 
 export const VELO_EXTENSION_ZIP = "/extensions/velo-session.zip";

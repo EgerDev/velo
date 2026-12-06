@@ -1,6 +1,5 @@
 import { memo } from "react";
 import { Check, ChevronDown, Clock, Copy, Download, Layers, Loader2, RotateCcw, Search, Trash2, X } from "lucide-react";
-import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { AI_PROMPT_TEMPLATES } from "@/lib/transcript";

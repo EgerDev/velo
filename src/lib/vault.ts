@@ -25,7 +25,9 @@ export const loadVault = createServerFn({ method: "GET" })
 
 export const saveVault = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: unknown) => cookiesSchema.parse(input))
+  .validator((input: unknown) =>
+    cookiesSchema.extend({ replaceExisting: z.boolean().default(false) }).parse(input),
+  )
   .handler(async ({ context, data }) => {
     const parsed = parseCookieImport(data.cookies);
     const { getSql } = await import("@/lib/db");
@@ -34,15 +36,17 @@ export const saveVault = createServerFn({ method: "POST" })
     // The raw jar is a live Google session credential — encrypt it before it
     // touches the datastore (see vault-crypto for the envelope + key config).
     const storedCookies = encryptCookies(parsed.netscape);
-    await sql`
+    const [saved] = await sql<{ count: number }>`
       insert into youtube_vault (user_id, cookies, cookie_count, updated_at)
       values (${context.userId}, ${storedCookies}, ${parsed.count}, now())
       on conflict (user_id) do update
       set cookies = excluded.cookies,
           cookie_count = excluded.cookie_count,
           updated_at = now()
+      where ${data.replaceExisting}::boolean
+      returning cookie_count as count
     `;
-    return { count: parsed.count };
+    return saved ?? { count: null };
   });
 
 export const clearVault = createServerFn({ method: "POST" })

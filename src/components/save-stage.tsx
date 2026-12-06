@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, RotateCcw, X } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
 import { StepLog } from "@/components/step-log";
 import type { OfferedFile } from "@/lib/download-client";

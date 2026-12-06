@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { Command } from "cmdk";
 import { Film, ListPlus, FileText, Bell, Search, ShieldCheck, LogIn, Link2, RefreshCw } from "lucide-react";
 import type { ViewMode } from "@/lib/view-mode";
@@ -19,7 +18,9 @@ type Action = {
   run: () => void;
 };
 
-type CommandPaletteProps = {
+export type CommandPaletteProps = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   mode: ViewMode;
   onMode: (mode: ViewMode) => void;
   onFocusSearch: () => void;
@@ -39,6 +40,8 @@ const MODE_META: Record<ViewMode, { label: string; icon: typeof Film; hint: stri
 const MODE_ORDER: ViewMode[] = ["single", "bulk", "transcript", "watch", "tools"];
 
 export function CommandPalette({
+  open,
+  onOpenChange,
   mode,
   onMode,
   onFocusSearch,
@@ -46,21 +49,8 @@ export function CommandPalette({
   signedIn,
   onSignIn,
 }: CommandPaletteProps) {
-  const [open, setOpen] = useState(false);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey)) {
-        event.preventDefault();
-        setOpen((value) => !value);
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
-
   const act = (run: () => void) => () => {
-    setOpen(false);
+    onOpenChange(false);
     // Let the dialog finish closing before we move focus (e.g. into the link
     // field), so focus-return doesn't fight the input focus.
     setTimeout(run, 0);
@@ -113,7 +103,7 @@ export function CommandPalette({
   return (
     <Command.Dialog
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={onOpenChange}
       label="Command menu"
       className="velo-cmdk"
       overlayClassName="velo-cmdk-overlay"

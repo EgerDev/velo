@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpCircle, CheckCircle2, Loader2, LockKeyhole, RefreshCw } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
 import { ProxyToolsCard } from "@/components/proxy-tools-card";
 import { ToolStatusRow } from "@/components/tool-status-row";

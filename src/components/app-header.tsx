@@ -1,13 +1,20 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { BookOpen, Clock, ShieldCheck, ShieldAlert, ShieldQuestion } from "lucide-react";
 import { Wordmark } from "@/components/wordmark";
 import { AccountChip } from "@/components/account-chip";
-import { HistoryList } from "@/components/history-list";
-import { SessionGuide, type BrowserTab } from "@/components/session-guide";
+import type { BrowserTab } from "@/components/session-guide";
 import { useCookieStore } from "@/lib/cookie-store";
 import { describeSessionStatus, type SessionLevel } from "@/lib/session-status";
 import { cn } from "@/lib/utils";
-import type { HistoryItem } from "@/lib/history-store";
+import { useHistoryStore, type HistoryItem } from "@/lib/history-store";
+
+const loadHistoryList = () => import("@/components/history-list");
+const HistoryList = lazy(() =>
+  loadHistoryList().then((module) => ({ default: module.HistoryList })),
+);
+const SessionGuide = lazy(() =>
+  import("@/components/session-guide").then((module) => ({ default: module.SessionGuide })),
+);
 
 type AppHeaderProps = {
   downloading: boolean;
@@ -37,11 +44,13 @@ function HeaderMenu({
   icon,
   children,
   align = "right",
+  onIntent,
 }: {
   label: string;
   icon: ReactNode;
   children: ReactNode;
   align?: "left" | "right";
+  onIntent?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -77,7 +86,12 @@ function HeaderMenu({
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-label={label}
-        onClick={() => setOpen((value) => !value)}
+        onFocus={onIntent}
+        onPointerEnter={onIntent}
+        onClick={() => {
+          onIntent?.();
+          setOpen((value) => !value);
+        }}
         className={cn(
           "inline-flex h-9 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
           open ? "bg-elevated text-fg" : "text-muted hover:bg-elevated/60 hover:text-fg",
@@ -94,7 +108,11 @@ function HeaderMenu({
             align === "right" ? "right-0" : "left-0",
           )}
         >
-          {children}
+          <Suspense
+            fallback={<p className="px-1 py-6 text-center text-xs text-muted">Loading…</p>}
+          >
+            {children}
+          </Suspense>
         </div>
       ) : null}
     </div>
@@ -109,10 +127,15 @@ export function AppHeader({
   onReviewSession,
 }: AppHeaderProps) {
   const raw = useCookieStore((s) => s.raw);
+  const historyCount = useHistoryStore((s) => s.items.length);
   const [guideBrowser, setGuideBrowser] = useState<BrowserTab>("bookmarklet");
   // Recomputed per render from the jar in memory — no network, no polling.
   const status = describeSessionStatus(raw);
   const { tone, Icon } = LEVEL_STYLES[status.level];
+
+  useEffect(() => {
+    if (historyReady && historyCount > 0) void loadHistoryList();
+  }, [historyReady, historyCount]);
 
   return (
     <header className="glass-nav sticky top-0 z-20 flex items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
@@ -132,8 +155,21 @@ export function AppHeader({
           <span className="hidden sm:inline">{status.label}</span>
         </button>
 
-        <HeaderMenu label="History" icon={<Clock className="size-4 shrink-0" />}>
-          {historyReady ? (
+        <HeaderMenu
+          label="History"
+          icon={<Clock className="size-4 shrink-0" />}
+          onIntent={historyReady && historyCount > 0 ? () => void loadHistoryList() : undefined}
+        >
+          {historyReady && historyCount === 0 ? (
+            <div className="px-2 py-6">
+              <p className="font-display text-lg tracking-[var(--tracking-tight)] text-fg">
+                No cuts yet
+              </p>
+              <p className="mt-2 max-w-md text-sm leading-relaxed text-muted">
+                Saved files land here so you can open them again without hunting for the link.
+              </p>
+            </div>
+          ) : historyReady ? (
             <HistoryList
               downloading={downloading}
               onOpen={onOpenHistory}

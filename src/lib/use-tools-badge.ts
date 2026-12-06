@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { rememberToolsCheck, TOOLS_CACHE_KEY } from "@/components/mode-tabs";
-import { checkToolUpdates } from "@/lib/tool-updates";
 import { anyBehind } from "@/lib/tool-versions";
 
 export function useToolsBadge(signedIn: boolean) {
@@ -18,16 +17,28 @@ export function useToolsBadge(signedIn: boolean) {
       /* ignore */
     }
     let cancelled = false;
-    void checkToolUpdates()
-      .then((check) => {
-        if (cancelled) return;
-        const behind = anyBehind(check.rows);
-        setToolsBehind(behind);
-        rememberToolsCheck(behind);
-      })
-      .catch(() => undefined);
+    let cancelIdle: (() => void) | undefined;
+    const checkWhenIdle = () => {
+      void import("@/lib/tool-updates")
+        .then(({ checkToolUpdates }) => (cancelled ? null : checkToolUpdates()))
+        .then((check) => {
+          if (cancelled || !check) return;
+          const behind = anyBehind(check.rows);
+          setToolsBehind(behind);
+          rememberToolsCheck(behind);
+        })
+        .catch(() => undefined);
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      const idleId = window.requestIdleCallback(checkWhenIdle, { timeout: 2000 });
+      cancelIdle = () => window.cancelIdleCallback(idleId);
+    } else {
+      const timerId = window.setTimeout(checkWhenIdle, 1000);
+      cancelIdle = () => window.clearTimeout(timerId);
+    }
     return () => {
       cancelled = true;
+      cancelIdle?.();
     };
   }, [signedIn]);
   return { toolsBehind, setToolsBehind };

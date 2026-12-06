@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/lazy-toast";
 import { type ResolvedVideo } from "@/lib/youtube";
 import { AI_PROMPT_TEMPLATES, type TranscriptCue } from "@/lib/transcript";
 import { type NLEExportFormat } from "@/lib/nle-export";

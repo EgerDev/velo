@@ -1,17 +1,21 @@
-import type { FormEvent, RefObject } from "react";
+import { lazy, Suspense, useEffect, type FormEvent, type RefObject } from "react";
 import { AlertTriangle, Download as DownloadIcon, Gauge, Link2, Loader2, Search, X } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
 import { ResultList } from "@/components/result-list";
 import { SampleChipRow } from "@/components/sample-chips";
-import { SaveStage } from "@/components/save-stage";
 import { Skeleton } from "@/components/ui/skeleton";
-import { VideoPanel } from "@/components/video-panel";
 import { SAMPLES, useDraftUrl } from "@/lib/home-draft";
 import { formatAsPreset } from "@/lib/home-format";
 import type { ResultsView } from "@/lib/home-draft";
 import type { DownloadProgress, OfferedFile } from "@/lib/download-client";
 import { parsePlaylistId, parseVideoId, type ResolvedVideo, type VideoFormat, type VideoPreset } from "@/lib/youtube";
+
+const loadVideoPanel = () => import("@/components/video-panel");
+const VideoPanel = lazy(() => loadVideoPanel().then((module) => ({ default: module.VideoPanel })));
+const SaveStage = lazy(() =>
+  import("@/components/save-stage").then((module) => ({ default: module.SaveStage })),
+);
 
 export type FallbackPrompt = {
   target: ResolvedVideo;
@@ -42,6 +46,13 @@ export function HomeSingle(props: {
   onCloseOffer: () => void;
   onFallback: (prompt: FallbackPrompt | null) => void;
 }) {
+  // Start the video chunk while the server resolves the URL. The panel is
+  // intentionally absent from the initial module graph: most visits only need
+  // the link field.
+  useEffect(() => {
+    if (props.status === "loading" || props.video) void loadVideoPanel();
+  }, [props.status, props.video]);
+
   return (
     <>
       <UrlForm
@@ -151,30 +162,39 @@ export function HomeSingle(props: {
       ) : null}
 
       {props.video && props.status !== "loading" ? (
-        <VideoPanel
-          video={props.video}
-          selected={props.selected}
-          downloading={props.downloading}
-          progress={props.progress}
-          canGoBack={Boolean(props.results)}
-          onSelect={props.onSelectPreset}
-          onDownload={() => {
-            if (props.isPending) {
-              toast.error("Still checking your session.");
-              return;
-            }
-            if (props.video && props.selected) void props.onDownload(props.video, props.selected);
-          }}
-          onDownloadFormat={(format: VideoFormat) => {
-            if (!props.video) return;
-            void props.onDownload(props.video, formatAsPreset(format, props.video.formats));
-          }}
-          onReset={props.onResetVideo}
-        />
+        <Suspense fallback={<VideoPanelSkeleton />}>
+          <VideoPanel
+            video={props.video}
+            selected={props.selected}
+            downloading={props.downloading}
+            progress={props.progress}
+            canGoBack={Boolean(props.results)}
+            onSelect={props.onSelectPreset}
+            onDownload={() => {
+              if (props.isPending) {
+                toast.error("Still checking your session.");
+                return;
+              }
+              if (props.video && props.selected) void props.onDownload(props.video, props.selected);
+            }}
+            onDownloadFormat={(format: VideoFormat) => {
+              if (!props.video) return;
+              void props.onDownload(props.video, formatAsPreset(format, props.video.formats));
+            }}
+            onReset={props.onResetVideo}
+          />
+        </Suspense>
       ) : null}
 
       {props.offer && props.video ? (
-        <SaveStage files={props.offer} videoId={props.video.id} thumbnail={props.video.thumbnail} onClose={props.onCloseOffer} />
+        <Suspense fallback={null}>
+          <SaveStage
+            files={props.offer}
+            videoId={props.video.id}
+            thumbnail={props.video.thumbnail}
+            onClose={props.onCloseOffer}
+          />
+        </Suspense>
       ) : null}
 
       {props.results?.kind === "search" && !props.video ? (
@@ -195,6 +215,22 @@ export function HomeSingle(props: {
         />
       ) : null}
     </>
+  );
+}
+
+function VideoPanelSkeleton() {
+  return (
+    <div className="panel mt-8 overflow-hidden" aria-busy="true" aria-label="Loading video details">
+      <Skeleton className="aspect-video w-full rounded-none" />
+      <div className="space-y-3 p-5">
+        <Skeleton className="h-7 w-2/3" />
+        <Skeleton className="h-4 w-1/2" />
+        <div className="grid grid-cols-2 gap-2 pt-2">
+          <Skeleton className="h-20" />
+          <Skeleton className="h-20" />
+        </div>
+      </div>
+    </div>
   );
 }
 

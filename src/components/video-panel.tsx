@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -28,14 +28,12 @@ import {
   Zap,
   Image as ImageIcon,
 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { TranscriptViewer } from "@/components/transcript-viewer";
-import { AudioStudio } from "@/components/audio-studio";
 import { chaptersToCues, parseChapters } from "@/lib/chapters";
 import { descriptionSidecar, chaptersVttSidecar, type Sidecar } from "@/lib/sidecars";
-import { exportNLETimeline, type NLEExportFormat } from "@/lib/nle-export";
+import type { NLEExportFormat } from "@/lib/nle-export";
 import {
   hashVideoIdPrefix,
   parseSegments,
@@ -82,6 +80,36 @@ import {
   validateTimeInputs,
 } from "@/lib/time-trimmer";
 import { resolveThumbnailBundle } from "@/lib/thumbnail-assets";
+
+const loadTranscriptViewer = () => import("@/components/transcript-viewer");
+const TranscriptViewer = lazy(() =>
+  loadTranscriptViewer().then((module) => ({ default: module.TranscriptViewer })),
+);
+const AudioStudio = lazy(() =>
+  import("@/components/audio-studio").then((module) => ({ default: module.AudioStudio })),
+);
+
+function TranscriptSkeleton() {
+  return (
+    <div className="animate-pulse rounded-lg border border-border bg-surface p-4" aria-busy="true">
+      <div className="h-4 w-1/3 rounded bg-elevated" />
+      <div className="mt-4 space-y-2">
+        <div className="h-3 w-full rounded bg-elevated" />
+        <div className="h-3 w-5/6 rounded bg-elevated" />
+        <div className="h-3 w-2/3 rounded bg-elevated" />
+      </div>
+    </div>
+  );
+}
+
+function AudioStudioSkeleton() {
+  return (
+    <div className="mt-4 animate-pulse rounded-lg border border-border bg-surface p-4" aria-busy="true">
+      <div className="h-4 w-1/3 rounded bg-elevated" />
+      <div className="mt-4 h-24 rounded-lg bg-elevated" />
+    </div>
+  );
+}
 
 type VideoPanelProps = {
   video: ResolvedVideo;
@@ -398,22 +426,27 @@ export function VideoPanel({
     })();
   }, [openSection, video.id]);
 
-  function exportSponsorMarkers(format: NLEExportFormat) {
-    const cues = sponsor.segments.map((seg, index) => ({
-      id: index,
-      start: seg.start,
-      end: seg.end,
-      startFormatted: formatDuration(seg.start),
-      endFormatted: formatDuration(seg.end),
-      text: seg.label,
-    }));
-    const result = exportNLETimeline(format, cues, {
-      sequenceTitle: `${video.title} (SponsorBlock)`,
-      fps: 30,
-      markerNameFromText: true,
-    });
-    triggerSidecarDownload({ content: result.content, filename: result.filename, mimeType: result.mimeType });
-    toast.success(`Exported ${result.filename}`);
+  async function exportSponsorMarkers(format: NLEExportFormat) {
+    try {
+      const { exportNLETimeline } = await import("@/lib/nle-export");
+      const cues = sponsor.segments.map((seg, index) => ({
+        id: index,
+        start: seg.start,
+        end: seg.end,
+        startFormatted: formatDuration(seg.start),
+        endFormatted: formatDuration(seg.end),
+        text: seg.label,
+      }));
+      const result = exportNLETimeline(format, cues, {
+        sequenceTitle: `${video.title} (SponsorBlock)`,
+        fps: 30,
+        markerNameFromText: true,
+      });
+      triggerSidecarDownload({ content: result.content, filename: result.filename, mimeType: result.mimeType });
+      toast.success(`Exported ${result.filename}`);
+    } catch {
+      toast.error("Couldn’t load the timeline exporter.");
+    }
   }
 
   function triggerSidecarDownload(sidecar: Sidecar) {
@@ -441,14 +474,19 @@ export function VideoPanel({
     toast.success(`Saved ${bundle.length} sidecar file${bundle.length > 1 ? "s" : ""}`);
   }
 
-  function exportChapterMarkers(format: NLEExportFormat) {
-    const result = exportNLETimeline(format, chaptersToCues(chapters), {
-      sequenceTitle: video.title,
-      fps: 30,
-      markerNameFromText: true,
-    });
-    triggerSidecarDownload({ content: result.content, filename: result.filename, mimeType: result.mimeType });
-    toast.success(`Exported ${result.filename}`);
+  async function exportChapterMarkers(format: NLEExportFormat) {
+    try {
+      const { exportNLETimeline } = await import("@/lib/nle-export");
+      const result = exportNLETimeline(format, chaptersToCues(chapters), {
+        sequenceTitle: video.title,
+        fps: 30,
+        markerNameFromText: true,
+      });
+      triggerSidecarDownload({ content: result.content, filename: result.filename, mimeType: result.mimeType });
+      toast.success(`Exported ${result.filename}`);
+    } catch {
+      toast.error("Couldn’t load the timeline exporter.");
+    }
   }
 
   function clipChapter(start: number, end: number) {
@@ -919,15 +957,17 @@ export function VideoPanel({
 
           {activeTab === "transcript" ? (
             <div className="mt-4">
-              <TranscriptViewer
-                videoId={video.id}
-                videoTitle={video.title}
-                captions={video.captions}
-                onSeek={(seconds) => {
-                  setSeekTime(seconds);
-                  setPlaying(true);
-                }}
-              />
+              <Suspense fallback={<TranscriptSkeleton />}>
+                <TranscriptViewer
+                  videoId={video.id}
+                  videoTitle={video.title}
+                  captions={video.captions}
+                  onSeek={(seconds) => {
+                    setSeekTime(seconds);
+                    setPlaying(true);
+                  }}
+                />
+              </Suspense>
             </div>
           ) : (
             <>
@@ -1194,15 +1234,15 @@ export function VideoPanel({
         ) : null}
 
         {activeTab === "audio" ? (
-          <AudioStudio
-            videoId={video.id}
-            title={video.title}
-            author={video.author}
-            duration={video.duration}
-            audioPreset={
-              selected?.kind === "audio" ? selected : (audioPresets[0] ?? null)
-            }
-          />
+          <Suspense fallback={<AudioStudioSkeleton />}>
+            <AudioStudio
+              videoId={video.id}
+              title={video.title}
+              author={video.author}
+              duration={video.duration}
+              audioPreset={selected?.kind === "audio" ? selected : (audioPresets[0] ?? null)}
+            />
+          </Suspense>
         ) : null}
             </>
           )}
@@ -1236,15 +1276,17 @@ export function VideoPanel({
 
               {openSection === "captions" ? (
                 <div className="border-t border-border p-4 space-y-4">
-                  <TranscriptViewer
-                    videoId={video.id}
-                    videoTitle={video.title}
-                    captions={video.captions}
-                    onSeek={(seconds) => {
-                      setSeekTime(seconds);
-                      setPlaying(true);
-                    }}
-                  />
+                  <Suspense fallback={<TranscriptSkeleton />}>
+                    <TranscriptViewer
+                      videoId={video.id}
+                      videoTitle={video.title}
+                      captions={video.captions}
+                      onSeek={(seconds) => {
+                        setSeekTime(seconds);
+                        setPlaying(true);
+                      }}
+                    />
+                  </Suspense>
                   <div className="pt-2 border-t border-border/40">
                     <p className="text-xs text-muted mb-2">Direct WebVTT track downloads:</p>
                     <div className="flex flex-wrap gap-2">
@@ -1334,16 +1376,16 @@ export function VideoPanel({
                       Export chapters as editor markers — drop the sidecar next to the saved file:
                     </p>
                     <div className="flex flex-wrap gap-2">
-                      <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => exportChapterMarkers("davinci")}>
+                      <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => void exportChapterMarkers("davinci")}>
                         DaVinci CSV
                       </Button>
-                      <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => exportChapterMarkers("premiere")}>
+                      <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => void exportChapterMarkers("premiere")}>
                         Premiere EDL
                       </Button>
-                      <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => exportChapterMarkers("fcpxml")}>
+                      <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => void exportChapterMarkers("fcpxml")}>
                         Final Cut FCPXML
                       </Button>
-                      <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => exportChapterMarkers("audacity")}>
+                      <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => void exportChapterMarkers("audacity")}>
                         Audacity labels
                       </Button>
                       <Button variant="outline" size="sm" className="h-8 text-xs" onClick={saveSidecars}>
@@ -1439,13 +1481,13 @@ export function VideoPanel({
                     <div className="pt-3 border-t border-border/40">
                       <p className="text-muted mb-2">Export as sponsor markers:</p>
                       <div className="flex flex-wrap gap-2">
-                        <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => exportSponsorMarkers("davinci")}>
+                        <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => void exportSponsorMarkers("davinci")}>
                           DaVinci CSV
                         </Button>
-                        <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => exportSponsorMarkers("premiere")}>
+                        <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => void exportSponsorMarkers("premiere")}>
                           Premiere EDL
                         </Button>
-                        <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => exportSponsorMarkers("fcpxml")}>
+                        <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => void exportSponsorMarkers("fcpxml")}>
                           Final Cut FCPXML
                         </Button>
                       </div>

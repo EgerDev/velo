@@ -17,9 +17,9 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
-import { useCookieStore, scrubCookiePersist } from "@/lib/cookie-store";
+import { useCookieStore } from "@/lib/cookie-store";
 import {
   parseCookieImport,
   analyzeCookieFormat,
@@ -32,7 +32,7 @@ import { useHarStore } from "@/lib/har-store";
 import { HarReport } from "@/components/har-report";
 import { cn } from "@/lib/utils";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
-import { clearVault, loadVault, saveVault, validateVaultSession } from "@/lib/vault";
+import { clearVault, saveVault, validateVaultSession } from "@/lib/vault";
 import { SessionGuide, type BrowserTab } from "@/components/session-guide";
 import { GUEST } from "@/lib/guest-copy";
 
@@ -45,7 +45,25 @@ type FilePickerWindow = Window & {
 
 type ViewTab = "import" | "paste" | "health" | "guides";
 
-export function CookieImport({ revealSignal = 0 }: { revealSignal?: number } = {}) {
+export type PendingCookieImport = {
+  id: number;
+  text: string;
+  source: string;
+};
+
+type CookieImportProps = {
+  revealSignal?: number;
+  initialOpen?: boolean;
+  pendingImport?: PendingCookieImport | null;
+  onImportComplete?: (id: number) => void;
+};
+
+export function CookieImport({
+  revealSignal = 0,
+  initialOpen = false,
+  pendingImport = null,
+  onImportComplete,
+}: CookieImportProps = {}) {
   const { user, isPending } = useCurrentUserState();
   const raw = useCookieStore((state) => state.raw);
   const count = useCookieStore((state) => state.count);
@@ -53,7 +71,7 @@ export function CookieImport({ revealSignal = 0 }: { revealSignal?: number } = {
   const setRaw = useCookieStore((state) => state.setRaw);
   const clear = useCookieStore((state) => state.clear);
 
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initialOpen);
 
   // The header's session chip scrolls here and bumps this counter, so the panel
   // is already expanded when the user arrives instead of needing a second click.
@@ -89,73 +107,43 @@ export function CookieImport({ revealSignal = 0 }: { revealSignal?: number } = {
 
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // Keyed on the id, not the user object: a new object identity per render
-  // would re-run this, and each run clears the jar and reloads the vault.
-  const userId = user?.id;
-  useEffect(() => {
-    scrubCookiePersist();
-    if (isPending) return;
-    if (!userId) {
-      clear();
-      return;
-    }
-    clear();
-    let cancelled = false;
-    loadVault()
-      .then((row) => {
-        if (cancelled) return;
-        if (row?.cookies) setRaw(row.cookies);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [userId, isPending, clear, setRaw]);
-
   const persistRef = useRef<(text: string, source: string) => Promise<void>>(async () => undefined);
+  const processingImportId = useRef<number | null>(null);
 
   async function persistText(text: string, source: string) {
     if (!user) {
       setStatus("Sign in to save YouTube credentials.");
       return;
     }
-    // Saving upserts the whole vault, so an import replaces whatever session is
-    // already stored. Never do that silently — make the user say yes first.
-    if (count > 0) {
-      const replace = window.confirm(
-        `Replace your ${count} saved YouTube session cookies with the ones from ${source}?`,
-      );
-      if (!replace) {
-        setStatus("Import cancelled — your saved session was left unchanged.");
-        return;
-      }
-    }
     setBusy(true);
     setStatus(null);
     try {
-      if (isHarJson(text)) {
-        const har = parseHar(text);
+      const har = isHarJson(text) ? parseHar(text) : null;
+      const harCookies = har?.cookies?.netscape;
+      if (har && !harCookies && har.playbacks.length) {
         useHarStore.getState().setFromParse(har);
-        if (har.cookies) {
-          const saved = await saveVault({ data: { cookies: har.cookies.netscape } });
-          setRaw(har.cookies.netscape);
-          const report = analyzeCookieFormat(har.cookies.netscape);
-          const extra = report.issues[0] ? ` ${report.issues[0]}` : report.hasSapisid ? " Verified for 1080p & DASH." : "";
-          setStatus(`Saved ${saved.count} cookies from ${source} (${report.format}).${extra}`);
-          setManualText("");
-          toast.success(`Imported ${saved.count} session cookies`);
-          return;
-        }
-        if (har.playbacks.length) {
-          setStatus("HAR contains media URLs but no cookies. Export again with sensitive data enabled.");
-          return;
-        }
+        setStatus("HAR contains media URLs but no cookies. Export again with sensitive data enabled.");
+        return;
       }
-      const parsed = parseCookieImport(text);
-      const saved = await saveVault({ data: { cookies: parsed.netscape } });
-      setRaw(parsed.netscape);
-      const report = analyzeCookieFormat(parsed.netscape);
-      const extra = report.issues[0] ? ` ${report.issues[0]}` : " Credentials verified for yt-dlp.";
+      const cookies = harCookies ?? parseCookieImport(text).netscape;
+      let saved = count > 0 ? null : await saveVault({ data: { cookies, replaceExisting: false } });
+      if (saved?.count == null) {
+        const description = count > 0 ? `${count} saved YouTube session cookies` : "saved YouTube credentials";
+        if (!window.confirm(`Replace your ${description} with the ones from ${source}?`)) {
+          setStatus("Import cancelled — your saved session was left unchanged.");
+          return;
+        }
+        saved = await saveVault({ data: { cookies, replaceExisting: true } });
+      }
+      if (saved.count === null) throw new Error("Could not save YouTube credentials.");
+
+      if (har) useHarStore.getState().setFromParse(har);
+      setRaw(cookies);
+      const report = analyzeCookieFormat(cookies);
+      const successDetail = harCookies
+        ? (report.hasSapisid ? " Verified for 1080p & DASH." : "")
+        : " Credentials verified for yt-dlp.";
+      const extra = report.issues[0] ? ` ${report.issues[0]}` : successDetail;
       setStatus(`Saved ${saved.count} cookies from ${source} (${report.format}).${extra}`);
       setManualText("");
       toast.success(`Imported ${saved.count} session cookies`);
@@ -169,16 +157,13 @@ export function CookieImport({ revealSignal = 0 }: { revealSignal?: number } = {
   persistRef.current = persistText;
 
   useEffect(() => {
-    function onMessage(event: MessageEvent) {
-      if (event.origin && event.origin !== window.location.origin) return;
-      const data = event.data as { source?: string; type?: string; netscape?: string } | null;
-      if (data?.source !== "velo-extension" || data.type !== "velo-youtube-cookies") return;
-      if (typeof data.netscape !== "string") return;
-      void persistRef.current(data.netscape, "the Velo extension");
-    }
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, []);
+    if (!pendingImport || !user) return;
+    if (processingImportId.current === pendingImport.id) return;
+    processingImportId.current = pendingImport.id;
+    void persistRef.current(pendingImport.text, pendingImport.source).finally(() => {
+      onImportComplete?.(pendingImport.id);
+    });
+  }, [pendingImport, user, onImportComplete]);
 
   useEffect(() => {
     if (!open || !user) return;
