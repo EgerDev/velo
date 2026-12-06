@@ -30,6 +30,14 @@ npm run lint
 npm run build        # production Vercel/Nitro bundle + DB migrations
 ```
 
+## Deployed Databases Need a Vault Key
+
+Live Google session cookies (and proxy credentials) are encrypted at rest. A
+deployed app with a shared `DATABASE_URL` must set `VELO_VAULT_KEY` (32-byte
+base64/hex key, or any strong secret); cookie saves fail closed without it.
+The embedded PGLite preview encrypts with a process-stable key and needs
+nothing.
+
 ## Keeping Extraction Dependencies Current
 
 `youtubei.js`, `bgutils-js`, and `yt-dlp` track YouTube player changes:

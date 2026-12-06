@@ -203,10 +203,10 @@ async function muxOne(opts: {
     // healthy-proxy "stop" verdict (private video) must not poison it — same
     // rule as the pool loop below. Its own stage, outside `!loggedIn`, so a
     // logged-in session also gets the proxy hop.
-    const [{ userProxyLadder }, { attemptSelectedRoutes }] = await Promise.all([
+    const [{ userProxyLadderSafe }, { attemptSelectedRoutes }] = await Promise.all([
       import("@/lib/user-proxy.server"), import("@/lib/proxy-selector.server"),
     ]);
-    const userProxies = await userProxyLadder("ytdlp");
+    const userProxies = await userProxyLadderSafe("ytdlp");
     const savedRoutes = userProxies.map((route) => ({ kind: "proxy", id: route.id, protocol: route.protocol, trusted: true } as const));
     const savedOutcome = await attemptSelectedRoutes<MuxResult>(savedRoutes, async (selected) => {
       if (selected.kind !== "proxy") return { ok: false };

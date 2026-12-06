@@ -61,7 +61,7 @@ export const Route = createFileRoute("/api/relay")({
           const limited = await downloadQuotaResponse(request, 1);
           if (limited) return limited;
         } else {
-          const limited = metadataBackstopResponse(request);
+          const limited = await metadataBackstopResponse(request);
           if (limited) return limited;
         }
 

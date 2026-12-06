@@ -93,6 +93,30 @@ function fallbackRef(id: string): string {
   return createHash("sha256").update(id, "utf8").digest("hex");
 }
 
+/**
+ * The audit label a row contributes to history events. Configuration
+ * operations (enable/disable, verdicts, delete) must not depend on the
+ * credential being readable: after a vault-key rotation a list() already
+ * downgrades the row to `misconfigured`, and exactly those rows still need
+ * to be disabled — so the decrypt failing yields the same fallback label
+ * list() shows instead of failing the whole write.
+ */
+function tryProxyLabel(
+  row: { protocol: ProxyProtocol; url_encrypted: string; credential_fingerprint?: string | null },
+  rowId: string,
+): string {
+  const storedRef = row.credential_fingerprint ?? null;
+  const fallback = `${row.protocol.toUpperCase()} ${(storedRef ?? fallbackRef(rowId)).slice(0, 8)} ••••:0`;
+  try {
+    const decrypted = decryptSecret(row.url_encrypted);
+    const ref = storedRef ?? fingerprintSecret(decrypted.plaintext);
+    return maskedLabel(row.protocol, ref, decrypted.plaintext);
+  } catch (error) {
+    if (isProxyConfigurationError(error)) return fallback;
+    throw error;
+  }
+}
+
 async function lease(transaction: ProxyQueryExecutor): Promise<void> {
   await transaction.query("select pg_advisory_xact_lock($1)", [LOCK_ID]);
 }
@@ -228,15 +252,8 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
       const found = await transaction.query<{ credential_fingerprint: string | null; protocol: ProxyProtocol; url_encrypted: string }>("select credential_fingerprint,protocol,url_encrypted from velo_proxy where id=$1", [id]);
       const row = found.rows[0];
       if (row === undefined) return;
-      let ref = row.credential_fingerprint ?? fallbackRef(id);
-      let label = `${row.protocol.toUpperCase()} ${ref.slice(0, 8)} ••••:0`;
-      try {
-        const decrypted = decryptSecret(row.url_encrypted);
-        ref = row.credential_fingerprint ?? fingerprintSecret(decrypted.plaintext);
-        label = maskedLabel(row.protocol, ref, decrypted.plaintext);
-      } catch (error) {
-        if (!(error instanceof ProxySecretDecryptError)) throw error;
-      }
+      const label = tryProxyLabel(row, id);
+      const ref = row.credential_fingerprint ?? fallbackRef(id);
       await insertEvent(transaction, { proxyId: id, ref, label, type: "deleted" });
       await transaction.query("delete from velo_proxy where id=$1", [id]);
       });
@@ -260,9 +277,8 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
       const found = await transaction.query<{ credential_fingerprint: string; protocol: ProxyProtocol; url_encrypted: string }>("select credential_fingerprint,protocol,url_encrypted from velo_proxy where id=$1", [id]);
       const row = found.rows[0];
       if (row === undefined) return;
-      const decrypted = decryptSecret(row.url_encrypted);
       await transaction.query("update velo_proxy set enabled=$1 where id=$2", [enabled, id]);
-      await insertEvent(transaction, { proxyId: id, ref: row.credential_fingerprint, label: maskedLabel(row.protocol, row.credential_fingerprint, decrypted.plaintext), type: enabled ? "enabled" : "disabled" });
+      await insertEvent(transaction, { proxyId: id, ref: row.credential_fingerprint, label: tryProxyLabel(row, id), type: enabled ? "enabled" : "disabled" });
       });
       listCache.delete(database);
     },
@@ -274,11 +290,11 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
       const found = await transaction.query<{ credential_fingerprint: string; protocol: ProxyProtocol; url_encrypted: string }>("select credential_fingerprint,protocol,url_encrypted from velo_proxy where id=$1", [id]);
       const row = found.rows[0];
       if (row !== undefined) {
-        const decrypted = decryptSecret(row.url_encrypted);
+        const label = tryProxyLabel(row, id);
         if (verdict.ok) {
-          await insertEvent(transaction, { proxyId: id, ref: row.credential_fingerprint, label: maskedLabel(row.protocol, row.credential_fingerprint, decrypted.plaintext), type: "validated", verdict: next });
+          await insertEvent(transaction, { proxyId: id, ref: row.credential_fingerprint, label, type: "validated", verdict: next });
         } else {
-          await insertEvent(transaction, { proxyId: id, ref: row.credential_fingerprint, label: maskedLabel(row.protocol, row.credential_fingerprint, decrypted.plaintext), type: "validated", verdict: next, code: "connect_failed" });
+          await insertEvent(transaction, { proxyId: id, ref: row.credential_fingerprint, label, type: "validated", verdict: next, code: "connect_failed" });
         }
       }
       });

@@ -19,6 +19,7 @@ async function availability(): Promise<SignInLinkAvailability> {
     override: process.env.VELO_SIGNIN_LINK,
     allowlist: process.env.VELO_SIGNIN_LINK_EMAILS,
     authConfigured,
+    production: process.env.NODE_ENV === "production",
   });
 }
 
@@ -88,22 +89,15 @@ export const requestSignInLink = createServerFn({ method: "POST" })
     await throttle(data.email);
     const { randomBytes } = await import("node:crypto");
     const { getSql } = await import("@/lib/db");
+    const { createUserRowForLinkEmail, storeLinkToken } = await import(
+      "@/lib/sign-in-link-store.server"
+    );
     const sql = await getSql();
-    const userId = randomBytes(16).toString("hex");
     const token = randomBytes(24).toString("hex");
-    const tokenHash = await hashToken(token);
-    const name = displayName(data.email);
-    await sql`
-      insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
-      values (${userId}, ${name}, ${data.email}, true, now(), now())
-      on conflict ("email") do update set "updatedAt" = now()
-    `;
-    await sql`delete from "verification" where identifier = ${`velo-link:${data.email}`}`;
-    const verificationId = randomBytes(16).toString("hex");
-    await sql`
-      insert into "verification" (id, identifier, value, "expiresAt", "createdAt", "updatedAt")
-      values (${verificationId}, ${`velo-link:${data.email}`}, ${tokenHash}, now() + interval '15 minutes', now(), now())
-    `;
+    // Minting touches the account but does NOT mark the address verified —
+    // that flag is earned at redeem time, when a human holds the token.
+    await createUserRowForLinkEmail(sql, data.email, displayName(data.email));
+    await storeLinkToken(sql, data.email, await hashToken(token));
     const path = `/login?link=${token}`;
     return { path, expiresMinutes: 15 };
   });
@@ -139,6 +133,9 @@ export const redeemSignInLink = createServerFn({ method: "POST" })
     `;
     const user = users[0];
     if (!user) throw new Error("No account for that sign-in link.");
+    // A successful redeem is the one moment the token proves ownership.
+    const { markEmailVerifiedByLinkEmail } = await import("@/lib/sign-in-link-store.server");
+    await markEmailVerifiedByLinkEmail(sql, email);
     const sessionId = randomBytes(16).toString("hex");
     const sessionToken = randomBytes(32).toString("hex");
     await sql`

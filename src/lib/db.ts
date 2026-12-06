@@ -1,4 +1,5 @@
 import { pendingMigrations } from "../../scripts/migration-plan.mjs";
+import { isNodeRuntime } from "./runtime-flag.ts";
 
 /** Which database backend is active. */
 export type DbSource = "neon" | "pglite";
@@ -177,7 +178,12 @@ async function createPgliteSql(): Promise<Sql> {
 let sqlPromise: Promise<Sql> | null = null;
 
 async function createSql(): Promise<Sql> {
-  if (typeof window !== "undefined") {
+  // Key the guard on the Node runtime (process.versions.node), NOT on
+  // window's absence: the PO-token BotGuard host (po-token.server.ts) binds
+  // globalThis.window across awaits while it mints, and a first getSql() that
+  // merely interleaves with a mint used to take the browser branch here and
+  // fail with "never from client code". See runtime-flag.ts.
+  if (!isNodeRuntime()) {
     throw new Error(
       "@/lib/db is server-only — call getSql() from a createServerFn handler " +
         "or a server route loader, never from client code.",

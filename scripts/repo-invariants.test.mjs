@@ -254,6 +254,22 @@ export function inputValidatorViolations(source, filename = "<source>") {
 }
 
 /**
+ * The metadata backstop is async (durable shared store), so a route that calls
+ * it without `await` would treat the Promise as truthy and 429 every request.
+ * Enforces the call site shape, not just the call name.
+ */
+export function awaitedMetadataBackstopViolations(source, filename = "<route>") {
+  const violations = [];
+  for (const m of source.matchAll(/(?<!await\s+)\bmetadataBackstopResponse\s*\(/g)) {
+    const line = source.slice(0, m.index).split("\n").length;
+    violations.push(
+      `${filename}: metadataBackstopResponse() at line ${line} — the store is async, await it`,
+    );
+  }
+  return violations;
+}
+
+/**
  * App migrations must not add foreign keys to the `"user"` table: the preview
  * dev-user (`DEV_USER_ID = "dev-user"`) has no row there, so the constraint
  * fails on insert. 0001_auth.sql owns the auth schema and is exempt.
@@ -527,6 +543,11 @@ test("api route abuse-control contract: quota/backstop on every route", () => {
       [],
       `src/routes/api/${name} violates the download-quota/metadata-backstop contract`,
     );
+    assert.deepEqual(
+      awaitedMetadataBackstopViolations(src, name),
+      [],
+      `src/routes/api/${name} must await metadataBackstopResponse()`,
+    );
   }
 });
 
@@ -650,6 +671,22 @@ test("invariant helpers self-test on synthetic snippets", () => {
   assert.deepEqual(apiRouteQuotaViolations("metadataBackstopResponse(request);", "x.ts"), []);
   assert.equal(apiRouteQuotaViolations("const x = 1;", "x.ts").length, 1, "no abuse-control call flags once");
   assert.equal(apiRouteQuotaViolations("await downloadQuotaResponse(r);", "x.ts").length, 1, "charge without refund flags once");
+
+  // awaitedMetadataBackstopViolations
+  assert.deepEqual(
+    awaitedMetadataBackstopViolations("const limited = await metadataBackstopResponse(request);", "x.ts"),
+    [],
+  );
+  assert.equal(
+    awaitedMetadataBackstopViolations("const limited = metadataBackstopResponse(request);", "x.ts").length,
+    1,
+    "an un-awaited async backstop 429s everything",
+  );
+  assert.deepEqual(
+    awaitedMetadataBackstopViolations("const { metadataBackstopResponse } = await import(\"@/lib/guest-limit.server\");", "x.ts"),
+    [],
+    "the dynamic import binding is not a call",
+  );
 
   // inputValidatorViolations
   assert.deepEqual(

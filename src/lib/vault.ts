@@ -64,7 +64,7 @@ export const validateVaultSession = createServerFn({ method: "POST" })
     `;
     const vault = rows[0];
     if (!vault || !vault.cookies) {
-      return { ok: false, error: "No credentials saved in vault." };
+      return { probed: false, error: "No credentials saved in vault." };
     }
     const { parseCookieImport, analyzeCookieFormat } = await import("@/lib/cookies");
     const { decryptCookies } = await import("@/lib/vault-crypto");
@@ -82,7 +82,9 @@ export const validateVaultSession = createServerFn({ method: "POST" })
       expiredNames: report.expiredNames,
     };
 
-    // `probe` says what YOUTUBE told us, and nothing else. It used to fall back
+    // `probed` says whether the check ran (not whether the session is valid —
+    // callers branch on `probe` for the verdict); `probe` says what YOUTUBE
+    // told us, and nothing else. It used to fall back
     // to "do the cookie names look right", which meant a timeout, an error
     // status, and an explicit LOGGED_IN:false all rendered as a verified live
     // session — the check could not fail. Cookie shape is reported separately
@@ -101,7 +103,7 @@ export const validateVaultSession = createServerFn({ method: "POST" })
       const latencyMs = Date.now() - startedAt;
       if (!resp.ok) {
         return {
-          ok: true as const,
+          probed: true as const,
           probe: "unreachable" as const,
           reason: `YouTube answered ${resp.status}.`,
           latencyMs,
@@ -111,11 +113,11 @@ export const validateVaultSession = createServerFn({ method: "POST" })
       const html = await resp.text();
       const flag = /"LOGGED_IN"\s*:\s*(true|false)/.exec(html)?.[1];
       if (flag === "true") {
-        return { ok: true as const, probe: "live" as const, reason: null, latencyMs, ...local };
+        return { probed: true as const, probe: "live" as const, reason: null, latencyMs, ...local };
       }
       if (flag === "false") {
         return {
-          ok: true as const,
+          probed: true as const,
           probe: "signed-out" as const,
           reason: "YouTube served this request as a signed-out visitor.",
           latencyMs,
@@ -123,7 +125,7 @@ export const validateVaultSession = createServerFn({ method: "POST" })
         };
       }
       return {
-        ok: true as const,
+        probed: true as const,
         probe: "unreachable" as const,
         reason: "YouTube's reply did not say whether the session is signed in.",
         latencyMs,
@@ -131,7 +133,7 @@ export const validateVaultSession = createServerFn({ method: "POST" })
       };
     } catch {
       return {
-        ok: true as const,
+        probed: true as const,
         probe: "unreachable" as const,
         reason: "Could not reach YouTube from the server (timed out).",
         // No answer means no round trip to report — a timeout is not latency.

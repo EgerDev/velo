@@ -11,7 +11,7 @@ async function assertMetadataBudget(): Promise<void> {
     return;
   }
   if (!request) return;
-  const limited = metadataBackstopResponse(request);
+  const limited = await metadataBackstopResponse(request);
   if (limited) throw new Error("Too many lookups from this network. Wait a moment, then retry.");
 }
 

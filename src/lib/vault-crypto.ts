@@ -41,13 +41,48 @@ const ENVELOPE_PREFIX = "v1:gcm:";
 const IV_BYTES = 12;
 const PROXY_FINGERPRINT_INFO = "velo/proxy-credential-fingerprint/v1";
 
-let warnedMissingKey = false;
+/** Raised when a live Google session jar cannot be stored safely. */
+export class VaultKeyError extends Error {
+  readonly code = "vault_key_required";
 
-/** Resolve the 32-byte AES key from the env, or null when no key is configured. */
-function resolveKey(): Buffer | null {
+  constructor(message: string) {
+    super(message);
+    this.name = "VaultKeyError";
+  }
+}
+
+/** True when the app runs against a shared, persistent database. */
+function isSharedDatabase(): boolean {
+  return Boolean(process.env.DATABASE_URL?.trim());
+}
+
+const cookieKeyGlobal = globalThis as typeof globalThis & { __veloCookieKey__?: Buffer };
+
+/**
+ * Resolve the cookie-vault key.
+ *
+ *   VELO_VAULT_KEY          -> that key (unchanged).
+ *   unset + embedded store  -> a process-stable random key: the embedded
+ *                              (PGLite) database lives and dies with the
+ *                              process, so credentials are encrypted at rest
+ *                              without introducing a workspace secret — the
+ *                              same contract the proxy vault has. globalThis
+ *                              keeps the key stable across HMR re-evals.
+ *   unset + shared database + production -> REFUSE to store live Google
+ *                              credentials unencrypted; the caller must set
+ *                              a workspace key (CWE-312 fail-closed).
+ * Legacy plaintext rows kept their pass-through read in every mode.
+ */
+function resolveKey(): Buffer {
   const secret = process.env.VELO_VAULT_KEY?.trim();
-  if (!secret) return null;
-  return keyFromSecret(secret);
+  if (secret) return keyFromSecret(secret);
+  if (isSharedDatabase() && process.env.NODE_ENV === "production") {
+    throw new VaultKeyError(
+      "VELO_VAULT_KEY is required in production with a shared database — live Google session cookies cannot be stored unencrypted. Set VELO_VAULT_KEY (32-byte base64/hex key or any strong secret).",
+    );
+  }
+  cookieKeyGlobal.__veloCookieKey__ ??= randomBytes(32);
+  return cookieKeyGlobal.__veloCookieKey__;
 }
 
 function keyFromSecret(secret: string): Buffer {
@@ -123,22 +158,13 @@ function decryptWithKey(stored: string, key: Buffer): string {
 }
 
 /**
- * Encrypt a cookie jar for storage. With no `VELO_VAULT_KEY` configured the
- * plaintext is returned unchanged (dev/local), otherwise the envelope string.
+ * Encrypt a cookie jar for storage — always, in every mode now (embedded
+ * stores use the process-stable random key above; a shared production database
+ * refuses without an explicit key). Legacy plaintext rows are still read back
+ * (see `decryptCookies`).
  */
 export function encryptCookies(plaintext: string): string {
-  const key = resolveKey();
-  if (!key) {
-    if (!warnedMissingKey) {
-      warnedMissingKey = true;
-      console.warn(
-        "vault-crypto: VELO_VAULT_KEY is not set — vault cookies will be stored unencrypted. " +
-          "Set a 32-byte base64/hex key (or any strong secret) to enable at-rest encryption.",
-      );
-    }
-    return plaintext;
-  }
-  return encryptWithKey(plaintext, key);
+  return encryptWithKey(plaintext, resolveKey());
 }
 
 /**
@@ -149,13 +175,10 @@ export function encryptCookies(plaintext: string): string {
  */
 export function decryptCookies(stored: string): string {
   if (!stored.startsWith(ENVELOPE_PREFIX)) return stored; // legacy plaintext row
-  const key = resolveKey();
   // An envelope can never be a valid jar without its key: fail here instead of
-  // handing ciphertext to yt-dlp and surfacing an unrelated parse error.
-  if (!key) {
-    throw new Error("vault-crypto: stored vault is encrypted but VELO_VAULT_KEY is not set");
-  }
-  return decryptWithKey(stored, key);
+  // handing ciphertext to yt-dlp and surfacing an unrelated parse error. The
+  // key resolver's own fail-closed path also covers the embedded-store case.
+  return decryptWithKey(stored, resolveKey());
 }
 
 /**

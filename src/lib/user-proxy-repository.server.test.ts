@@ -6,7 +6,22 @@ import type { QueryResultRow } from "pg";
 import type { ProxyDatabase } from "./user-proxy-repository-db.server.ts";
 import { createUserProxyCompatibilityFacade } from "./user-proxy-compatibility.server.ts";
 import { createUserProxyRepository } from "./user-proxy-repository.server.ts";
+import { createCipheriv, randomBytes } from "node:crypto";
+import { ProxyVaultKeyError } from "./vault-crypto.ts";
 import { encryptSecret, fingerprintSecret } from "./vault-crypto.ts";
+
+/** A well-formed envelope the current key can never open (rotation/loss). */
+function foreignEnvelope(plaintext: string): string {
+  const key = Buffer.from(randomBytes(32));
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  return [
+    "v1:gcm",
+    iv.toString("base64"),
+    cipher.update(plaintext, "utf8").toString("base64"),
+    cipher.final().toString("base64"),
+  ].join(":") + ":" + Buffer.from(cipher.getAuthTag()).toString("base64");
+}
 
 const ORIGINAL_KEY = process.env.VELO_VAULT_KEY;
 const ORIGINAL_PREVIOUS_KEY = process.env.VELO_VAULT_KEY_PREVIOUS;
@@ -331,4 +346,74 @@ test("Given a cached route list, When routes change through the repository or a 
   assert.notEqual((await repository.list())[0]?.verdict, "blocked");
   repository.invalidateListCache();
   assert.equal((await repository.list())[0]?.verdict, "blocked");
+});
+
+test("Given a row whose credential cannot be decrypted, When it is disabled, Then configuration succeeds with a fallback label", async () => {
+  const fixtureResult = await fixture();
+  const { database, repository } = fixtureResult;
+  const added = await repository.add(FIRST);
+  assert.equal(added.kind, "added");
+  if (added.kind !== "added") return;
+  // Simulate a vault-key rotation: the stored envelope can no longer be opened.
+  await database.query("update velo_proxy set url_encrypted = $1 where id = $2", [
+    foreignEnvelope(FIRST),
+    added.id,
+  ]);
+  await repository.setEnabled(added.id, false);
+  const row = await database.query<{ enabled: boolean }>("select enabled from velo_proxy where id = $1", [added.id]);
+  assert.equal(row.rows[0]?.enabled, false);
+  // The audit event must still satisfy the masked_label schema check.
+  const events = await database.query<{ masked_label: string; event_type: string }>(
+    "select masked_label, event_type from velo_proxy_event order by created_at desc limit 1",
+  );
+  assert.match(events.rows[0]?.masked_label ?? "", /^(HTTP|SOCKS5) [0-9a-f]{8} ••••:0$/);
+  // ...and the row can be re-enabled too.
+  await repository.setEnabled(added.id, true);
+  const rowAgain = await database.query<{ enabled: boolean }>("select enabled from velo_proxy where id = $1", [added.id]);
+  assert.equal(rowAgain.rows[0]?.enabled, true);
+});
+
+test("Given an undecryptable row, When verdicts are recorded, Then they persist under the fallback label", async () => {
+  const { database, repository } = await fixture();
+  const added = await repository.add(SECOND);
+  assert.equal(added.kind, "added");
+  if (added.kind !== "added") return;
+  await database.query("update velo_proxy set url_encrypted = $1 where id = $2", [
+    foreignEnvelope(SECOND),
+    added.id,
+  ]);
+  await repository.rememberVerdict(added.id, { ok: false, exitIp: null });
+  const row = await database.query<{ verdict: string; eligible: boolean }>(
+    "select verdict, eligible from velo_proxy where id = $1",
+    [added.id],
+  );
+  assert.equal(row.rows[0]?.verdict, "unreachable");
+  const events = await database.query<{ masked_label: string }>(
+    "select masked_label from velo_proxy_event order by created_at desc limit 1",
+  );
+  assert.match(events.rows[0]?.masked_label ?? "", /^(HTTP|SOCKS5) [0-9a-f]{8} ••••:0$/);
+});
+
+test("Given the vault key is missing in production, When a proxy is added, Then the operator-facing error is explicit", async () => {
+  const original = {
+    key: process.env.VELO_VAULT_KEY,
+    nodeEnv: process.env.NODE_ENV,
+    databaseUrl: process.env.DATABASE_URL,
+  };
+  delete process.env.VELO_VAULT_KEY;
+  delete process.env.VELO_VAULT_KEY_PREVIOUS;
+  delete process.env.BETTER_AUTH_SECRET;
+  process.env.NODE_ENV = "production";
+  process.env.DATABASE_URL = "postgres://shared-neon.example/db";
+  try {
+    const { repository } = await fixture();
+    await assert.rejects(() => repository.add(FIRST), ProxyVaultKeyError);
+  } finally {
+    if (original.key === undefined) delete process.env.VELO_VAULT_KEY;
+    else process.env.VELO_VAULT_KEY = original.key;
+    if (original.nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = original.nodeEnv;
+    if (original.databaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = original.databaseUrl;
+  }
 });

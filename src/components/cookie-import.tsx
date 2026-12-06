@@ -67,7 +67,8 @@ export function CookieImport({ revealSignal = 0 }: { revealSignal?: number } = {
   const [manualText, setManualText] = useState("");
   const [browser, setBrowser] = useState<BrowserTab>("bookmarklet");
   const [probeResult, setProbeResult] = useState<{
-    // What YouTube actually said — see `validateVaultSession`. `latencyMs` is
+    // What YouTube actually said — see `validateVaultSession` (its `probed`
+    // flag means "checked", not "valid"). `latencyMs` is
     // null when no round trip completed, so the UI can't report a timeout as one.
     probe: "live" | "signed-out" | "unreachable";
     reason: string | null;
@@ -195,7 +196,7 @@ export function CookieImport({ revealSignal = 0 }: { revealSignal?: number } = {
     setProbing(true);
     try {
       const res = await validateVaultSession();
-      if (!res.ok) {
+      if (!res.probed) {
         toast.error(res.error || "No active session in vault.");
         setProbeResult(null);
       } else {

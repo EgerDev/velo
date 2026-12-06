@@ -99,8 +99,8 @@ export async function fetchSubtitlesViaYtdlp(opts: {
     const clients = ["web_embedded", "tv_simply"];
 
     // The operator's proxy rides first, then the free stage (runHops).
-    const { userProxyLadder } = await import("@/lib/user-proxy.server");
-    const userRoutes = await userProxyLadder("ytdlp");
+    const { userProxyLadderSafe } = await import("@/lib/user-proxy.server");
+    const userRoutes = await userProxyLadderSafe("ytdlp");
     const tryHop = async ({ proxy, markDead, markGood }: Hop): Promise<string | null> => {
       for (const client of clients) {
         if (opts.signal?.aborted) return null;
@@ -206,8 +206,8 @@ async function listYtdlpFormatsOnce(id: string): Promise<VideoFormat[]> {
     // Same first-hop rule as the download ladder: the operator's proxy before
     // any free-SOCKS hop, so formats/captions do not fail on a blocked origin
     // while downloads through the same proxy succeed.
-    const { userProxyLadder } = await import("@/lib/user-proxy.server");
-    const userRoutes = await userProxyLadder("ytdlp");
+    const { userProxyLadderSafe } = await import("@/lib/user-proxy.server");
+    const userRoutes = await userProxyLadderSafe("ytdlp");
     // null = next hop; [] = stop this stage (aborted, or output too big to retry).
     const tryHop = async ({ proxy, markDead, markGood }: Hop): Promise<VideoFormat[] | null> => {
       for (const client of clients) {

@@ -30,6 +30,10 @@ export type SignInLinkConfig = {
   allowlist?: string | undefined;
   /** Whether federated (OAuth) sign-in is live — another way into the app. */
   authConfigured: boolean;
+  /** `NODE_ENV === "production"` on the server. Default-open only applies to
+   * non-production (local dev): a DEPLOYED app that never received the auth
+   * injections must not boot with the takeover primitive open. */
+  production?: boolean;
 };
 
 export type SignInLinkAvailability = {
@@ -63,7 +67,7 @@ export function signInLinkAvailability(config: SignInLinkConfig): SignInLinkAvai
   if (override === "false") return { enabled: false, allowlist, reason: OFF_BY_OPERATOR };
   if (allowlist.length > 0) return { enabled: true, allowlist, reason: "" };
   if (override === "true") return { enabled: true, allowlist, reason: "" };
-  if (!config.authConfigured) return { enabled: true, allowlist, reason: "" };
+  if (!config.authConfigured && !config.production) return { enabled: true, allowlist, reason: "" };
   return { enabled: false, allowlist, reason: OFF_NO_EMAIL };
 }
 

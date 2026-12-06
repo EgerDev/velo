@@ -23,49 +23,16 @@ export type ToolCheck = {
   checkedAt: number;
 };
 
-/**
- * The operator gate. `authMiddleware` has already verified the session (or
- * resolved the dev user when auth is off); this only decides whether that
- * person is an operator. The email comes from the database by verified user
- * id, never from the client.
- */
-async function operatorGate(userId: string): Promise<{ allowed: boolean; reason: string | null }> {
-  const { authConfigured } = await import("@/lib/auth/verify.server");
-  const { operatorDecision } = await import("@/lib/tool-versions");
-  let email: string | null = null;
-  let clientIp: string | null = null;
-  if (!authConfigured) {
-    // Socket address, not a forwardable header — a LAN peer cannot claim it.
-    const { getRequestIP } = await import("@tanstack/react-start/server");
-    try {
-      clientIp = getRequestIP() ?? null;
-    } catch {
-      clientIp = null;
-    }
-  }
-  if (authConfigured) {
-    const { getSql } = await import("@/lib/db");
-    const sql = await getSql();
-    const rows = await sql<{ email: string | null; emailVerified: boolean }>`
-      select email, "emailVerified" from "user" where id = ${userId} limit 1`;
-    email = rows[0]?.emailVerified ? (rows[0].email ?? null) : null;
-  }
-  const decision = operatorDecision({
-    authConfigured,
-    email,
-    allowlist: process.env.VELO_ADMIN_EMAILS,
-    clientIp,
-    allowLocalInstall: process.env.VELO_ALLOW_TOOL_INSTALL === "1",
-  });
-  return decision.allowed ? { allowed: true, reason: null } : { allowed: false, reason: decision.reason };
-}
-
 export const checkToolUpdates = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .validator((input: unknown) => z.object({ force: z.boolean().optional() }).optional().parse(input))
   .handler(async ({ data, context }): Promise<ToolCheck> => {
     const { toolRows, updateInProgress } = await import("@/lib/tool-updates.server");
-    const [rows, gate] = await Promise.all([toolRows(data?.force === true), operatorGate(context.userId)]);
+    const [{ operatorGate }, rows] = await Promise.all([
+      import("@/lib/operator-gate.server"),
+      toolRows(data?.force === true),
+    ]);
+    const gate = await operatorGate(context.userId);
     return {
       rows,
       canUpdate: gate.allowed,
@@ -79,6 +46,7 @@ export const updateTool = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: unknown) => z.object({ id: z.enum(TOOL_IDS) }).parse(input))
   .handler(async ({ data, context }) => {
+    const { operatorGate } = await import("@/lib/operator-gate.server");
     const gate = await operatorGate(context.userId);
     if (!gate.allowed) throw new Error(gate.reason ?? "Not allowed.");
     const { installTool } = await import("@/lib/tool-updates.server");

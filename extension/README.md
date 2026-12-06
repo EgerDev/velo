@@ -1,6 +1,6 @@
 # ⚡ Velo Chrome Extension (Manifest V3)
 
-The official **Google Chrome Extension** for Velo — Download YouTube videos in 1080p/4K, extract transcripts, generate 1-click AI summaries (ChatGPT, Claude, Grok), and queue videos for later.
+The official **Google Chrome Extension** for Velo — Download YouTube videos in 1080p/4K, extract transcripts, copy 1-click AI prompts (ChatGPT, Claude, Grok), and queue videos for later.
 
 ---
 
