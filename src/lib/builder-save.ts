@@ -1,5 +1,4 @@
 import { isBuilderPreview, safeDownloadName } from "@/lib/builder-env";
-import { blobIsMedia, putCachedMedia } from "@/lib/media-cache";
 
 type WritableSink = {
   write: (data: Blob) => Promise<void> | void;
@@ -100,6 +99,7 @@ export async function saveMediaBlob(
   cache?: { videoId: string; itag: number },
   signal?: AbortSignal,
 ): Promise<"picker" | "download" | "tab"> {
+  const { blobIsMedia, putCachedMedia } = await import("@/lib/media-cache");
   if (signal?.aborted) throw new Error("aborted");
   if (!(await blobIsMedia(blob))) {
     throw new Error("Got a block page instead of media.");

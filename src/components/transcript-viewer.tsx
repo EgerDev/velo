@@ -14,7 +14,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { VirtualRows } from "@/components/virtual-rows";

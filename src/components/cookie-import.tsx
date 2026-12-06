@@ -17,9 +17,9 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
-import { useCookieStore, scrubCookiePersist } from "@/lib/cookie-store";
+import { useCookieStore } from "@/lib/cookie-store";
 import {
   parseCookieImport,
   analyzeCookieFormat,
@@ -32,7 +32,7 @@ import { useHarStore } from "@/lib/har-store";
 import { HarReport } from "@/components/har-report";
 import { cn } from "@/lib/utils";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
-import { clearVault, loadVault, saveVault, validateVaultSession } from "@/lib/vault";
+import { clearVault, saveVault, validateVaultSession } from "@/lib/vault";
 import { SessionGuide, type BrowserTab } from "@/components/session-guide";
 import { GUEST } from "@/lib/guest-copy";
 
@@ -45,7 +45,25 @@ type FilePickerWindow = Window & {
 
 type ViewTab = "import" | "paste" | "health" | "guides";
 
-export function CookieImport({ revealSignal = 0 }: { revealSignal?: number } = {}) {
+export type PendingCookieImport = {
+  id: number;
+  text: string;
+  source: string;
+};
+
+type CookieImportProps = {
+  revealSignal?: number;
+  initialOpen?: boolean;
+  pendingImport?: PendingCookieImport | null;
+  onImportComplete?: (id: number) => void;
+};
+
+export function CookieImport({
+  revealSignal = 0,
+  initialOpen = false,
+  pendingImport = null,
+  onImportComplete,
+}: CookieImportProps = {}) {
   const { user, isPending } = useCurrentUserState();
   const raw = useCookieStore((state) => state.raw);
   const count = useCookieStore((state) => state.count);
@@ -53,7 +71,7 @@ export function CookieImport({ revealSignal = 0 }: { revealSignal?: number } = {
   const setRaw = useCookieStore((state) => state.setRaw);
   const clear = useCookieStore((state) => state.clear);
 
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initialOpen);
 
   // The header's session chip scrolls here and bumps this counter, so the panel
   // is already expanded when the user arrives instead of needing a second click.
@@ -89,30 +107,10 @@ export function CookieImport({ revealSignal = 0 }: { revealSignal?: number } = {
 
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // Keyed on the id, not the user object: a new object identity per render
-  // would re-run this, and each run clears the jar and reloads the vault.
-  const userId = user?.id;
-  useEffect(() => {
-    scrubCookiePersist();
-    if (isPending) return;
-    if (!userId) {
-      clear();
-      return;
-    }
-    clear();
-    let cancelled = false;
-    loadVault()
-      .then((row) => {
-        if (cancelled) return;
-        if (row?.cookies) setRaw(row.cookies);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [userId, isPending, clear, setRaw]);
-
   const persistRef = useRef<(text: string, source: string) => Promise<void>>(async () => undefined);
+  const onImportCompleteRef = useRef(onImportComplete);
+  const processingImportId = useRef<number | null>(null);
+  onImportCompleteRef.current = onImportComplete;
 
   async function persistText(text: string, source: string) {
     if (!user) {
@@ -169,16 +167,20 @@ export function CookieImport({ revealSignal = 0 }: { revealSignal?: number } = {
   persistRef.current = persistText;
 
   useEffect(() => {
-    function onMessage(event: MessageEvent) {
-      if (event.origin && event.origin !== window.location.origin) return;
-      const data = event.data as { source?: string; type?: string; netscape?: string } | null;
-      if (data?.source !== "velo-extension" || data.type !== "velo-youtube-cookies") return;
-      if (typeof data.netscape !== "string") return;
-      void persistRef.current(data.netscape, "the Velo extension");
-    }
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, []);
+    if (!pendingImport || !user) return;
+    if (processingImportId.current === pendingImport.id) return;
+    processingImportId.current = pendingImport.id;
+    let active = true;
+    void persistRef.current(pendingImport.text, pendingImport.source).finally(() => {
+      if (!active) return;
+      processingImportId.current = null;
+      onImportCompleteRef.current?.(pendingImport.id);
+    });
+    return () => {
+      active = false;
+      if (processingImportId.current === pendingImport.id) processingImportId.current = null;
+    };
+  }, [pendingImport, user]);
 
   useEffect(() => {
     if (!open || !user) return;

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Toaster } from "sonner";
+import { LazyToaster } from "@/components/lazy-toaster";
 
 /**
  * App-wide client provider mounted once near the root (in `src/routes/__root.tsx`):
@@ -15,14 +15,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return (
     <>
       {children}
-      <Toaster
-        theme="dark"
-        position="bottom-center"
-        toastOptions={{
-          className:
-            "!bg-elevated !text-fg !border-0 !shadow-[var(--shadow-border)] !font-sans",
-        }}
-      />
+      <LazyToaster />
     </>
   );
 }

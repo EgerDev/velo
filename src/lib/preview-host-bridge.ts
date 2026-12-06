@@ -5,37 +5,60 @@
  * Top-level runs (download/export, local `npm run dev`, deployed sites) noop.
  */
 
-import { z } from "zod";
-import { resolveParentEmbedderOrigin } from "./preview-embedder-origin";
+import { resolveParentEmbedderOrigin } from "./preview-embedder-origin.ts";
 
 export {
   isGrokEmbedderOrigin,
   isSandboxPreviewGuestHost,
   resolveParentEmbedderOrigin,
-} from "./preview-embedder-origin";
+} from "./preview-embedder-origin.ts";
 
 export const PREVIEW_BRIDGE_CHANNEL = "grok-preview-bridge" as const;
 export const PREVIEW_BRIDGE_VERSION = 1 as const;
 
-const EnvelopeSchema = z.object({
-  channel: z.literal(PREVIEW_BRIDGE_CHANNEL),
-  version: z.number().int().positive(),
-  type: z.string().min(1),
-});
+type BridgeEnvelope = {
+  channel: typeof PREVIEW_BRIDGE_CHANNEL;
+  version: typeof PREVIEW_BRIDGE_VERSION;
+  type: string;
+};
 
-const HelloSchema = EnvelopeSchema.extend({
-  type: z.literal("hello"),
-});
+type NavigateMessage = BridgeEnvelope & {
+  type: "navigate";
+  path: string;
+};
 
-const NavigateSchema = EnvelopeSchema.extend({
-  type: z.literal("navigate"),
-  path: z.string().min(1),
-});
+type HistoryMessage = BridgeEnvelope & {
+  type: "history";
+  delta: -1 | 1;
+};
 
-const HistorySchema = EnvelopeSchema.extend({
-  type: z.literal("history"),
-  delta: z.union([z.literal(-1), z.literal(1)]),
-});
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseEnvelope(value: unknown): BridgeEnvelope | null {
+  if (!isRecord(value)) return null;
+  if (value.channel !== PREVIEW_BRIDGE_CHANNEL) return null;
+  if (value.version !== PREVIEW_BRIDGE_VERSION) return null;
+  if (typeof value.type !== "string" || value.type.length === 0) return null;
+  return value as BridgeEnvelope;
+}
+
+function parseNavigate(value: unknown): NavigateMessage | null {
+  const envelope = parseEnvelope(value);
+  if (!envelope || envelope.type !== "navigate") return null;
+  const path = (value as Record<string, unknown>).path;
+  if (typeof path !== "string" || path.length === 0) return null;
+  return { ...envelope, type: "navigate", path };
+}
+
+function parseHistory(value: unknown): HistoryMessage | null {
+  const envelope = parseEnvelope(value);
+  if (!envelope || envelope.type !== "history") return null;
+  const delta = (value as Record<string, unknown>).delta;
+  if (delta !== -1 && delta !== 1) return null;
+  return { ...envelope, type: "history", delta };
+}
 
 export type PreviewHostBridgeOptions = {
   /** Prefer the app router when available; falls back to history.pushState. */
@@ -183,33 +206,32 @@ export function installPreviewHostBridge(
     if (event.source !== window.parent) return;
     if (event.origin !== parentOrigin) return;
 
-    const envelope = EnvelopeSchema.safeParse(event.data);
-    if (!envelope.success || envelope.data.version !== PREVIEW_BRIDGE_VERSION) return;
+    const envelope = parseEnvelope(event.data);
+    if (!envelope) return;
 
     // Host re-handshake: it may have (re)mounted after our install-time
     // announce, or asked before we hydrated. Announce again.
-    if (envelope.data.type === "hello") {
-      if (!HelloSchema.safeParse(event.data).success) return;
+    if (envelope.type === "hello") {
       announce();
       return;
     }
 
-    if (envelope.data.type === "navigate") {
-      const parsed = NavigateSchema.safeParse(event.data);
-      if (!parsed.success) return;
-      navigate(parsed.data.path);
+    if (envelope.type === "navigate") {
+      const parsed = parseNavigate(event.data);
+      if (!parsed) return;
+      navigate(parsed.path);
       // Router navigations often update location asynchronously; report after a tick.
       queueMicrotask(reportLocation);
       return;
     }
 
-    if (envelope.data.type === "history") {
-      const parsed = HistorySchema.safeParse(event.data);
-      if (!parsed.success) return;
+    if (envelope.type === "history") {
+      const parsed = parseHistory(event.data);
+      if (!parsed) return;
       // Do not history.go(-1) off the first entry — that leaves the preview.
-      if (parsed.data.delta === -1 && isAtHistoryRoot()) return;
+      if (parsed.delta === -1 && isAtHistoryRoot()) return;
       // Location sync comes from the popstate listener once history settles.
-      window.history.go(parsed.data.delta);
+      window.history.go(parsed.delta);
     }
   };
 

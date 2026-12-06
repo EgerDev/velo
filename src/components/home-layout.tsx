@@ -1,7 +1,7 @@
 import type { ReactNode, RefObject } from "react";
 import { AppHeader } from "@/components/app-header";
-import { CommandPalette } from "@/components/command-palette";
-import { CookieImport } from "@/components/cookie-import";
+import { LazyCommandPalette } from "@/components/command-palette-loader";
+import { LazyCookieImport } from "@/components/cookie-import-loader";
 import { ModeTabs } from "@/components/mode-tabs";
 import { GUEST } from "@/lib/guest-copy";
 import type { ViewMode } from "@/lib/view-mode";
@@ -39,7 +39,7 @@ export function HomeLayout(props: {
         historyReady={props.hydrated && !props.isPending}
         onReviewSession={props.onReviewSession}
       />
-      <CommandPalette
+      <LazyCommandPalette
         mode={props.activeMode}
         onMode={props.onMode}
         onFocusSearch={() => {
@@ -80,7 +80,7 @@ export function HomeLayout(props: {
         />
         {props.children}
         <div id="session" className="scroll-mt-24">
-          <CookieImport revealSignal={props.sessionReveal} />
+          <LazyCookieImport revealSignal={props.sessionReveal} />
         </div>
       </main>
     </div>

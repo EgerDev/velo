@@ -1,4 +1,7 @@
 import { looksLikeMediaFile } from "./iso-bmff.ts";
+import { mediaCacheOwner } from "./media-cache-owner.ts";
+
+export { mediaCacheOwner, setMediaCacheOwner } from "./media-cache-owner.ts";
 
 const DB_NAME = "velo-media";
 const STORE = "files";
@@ -23,18 +26,8 @@ export type StorageStatus = {
   percent: number;
 };
 
-export function cacheKey(videoId: string, itag: number, owner = mediaOwner): string {
+export function cacheKey(videoId: string, itag: number, owner = mediaCacheOwner()): string {
   return `${owner}:${videoId}:${itag}`;
-}
-
-let mediaOwner = "guest";
-
-export function setMediaCacheOwner(ownerId: string) {
-  mediaOwner = ownerId || "guest";
-}
-
-export function mediaCacheOwner(): string {
-  return mediaOwner;
 }
 
 
@@ -158,7 +151,7 @@ export async function putCachedMedia(opts: {
     );
     const record: CachedMedia = {
       key: cacheKey(opts.videoId, opts.itag),
-      owner: mediaOwner,
+      owner: mediaCacheOwner(),
       videoId: opts.videoId,
       itag: opts.itag,
       filename: opts.filename,
@@ -224,7 +217,7 @@ export async function getCachedMedia(videoId: string, itag: number): Promise<Cac
   }
 }
 
-function ownsRow(row: CachedMedia, owner = mediaOwner): boolean {
+function ownsRow(row: CachedMedia, owner = mediaCacheOwner()): boolean {
   if (row.owner) return row.owner === owner;
   return row.key.startsWith(`${owner}:`);
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Bell, Loader2, Plus, RefreshCw, Trash2, X } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { youtubeWatchUrl } from "@/lib/youtube";

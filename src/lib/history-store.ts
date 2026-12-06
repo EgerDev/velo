@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { VideoPreset } from "@/lib/youtube";
-import { setMediaCacheOwner } from "./media-cache.ts";
-import { useHarStore } from "./har-store.ts";
+import { setMediaCacheOwner } from "./media-cache-owner.ts";
 
 export type HistoryItem = {
   id: string;
@@ -310,21 +309,6 @@ export function useHistoryHydrated(): boolean {
 export function isolateBrowserSession(ownerId: string) {
   useHistoryStore.getState().adoptOwner(ownerId);
   setMediaCacheOwner(ownerId);
-}
-
-/** Bind Recent + media copies to the signed-in person. Never mix accounts. */
-export function useAccountScope(userId: string | null | undefined, isPending: boolean) {
-  const adoptOwner = useHistoryStore((state) => state.adoptOwner);
-  const prev = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (isPending) return;
-    const owner = accountOwnerId(userId);
-    if (prev.current && prev.current !== owner) useHarStore.getState().clear();
-    prev.current = owner;
-    isolateBrowserSession(owner);
-    adoptOwner(owner);
-  }, [userId, isPending, adoptOwner]);
 }
 
 export function presetSummary(preset: VideoPreset): string {

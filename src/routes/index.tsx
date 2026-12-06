@@ -1,6 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
 import type { ViewMode } from "@/lib/view-mode";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { HomeLayout } from "@/components/home-layout";
@@ -8,7 +7,8 @@ import { HomeModes } from "@/components/home-modes";
 import { HomeSingle, type FallbackPrompt } from "@/components/home-single";
 import { parseVideoId, pickBestPreset, type ResolvedVideo, type VideoPreset } from "@/lib/youtube";
 import { type DownloadProgress, type OfferedFile } from "@/lib/download-client";
-import { useAccountScope, useHistoryHydrated, useHistoryStore, type HistoryItem } from "@/lib/history-store";
+import { useHistoryHydrated, useHistoryStore, type HistoryItem } from "@/lib/history-store";
+import { useAccountScope } from "@/lib/use-account-scope";
 import { MODE_TABS } from "@/components/mode-tabs";
 import { anyBehind } from "@/lib/tool-versions";
 import { useToolsBadge } from "@/lib/use-tools-badge";

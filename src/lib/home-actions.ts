@@ -1,15 +1,20 @@
-import { toast } from "sonner";
+import { toast } from "@/lib/lazy-toast";
 import type { MutableRefObject } from "react";
 import { parsePlaylistId, parseVideoId, pickMuxedFallback, pickBestPreset, type ResolvedVideo, type VideoPreset } from "@/lib/youtube";
-import { resolvePlaylist, resolveVideo, searchVideos } from "@/lib/resolve-video";
-import { downloadPresetFile, type DownloadProgress } from "@/lib/download-client";
+import type { DownloadProgress } from "@/lib/download-client";
 import { beginBuilderSave, discardPendingSave, saveMediaBlob } from "@/lib/builder-save";
-import { persistStorage } from "@/lib/media-cache";
 import { classifyDownloadError, downloadHint, isUserAbort, shouldEscalateSave } from "@/lib/download-error";
 import { GUEST } from "@/lib/guest-copy";
 import type { ResultsView } from "@/lib/home-draft";
 import type { FallbackPrompt } from "@/components/home-single";
 import type { HistoryItem } from "@/lib/history-store";
+
+let resolveService: Promise<typeof import("@/lib/resolve-video")> | null = null;
+
+function loadResolveService() {
+  resolveService ??= import("@/lib/resolve-video");
+  return resolveService;
+}
 
 export async function lookupVideo(opts: {
   raw: string | undefined;
@@ -52,6 +57,7 @@ export async function lookupVideo(opts: {
   const playlistId = parsePlaylistId(trimmed);
   try {
     if (id) {
+      const { resolveVideo } = await loadResolveService();
       const result = await resolveVideo({ data: { url: trimmed } });
       if (requestId !== opts.requestRef.current) return;
       opts.applyVideo(result);
@@ -60,12 +66,14 @@ export async function lookupVideo(opts: {
       return;
     }
     if (playlistId) {
+      const { resolvePlaylist } = await loadResolveService();
       const playlist = await resolvePlaylist({ data: { url: trimmed } });
       if (requestId !== opts.requestRef.current) return;
       opts.setResults({ kind: "playlist", playlist });
       opts.setStatus("idle");
       return;
     }
+    const { searchVideos } = await loadResolveService();
     const items = await searchVideos({ data: { query: trimmed } });
     if (requestId !== opts.requestRef.current) return;
     if (items.length === 0) {
@@ -113,12 +121,15 @@ export async function runHomeDownload(opts: {
   const onProgress = (next: DownloadProgress) => {
     if (!settled && opts.abortRef.current === abort) opts.setProgress(next);
   };
-  void persistStorage();
+  void import("@/lib/media-cache")
+    .then(({ persistStorage }) => persistStorage())
+    .catch(() => undefined);
   opts.setDownloading(true);
   opts.setFallbackPrompt(null);
   opts.setProgress({ label: "Starting download", percent: 4 });
   try {
     if (!opts.preset.id.startsWith("fmt-")) opts.rememberPreset(opts.preset.id);
+    const { downloadPresetFile } = await import("@/lib/download-client");
     const saved = await downloadPresetFile({
       videoId: opts.target.id,
       title: opts.target.title,
@@ -192,8 +203,8 @@ export async function redownloadHistoryItem(opts: {
   const abort = new AbortController();
   opts.abortRef.current = abort;
   const pendingSave = beginBuilderSave(`${opts.item.title}.${opts.item.lastExt || "mp4"}`);
+  const { getCachedMedia, persistStorage, planRecentSave } = await import("@/lib/media-cache");
   void persistStorage();
-  const { getCachedMedia, planRecentSave } = await import("@/lib/media-cache");
   const cached = await getCachedMedia(opts.item.id, opts.item.lastItag);
   const plan = planRecentSave(Boolean(cached));
   if (plan.action === "local" && cached) {
@@ -216,6 +227,7 @@ export async function redownloadHistoryItem(opts: {
   opts.setProgress({ label: plan.label, percent: 8 });
   toast.message("No local copy — fetching from YouTube again");
   try {
+    const { resolveVideo } = await loadResolveService();
     const result = await resolveVideo({ data: { url: opts.item.url } });
     opts.applyVideo(result, opts.item.lastItag);
     const preset =
