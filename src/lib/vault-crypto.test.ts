@@ -18,6 +18,7 @@ const ORIGINAL_KEY = process.env.VELO_VAULT_KEY;
 const ORIGINAL_AUTH_SECRET = process.env.BETTER_AUTH_SECRET;
 const ORIGINAL_PREVIOUS_KEY = process.env.VELO_VAULT_KEY_PREVIOUS;
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
+const ORIGINAL_DATABASE_URL = process.env.DATABASE_URL;
 after(() => {
   if (ORIGINAL_KEY === undefined) delete process.env.VELO_VAULT_KEY;
   else process.env.VELO_VAULT_KEY = ORIGINAL_KEY;
@@ -27,6 +28,8 @@ after(() => {
   else process.env.VELO_VAULT_KEY_PREVIOUS = ORIGINAL_PREVIOUS_KEY;
   if (ORIGINAL_NODE_ENV === undefined) delete process.env.NODE_ENV;
   else process.env.NODE_ENV = ORIGINAL_NODE_ENV;
+  if (ORIGINAL_DATABASE_URL === undefined) delete process.env.DATABASE_URL;
+  else process.env.DATABASE_URL = ORIGINAL_DATABASE_URL;
 });
 
 test("proxy credentials are encrypted even when the cookie vault key is unset", () => {
@@ -131,14 +134,38 @@ test("decrypting under a different key than the one that encrypted throws", () =
   assert.throws(() => decryptCookies(stored));
 });
 
-test("without VELO_VAULT_KEY plaintext passes through but an envelope refuses", () => {
-  process.env.VELO_VAULT_KEY = "temp";
-  const envelope = encryptCookies(JAR);
+test("without VELO_VAULT_KEY on an embedded database the jar is still encrypted with a process-stable key", () => {
   delete process.env.VELO_VAULT_KEY;
-  assert.equal(encryptCookies(JAR), JAR);
+  delete process.env.NODE_ENV; // embedded PGLite preview / local dev
+  const first = encryptCookies(JAR);
+  const second = encryptCookies(JAR);
+  // No plaintext jar reaches the store in any mode, and two writes in the same
+  // process decrypt with the same key (HMR module re-eval keeps globalThis).
+  assert.ok(first.startsWith("v1:gcm:"));
+  assert.equal(decryptCookies(first), JAR);
+  assert.equal(decryptCookies(second), JAR);
+  const envelope = encryptCookies(JAR);
+  assert.equal(decryptCookies(envelope), JAR);
+  // Never leaks jar fragments.
+  assert.ok(!envelope.includes("test-sid-value"));
+});
+
+test("without VELO_VAULT_KEY a shared database refuses to store cookies in EVERY environment", () => {
+  delete process.env.VELO_VAULT_KEY;
+  delete process.env.BETTER_AUTH_SECRET;
+  process.env.DATABASE_URL = "postgres://shared-neon.example/db";
+  // A process-local random key would make the saved envelope unreadable for
+  // every OTHER process sharing that database — including a restarted dev
+  // server — so the stable-key requirement does not depend on NODE_ENV
+  // (Devin PR-review P2).
+  process.env.NODE_ENV = "production";
+  assert.throws(() => encryptCookies(JAR), /VELO_VAULT_KEY/);
+  process.env.NODE_ENV = "development";
+  assert.throws(() => encryptCookies(JAR), /VELO_VAULT_KEY/);
+  delete process.env.NODE_ENV; // CI / test runners with a real database too
+  assert.throws(() => encryptCookies(JAR), /VELO_VAULT_KEY/);
+  // Readability of legacy plaintext rows is unaffected by the write-side gate.
   assert.equal(decryptCookies(JAR), JAR);
-  // An envelope can never be a jar without its key — a lost key must be loud.
-  assert.throws(() => decryptCookies(envelope), /VELO_VAULT_KEY/);
 });
 
 test("legacy plaintext rows (no envelope prefix) decrypt to themselves regardless of key", () => {

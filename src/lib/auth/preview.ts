@@ -13,11 +13,24 @@
  * These MUST equal the broker's `GROK_PREVIEW_CLIENT_ID` /
  * `GROK_PREVIEW_CLIENT_SECRET` (set in the broker's Vercel env; the broker stores
  * only the secret's `base64url(SHA-256)` hash). This is a dedicated, low-privilege
- * client (preview-only, `*.grok-sandbox.com`) — rotate it by regenerating the
- * broker env var and this constant together.
+ * client (preview-only, `*.grok-sandbox.com`).
+ *
+ * SECURITY (audit finding): this is a SHARED, repo-committed dev credential.
+ * Rotation/deployment credentials can be injected per deploy WITHOUT a source
+ * edit via `GROK_PREVIEW_CLIENT_ID` / `GROK_PREVIEW_CLIENT_SECRET`; the broker
+ * stores only its hash, so a full remediation (compromising the current value)
+ * requires rotating the broker env var together with the injected value. Deploy
+ * environments that inject per-app `GROK_AUTH_*` never read these constants.
  */
-export const PREVIEW_CLIENT_ID = "grok_preview";
+function previewEnv(key: string): string | undefined {
+  const value = process.env[key]?.trim();
+  return value ? value : undefined;
+}
+
+export const PREVIEW_CLIENT_ID =
+  previewEnv("GROK_PREVIEW_CLIENT_ID") ?? "grok_preview";
 export const PREVIEW_CLIENT_SECRET =
+  previewEnv("GROK_PREVIEW_CLIENT_SECRET") ??
   "8bcdb7fc5a33874ad933ca568918d5790388a0795e44c4d1dea691f801b17ec5";
 
 /** The shared auth broker issuer (OIDC discovery lives under it). */

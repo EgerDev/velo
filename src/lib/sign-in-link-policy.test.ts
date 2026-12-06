@@ -53,6 +53,21 @@ test("an explicit opt-in re-opens it on a configured deployment", () => {
   assert.equal(signInLinkDenial("anyone@example.com", available), null);
 });
 
+test("a production deployment with auth unconfigured stays closed unless explicitly opened", () => {
+  // A deployed app without the platform injections (no OAuth env, DATABASE_URL
+  // set) must not boot with the takeover primitive on. Local dev keeps the
+  // default-open behavior by passing production: false (or omitting it).
+  const available = signInLinkAvailability({ authConfigured: false, production: true });
+  assert.equal(available.enabled, false);
+  assert.match(signInLinkDenial("anyone@example.com", available) ?? "", /can’t send email/);
+});
+
+test("an explicit opt-in re-opens it even in production", () => {
+  const available = signInLinkAvailability({ authConfigured: true, override: "true", production: true });
+  assert.equal(available.enabled, true);
+  assert.equal(signInLinkDenial("anyone@example.com", available), null);
+});
+
 test("parseEmailAllowlist tolerates spacing, case, and empty entries", () => {
   assert.deepEqual(parseEmailAllowlist(" A@b.com ,, c@D.com,"), ["a@b.com", "c@d.com"]);
   assert.deepEqual(parseEmailAllowlist(""), []);

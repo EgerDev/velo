@@ -4,13 +4,13 @@
  * client can import it; this module must never be imported client-side.
  */
 
-import type { ProxyCapability, ProxyId } from "./proxy-operations";
+import type { ProxyCapability, ProxyId } from "./proxy-operations.ts";
 import {
   createUserProxyCompatibilityFacade,
   type CompatibilityProxyRow,
   type ProxySecretLease,
-} from "./user-proxy-compatibility.server";
-import { assertProxyVaultReady, fingerprintSecret } from "./vault-crypto";
+} from "./user-proxy-compatibility.server.ts";
+import { assertProxyVaultReady, fingerprintSecret } from "./vault-crypto.ts";
 
 export type StoredProxy = CompatibilityProxyRow;
 
@@ -58,6 +58,34 @@ export async function activeUserProxy(capability: ProxyCapability = "ytdlp"): Pr
   return (await userProxyLadder(capability))[0] ?? null;
 }
 
+let warnedRoutingDegraded = false;
+
+/**
+ * The routing-side ladder: when the proxy ROUTE REPOSITORY is unreachable, a
+ * fetch must degrade to a direct hop instead of failing — a database outage
+ * must not take every YouTube lookup/download with it (user-facing proxy
+ * mutations still surface the real error through `userProxyLadder`).
+ */
+async function resolveRoutingLadder(
+  provider: (capability: ProxyCapability) => Promise<readonly ProxySecretLease[]>,
+  capability: ProxyCapability,
+): Promise<readonly ProxySecretLease[]> {
+  try {
+    return await provider(capability);
+  } catch (error) {
+    if (!(error instanceof ProxyRepositoryUnavailableError)) throw error;
+    if (!warnedRoutingDegraded) {
+      warnedRoutingDegraded = true;
+      console.warn("[proxy-routing] route repository unavailable — egress falls back to direct");
+    }
+    return [];
+  }
+}
+
+export async function userProxyLadderSafe(capability: ProxyCapability): Promise<readonly ProxySecretLease[]> {
+  return resolveRoutingLadder(userProxyLadder, capability);
+}
+
 export async function userProxyById(id: ProxyId): Promise<ProxySecretLease | null> {
   return createUserProxyCompatibilityFacade(await repository()).byId(id);
 }
@@ -69,8 +97,9 @@ export async function userProxyById(id: ProxyId): Promise<ProxySecretLease | nul
 export async function proxiedFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
+  ladderProvider: (capability: ProxyCapability) => Promise<readonly ProxySecretLease[]> = userProxyLadder,
 ): Promise<Response> {
-  const ladder = await userProxyLadder("metadata");
+  const ladder = await resolveRoutingLadder(ladderProvider, "metadata");
   if (ladder.length === 0) return fetch(input, init);
   const [{ fetchWithHttpProxy }, { attemptSelectedRoutes }] = await Promise.all([
     import("@/lib/proxy-fetch.server"), import("./proxy-selector.server"),

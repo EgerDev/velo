@@ -49,7 +49,7 @@ export const Route = createFileRoute("/api/feed")({
         // Resolving a raw @handle/vanity fetches a YouTube page server-side, so
         // gate the route on the cheap per-IP backstop before any upstream work.
         const { metadataBackstopResponse } = await import("@/lib/guest-limit.server");
-        const limited = metadataBackstopResponse(request);
+        const limited = await metadataBackstopResponse(request);
         if (limited) return limited;
 
         let channelId = CHANNEL_ID_RE.test(directId) ? directId : "";

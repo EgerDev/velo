@@ -1,5 +1,4 @@
 import type { ProxyId } from "./proxy-operations.ts";
-import { attemptSelectedRoutes } from "./proxy-selector.server.ts";
 import type { ProxyProtocol } from "./user-proxy-parse.ts";
 
 export type YtdlpMetadataRoute = {
@@ -16,6 +15,10 @@ export async function attemptYtdlpMetadataLadder<Result>(
   attemptFree: () => Promise<Result>,
   usable: (result: Result) => boolean,
 ): Promise<Result | null> {
+  // proxy-selector.server.ts is server-only; this module stays importable from
+  // shared code, so the edge is a dynamic import resolved at call time (same
+  // pattern as the createServerFn handlers).
+  const { attemptSelectedRoutes } = await import("./proxy-selector.server.ts");
   const selected = [
     ...userRoutes.map((route) => ({ kind: "proxy", id: route.id, protocol: route.protocol, trusted: true } as const)),
     { kind: "free_socks", url: "pool", trusted: false } as const,
