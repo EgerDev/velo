@@ -1,7 +1,9 @@
 import { fetch as undiciFetch, ProxyAgent } from "undici";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { isForbiddenAddress, ProxyTransportError, resolveProxyEndpoint } from "./proxy-transport.server.ts";
+import { isForbiddenAddress, pinnedProxyUri, ProxyTransportError, resolveProxyEndpoint } from "./proxy-transport.server.ts";
+
+export { pinnedProxyUri } from "./proxy-transport.server.ts";
 
 const agents = new Map<string, ProxyAgent>();
 const YOUTUBE_TARGET_SUFFIXES = ["youtube.com", "googlevideo.com", "ytimg.com", "ggpht.com", "googleusercontent.com"] as const;
@@ -12,11 +14,6 @@ export async function closeProxyFetchAgents(): Promise<void> {
   await Promise.all(closing);
 }
 
-export function pinnedProxyUri(proxyUrl: string, address: string): string {
-  const pinned = new URL(proxyUrl);
-  pinned.hostname = isIP(address) === 6 ? `[${address}]` : address;
-  return pinned.toString();
-}
 
 function agentFor(proxyUrl: string, address: string, servername: string): ProxyAgent | null {
   const protocol = new URL(proxyUrl).protocol;

@@ -45,6 +45,16 @@ export type BulkExtractionResult = {
   totalUnique: number;
 };
 
+/** Status for a user-aborted bulk save. Picker cancellation must not be
+ * rediscovered as `ready` by the running queue, or the picker immediately
+ * reopens; a queue pause remains resumable. */
+export function bulkAbortStatus(opts: {
+  readonly pickerCancelled: boolean;
+  readonly signal?: AbortSignal;
+}): "ready" | "skipped" {
+  return opts.pickerCancelled && !opts.signal?.aborted ? "skipped" : "ready";
+}
+
 /**
  * Parses freeform text, multi-line pastes, CSVs, or JSON and extracts unique YouTube Video and Playlist IDs.
  */
@@ -283,6 +293,7 @@ export function calculateQueueStats(items: BulkItem[]) {
   const downloading = items.filter((i) => i.status === "downloading").length;
   const pending = items.filter((i) => i.status === "pending" || i.status === "resolving").length;
   const ready = items.filter((i) => i.status === "ready").length;
+  const skipped = items.filter((i) => i.status === "skipped").length;
 
   const totalProgress =
     total > 0
@@ -302,7 +313,8 @@ export function calculateQueueStats(items: BulkItem[]) {
     downloading,
     pending,
     ready,
+    skipped,
     totalProgress,
-    isAllDone: total > 0 && completed + failed === total,
+    isAllDone: total > 0 && completed + failed + skipped === total,
   };
 }

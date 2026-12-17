@@ -77,6 +77,8 @@ export interface UserProxyRepository {
   add(normalizedUrl: string): Promise<AddProxyResult>;
   list(): Promise<readonly SafeProxyView[]>;
   withSecret<Result>(id: ProxyId, consume: (url: string) => Promise<Result>): Promise<Result | null>;
+  /** Operator-started validation may retest an enabled route held out of automatic routing. */
+  withSecretForValidation<Result>(id: ProxyId, consume: (url: string) => Promise<Result>): Promise<Result | null>;
   delete(id: ProxyId): Promise<void>;
   reorder(ids: readonly ProxyId[]): Promise<void>;
   setEnabled(id: ProxyId, enabled: boolean): Promise<void>;
@@ -242,8 +244,10 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
           prepared.push({ row, plaintext: decrypted.plaintext, fingerprint, previous: decrypted.key === "previous", winner });
         } catch (error) {
           if (!isProxyConfigurationError(error)) throw error;
-          const code = error instanceof ProxyVaultKeyError ? "key_unstable" : "credential_undecryptable";
-          await transaction.query("update velo_proxy set enabled=false,eligible=false,verdict='misconfigured',last_error_code=$1 where id=$2", [code, row.id]);
+          // A missing/unstable vault key is temporary operator state. The safe
+          // list view already masks and withholds the row while it cannot be
+          // decrypted, but writing enabled=false here would strand the route
+          // after the key is restored.
         }
       }
       const changes = prepared.some(({ row, fingerprint, previous, winner }) => previous || !winner || row.credential_fingerprint !== fingerprint);
@@ -317,6 +321,14 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
       // already ran it, and this query never consults fingerprints — skipping
       // it keeps a proxied fetch to one row read.
       const result = await database.query<{ url_encrypted: string }>("select url_encrypted from velo_proxy where id=$1 and enabled and eligible", [id]);
+      const stored = result.rows[0]?.url_encrypted;
+      if (stored === undefined) return null;
+      let plaintext: string;
+      try { plaintext = decryptSecret(stored).plaintext; } catch (error) { if (isProxyConfigurationError(error)) return null; throw error; }
+      return consume(plaintext);
+    },
+    withSecretForValidation: async (id, consume) => {
+      const result = await database.query<{ url_encrypted: string }>("select url_encrypted from velo_proxy where id=$1 and enabled", [id]);
       const stored = result.rows[0]?.url_encrypted;
       if (stored === undefined) return null;
       let plaintext: string;

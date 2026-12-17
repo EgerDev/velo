@@ -243,11 +243,11 @@ test("Given an encrypted production row without a stable key, When listed, Then 
   assert.match(serialized, /misconfigured/);
   assert.equal(serialized.includes("sentinel-one"), false);
   assert.equal(serialized.includes("127.0.0.1"), false);
-  const state = await database.query<{ last_error_code: string | null }>(
-    "select last_error_code from velo_proxy where id=$1",
+  const state = await database.query<{ enabled: boolean; eligible: boolean; last_error_code: string | null }>(
+    "select enabled,eligible,last_error_code from velo_proxy where id=$1",
     [added.id],
   );
-  assert.deepEqual(state.rows, [{ last_error_code: "key_unstable" }]);
+  assert.deepEqual(state.rows, [{ enabled: true, eligible: true, last_error_code: null }]);
 });
 
 test("Given compatibility rows seeded with credentials, When recursively serialized, Then no URL or credentials escape", async () => {
@@ -446,4 +446,36 @@ test("Given the vault key is missing in production, When a proxy is added, Then 
     if (original.databaseUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = original.databaseUrl;
   }
+});
+
+test("Given a missing vault key, When routes are listed, Then saved enablement survives key restoration", async () => {
+  const { database, repository } = await fixture();
+  const added = await repository.add(FIRST);
+  assert.equal(added.kind, "added");
+  if (added.kind !== "added") return;
+
+  const key = process.env.VELO_VAULT_KEY;
+  const nodeEnv = process.env.NODE_ENV;
+  delete process.env.VELO_VAULT_KEY;
+  delete process.env.BETTER_AUTH_SECRET;
+  process.env.NODE_ENV = "production";
+  try {
+    const unavailable = await repository.list();
+    assert.equal(unavailable[0]?.verdict, "misconfigured");
+  } finally {
+    process.env.VELO_VAULT_KEY = "repository-test-key";
+    process.env.NODE_ENV = "test";
+    if (key === undefined) delete process.env.VELO_VAULT_KEY;
+    else process.env.VELO_VAULT_KEY = key;
+    if (nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = nodeEnv;
+  }
+
+  const stored = await database.query<{ enabled: boolean; eligible: boolean }>(
+    "select enabled,eligible from velo_proxy where id=$1",
+    [added.id],
+  );
+  assert.deepEqual(stored.rows, [{ enabled: true, eligible: true }]);
+  repository.invalidateListCache();
+  assert.equal(await repository.withSecret(added.id, async (url) => url), new URL(FIRST).toString());
 });

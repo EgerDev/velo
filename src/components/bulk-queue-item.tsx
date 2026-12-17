@@ -81,6 +81,8 @@ export function BulkQueueItem(props: {
               <Loader2 className="size-3 animate-spin" />
               Checking...
             </span>
+          ) : item.status === "skipped" ? (
+            <span className="text-xs text-subtle font-mono">Skipped</span>
           ) : (
             <span className="text-xs text-subtle font-mono">Ready</span>
           )}

@@ -243,3 +243,26 @@ test("Cancelling between batches persists a terminal status and prevents resume"
   assert.equal(await runs.resume("run", validate), undefined);
   assert.equal((await database.query("select id from velo_proxy_validation_run where id='run' and completed_at is not null")).rows.length, 1);
 });
+
+test("A misconfigured ineligible route can be retested and recovered by consecutive full passes", async (context) => {
+  const { database, repository, runs } = await databaseFixture(context, ["held"]);
+  const [seed] = await repository.list();
+  await database.query("update velo_proxy set eligible=false,verdict='misconfigured' where id=$1", [seed.id]);
+  repository.invalidateListCache();
+  const [route] = await repository.list();
+  assert.equal(route.eligible, false);
+  assert.equal(route.verdict, "misconfigured");
+
+  let attempts = 0;
+  const pass = async () => { attempts += 1; return healthy; };
+  const first = await runs.start([route], pass, 1);
+  assert.equal(attempts, 1);
+  assert.equal(first.failed, 0);
+  const afterFirst = await database.query<{ eligible: boolean; verdict: string }>("select eligible,verdict from velo_proxy where id=$1", [route.id]);
+  assert.deepEqual(afterFirst.rows, [{ eligible: false, verdict: "healthy" }]);
+
+  await runs.start([route], pass, 1);
+  assert.equal(attempts, 2);
+  const afterSecond = await database.query<{ eligible: boolean; verdict: string }>("select eligible,verdict from velo_proxy where id=$1", [route.id]);
+  assert.deepEqual(afterSecond.rows, [{ eligible: true, verdict: "healthy" }]);
+});

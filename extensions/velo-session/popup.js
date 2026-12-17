@@ -1,4 +1,4 @@
-import { DEFAULT_VELO_ORIGIN, originOf, pickVeloTab } from "./target.mjs";
+import { DEFAULT_VELO_ORIGIN, hostPatternOf, injectVeloSessionMessage, originOf, pickVeloTab } from "./target.mjs";
 
 const statusEl = document.getElementById("status");
 const originEl = document.getElementById("origin");
@@ -38,23 +38,49 @@ async function configuredOrigin() {
   }
 }
 
-async function sendToVelo(netscape) {
-  const origin = await configuredOrigin();
+async function ensureOriginAccess(origin) {
+  const pattern = hostPatternOf(origin);
+  if (!pattern || !chrome.scripting?.executeScript || !chrome.permissions?.request) return;
+  if (chrome.permissions.contains && await chrome.permissions.contains({ origins: [pattern] })) return;
+  const granted = await chrome.permissions.request({ origins: [pattern] });
+  if (!granted) throw new Error(`Allow access to ${origin}, then click Send again.`);
+}
+
+async function sendToVelo(netscape, origin) {
   const [focused] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const tabs = await chrome.tabs.query({});
   const target = pickVeloTab(tabs, origin, focused?.id);
   if (!target?.id) throw new Error(`Open ${origin} first, then click Send.`);
-  await chrome.tabs.sendMessage(target.id, { type: "velo-inject-session", netscape });
+  const payload = { type: "velo-inject-session", origin, netscape };
+  if (chrome.scripting?.executeScript) {
+    let frames;
+    try {
+      frames = await chrome.scripting.executeScript({
+        target: { tabId: target.id },
+        func: injectVeloSessionMessage,
+        args: [payload],
+      });
+    } catch {
+      throw new Error(`Allow access to ${origin}, then click Send again.`);
+    }
+    const result = frames?.find((frame) => frame.result)?.result;
+    if (!result?.ok) throw new Error(`The open Velo tab at ${origin} refused the session.`);
+    return origin;
+  }
+  const response = await chrome.tabs.sendMessage(target.id, payload);
+  if (response?.ok === false) throw new Error(`The open Velo tab at ${origin} refused the session.`);
   return origin;
 }
 
 void loadOriginField();
 
 document.getElementById("send").addEventListener("click", async () => {
-  setStatus("Extracting…");
   try {
+    const origin = await configuredOrigin();
+    await ensureOriginAccess(origin);
+    setStatus("Extracting…");
     const session = await extract();
-    const origin = await sendToVelo(session.netscape);
+    await sendToVelo(session.netscape, origin);
     setStatus(`Sent ${session.count} tokens to ${origin}.`);
   } catch (err) {
     setStatus(err instanceof Error ? err.message : "Send failed.");
@@ -70,7 +96,7 @@ document.getElementById("har").addEventListener("click", async () => {
     const url = `data:application/json;charset=utf-8,${encodeURIComponent(response.har)}`;
     await chrome.downloads.download({ url, filename: "youtube-session.har", saveAs: true });
     try {
-      await sendToVelo(`Cookie: ${response.header}`);
+      await sendToVelo(`Cookie: ${response.header}`, await configuredOrigin());
     } catch {
       /* Velo tab optional for HAR download */
     }

@@ -1,5 +1,9 @@
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type !== "velo-inject-session") return undefined;
+  if (message.origin !== window.location.origin) {
+    sendResponse({ ok: false, error: "origin-mismatch" });
+    return true;
+  }
   window.postMessage(
     {
       source: "velo-extension",
@@ -8,7 +12,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       header: message.header,
       count: message.count,
     },
-    window.location.origin,
+    message.origin,
   );
   sendResponse({ ok: true });
   return true;

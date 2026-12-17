@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  bulkAbortStatus,
   calculateQueueStats,
   createBulkItems,
   exportBatchJson,
@@ -248,5 +249,15 @@ describe("extractYoutubeLinks on a huge one-line paste", () => {
     const result = extractYoutubeLinks(text);
     assert.ok(performance.now() - started < 1000, "extraction must not go quadratic");
     assert.equal(result.playlistIds.length, 20000);
+  });
+});
+
+describe("bulkAbortStatus", () => {
+  it("does not requeue a save picker the user cancelled, while queue pauses stay resumable", () => {
+    assert.equal(bulkAbortStatus({ pickerCancelled: true }), "skipped");
+    const signal = new AbortController();
+    signal.abort();
+    assert.equal(bulkAbortStatus({ pickerCancelled: true, signal: signal.signal }), "ready");
+    assert.equal(bulkAbortStatus({ pickerCancelled: false }), "ready");
   });
 });

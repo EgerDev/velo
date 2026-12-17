@@ -3,7 +3,15 @@
   "name": "Velo YouTube Session",
   "version": "1.1.1",
   "description": "Extract YouTube HttpOnly cookies, capture live HAR cookie headers, and send them to Velo.",
-  "permissions": ["cookies", "tabs", "clipboardWrite", "downloads", "webRequest", "storage"],
+  "permissions": [
+    "cookies",
+    "tabs",
+    "clipboardWrite",
+    "downloads",
+    "webRequest",
+    "storage",
+    "scripting"
+  ],
   "host_permissions": [
     "*://*.youtube.com/*",
     "*://*.youtube-nocookie.com/*",
@@ -26,7 +34,9 @@
   },
   "background": {
     "service_worker": "background.js",
-    "scripts": ["background.js"]
+    "scripts": [
+      "background.js"
+    ]
   },
   "content_scripts": [
     {
@@ -38,7 +48,9 @@
         "https://grok.me/*",
         "https://*.grok.me/*"
       ],
-      "js": ["content.js"],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ],
@@ -52,5 +64,9 @@
       "id": "velo-session@velo.app",
       "strict_min_version": "121.0"
     }
-  }
+  },
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ]
 }

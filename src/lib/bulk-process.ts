@@ -3,7 +3,7 @@ import { downloadPresetFile, type DownloadProgress } from "@/lib/download-client
 import { isUserAbort } from "@/lib/download-error";
 import { beginBuilderSave, discardPendingSave } from "@/lib/builder-save";
 import { pickBestPreset, type VideoPreset } from "@/lib/youtube";
-import type { BulkItem } from "@/lib/bulk-download";
+import { bulkAbortStatus, type BulkItem } from "@/lib/bulk-download";
 import { mediaCacheScope, type MediaCacheScope } from "@/lib/media-cache-owner";
 import { useHistoryStore } from "@/lib/history-store";
 
@@ -95,7 +95,11 @@ export async function processBulkItem(opts: {
   } catch (err) {
     if (!wrote) void discardPendingSave(pendingSave);
     if (isUserAbort(err, opts.signal)) {
-      mutate((prev) => prev.map((i) => (i.id === item.id ? { ...i, status: "ready", progress: 0 } : i)));
+      const status = bulkAbortStatus({
+        pickerCancelled: pendingSave?.pickerCancelled() === true,
+        signal: opts.signal,
+      });
+      mutate((prev) => prev.map((i) => (i.id === item.id ? { ...i, status, progress: 0 } : i)));
       return;
     }
     const errMsg = err instanceof Error ? err.message : "Download failed.";

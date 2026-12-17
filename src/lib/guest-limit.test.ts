@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { applyTake } from "./quota-math.ts";
 import { GUEST_PLAN } from "./guest-limit.server.ts";
 import {
   IP_PLAN,
@@ -148,4 +149,10 @@ test("signed-in quota keys are unique per person and ignore the shared guest id"
   assert.notEqual(alice.key, guest.key);
   assert.equal(alice.signedIn, true);
   assert.equal(guest.signedIn, false);
+});
+
+test("expanding one playlist leaves exactly enough burst budget for its full 50-video batch", () => {
+  const bucket = { tokens: META_PLAN.capacity, updatedAt: 0, spends: [] };
+  assert.equal(applyTake(bucket, META_PLAN, 1, 0).ok, true);
+  assert.equal(applyTake(bucket, META_PLAN, 50, 1_000).ok, true);
 });

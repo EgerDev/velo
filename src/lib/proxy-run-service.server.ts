@@ -140,7 +140,7 @@ export function createDatabaseRunStore(database: ProxyDatabase, repository: User
     const positions = new Map(routeIds.map((id, index) => [id, index + 1]));
     const lease = [runId, token] as const;
     await runAllProxyChecks(runId, batch, {
-      secret: (id, use) => repository.withSecret(id, use),
+      secret: (id, use) => repository.withSecretForValidation(id, use),
       commit: async (record) => {
         const accepted = await database.transaction(async (transaction) => {
           // Lock the run before writing any dependent rows. Cancellation and lease

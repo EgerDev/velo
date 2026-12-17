@@ -14,6 +14,7 @@ import {
   parseClock,
   parsePlaylistId,
   parseVideoId,
+  formatPublished,
   publishedAtFromInfo,
   isShortVideo,
   detectShort,
@@ -749,5 +750,20 @@ describe("detectShort", () => {
     // No dimensions at all: fall back to the duration guess.
     assert.equal(detectShort({ duration: 30, formats: [{ width: null, height: null }] }), true);
     assert.equal(detectShort({ duration: 120, formats: [] }), false);
+  });
+});
+
+describe("formatPublished", () => {
+  it("renders a microformat calendar day on that day in negative UTC offsets", () => {
+    const previous = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
+      const formatted = formatPublished("2024-03-02T00:00:00.000Z");
+      assert.match(formatted, /(^|\D)2(\D|$)/);
+      assert.doesNotMatch(formatted, /(^|\D)1(\D|$)/);
+    } finally {
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+    }
   });
 });

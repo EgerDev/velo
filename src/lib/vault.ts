@@ -35,6 +35,7 @@ export const loadVault = createServerFn({ method: "GET" })
         update youtube_vault
         set cookies = ${storedCookies}, updated_at = now()
         where user_id = ${context.userId}
+          and cookies = ${vault.cookies}
       `;
     }
     return { ...vault, cookies: opened.plaintext };
@@ -99,6 +100,7 @@ export const validateVaultSession = createServerFn({ method: "POST" })
         update youtube_vault
         set cookies = ${storedCookies}, updated_at = now()
         where user_id = ${context.userId}
+          and cookies = ${vault.cookies}
       `;
     }
     const cookies = opened.plaintext;

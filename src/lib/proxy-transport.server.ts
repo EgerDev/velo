@@ -78,6 +78,30 @@ export function isForbiddenAddress(address: string): boolean {
     /^fe[89ab]/.test(normalized) || normalized.startsWith("ff");
 }
 
+/** Proxy URI whose socket endpoint is the already-validated address. */
+export function pinnedProxyUri(proxyUrl: string, address: string): string {
+  const pinned = new URL(proxyUrl);
+  pinned.hostname = isIP(address) === 6 ? `[${address}]` : address;
+  return pinned.toString();
+}
+
+/**
+ * Resolve and validate a proxy once, returning a URI pinned to that answer.
+ * Processes such as yt-dlp perform their own DNS resolution, so passing the
+ * original hostname would reopen the DNS-rebinding gap this validation closed.
+ */
+export async function resolvePinnedProxyUrl(
+  proxyUrl: string,
+  options: {
+    readonly lookup?: (hostname: string) => Promise<readonly string[]>;
+    readonly allowPrivateProxyForTests?: boolean;
+  } = {},
+): Promise<ProxyOperationResult<string>> {
+  const endpoint = await resolveProxyEndpoint(proxyUrl, options);
+  if (!endpoint.ok) return endpoint;
+  return { ok: true, value: pinnedProxyUri(proxyUrl, endpoint.value.address) };
+}
+
 function parseProxyUrl(raw: string): URL | null {
   if (!URL.canParse(raw)) return null;
   const url = new URL(raw);

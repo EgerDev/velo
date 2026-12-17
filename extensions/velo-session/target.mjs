@@ -12,6 +12,41 @@ export function originOf(raw) {
   }
 }
 
+/** Optional host-permission match pattern for one exact origin. */
+export function hostPatternOf(raw) {
+  const origin = originOf(raw);
+  if (!origin) return null;
+  const url = new URL(origin);
+  return `${url.protocol}//${url.hostname}/*`;
+}
+
+/**
+ * Executed inside the intended Velo tab. Keep this self-contained: extension
+ * `scripting.executeScript` serializes the function, so it cannot close over
+ * module values. The exact origin check happens in the recipient process —
+ * never only in the popup — before cookies enter the page.
+ */
+export function injectVeloSessionMessage(payload) {
+  if (
+    typeof window === "undefined" ||
+    !payload ||
+    payload.origin !== window.location.origin
+  ) {
+    return { ok: false, error: "origin-mismatch" };
+  }
+  window.postMessage(
+    {
+      source: "velo-extension",
+      type: "velo-youtube-cookies",
+      netscape: payload.netscape,
+      header: payload.header,
+      count: payload.count,
+    },
+    payload.origin,
+  );
+  return { ok: true };
+}
+
 /**
  * One tab whose origin is exactly `origin`. The focused window's active tab
  * wins; otherwise the most recently used match. Title is ignored.

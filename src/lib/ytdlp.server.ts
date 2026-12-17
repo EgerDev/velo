@@ -53,12 +53,14 @@ async function runClient(opts: {
   impersonate?: boolean;
   signal?: AbortSignal;
 }): Promise<string> {
+  let processProxy = opts.proxy;
   if (opts.proxy) {
-    const { resolveProxyEndpoint } = await import("@/lib/proxy-transport.server");
-    const resolved = await resolveProxyEndpoint(opts.proxy);
+    const { resolvePinnedProxyUrl } = await import("@/lib/proxy-transport.server");
+    const resolved = await resolvePinnedProxyUrl(opts.proxy);
     if (!resolved.ok) throw new Error(resolved.error.safeMessage);
+    processProxy = resolved.value;
   }
-  const args = ytdlpArgv(opts);
+  const args = ytdlpArgv({ ...opts, proxy: processProxy });
   return withRetry(
     async () => {
       const leftovers = (await readdir(opts.dir)).filter((name) => name.startsWith("media."));
