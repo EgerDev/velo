@@ -120,6 +120,29 @@ test("1080p Save uses the hop that works: 137+140 then Opus then HLS — not sil
   assert.ok(argv.includes("--force-ipv4"));
 });
 
+test("media sections add yt-dlp range-cutting flags only when requested", () => {
+  const base = { dir: "/tmp/x", id: "jNQXAC9IVRw", itag: 22, client: "web_embedded" };
+  const full = ytdlpArgv(base);
+  assert.equal(full.includes("--download-sections"), false);
+  assert.equal(full.includes("--force-keyframes-at-cuts"), false);
+
+  const clipped = ytdlpArgv({ ...base, sections: { start: 15, end: 75 } });
+  assert.equal(clipped[clipped.indexOf("--download-sections") + 1], "*00:15-01:15");
+  assert.ok(clipped.includes("--force-keyframes-at-cuts"));
+});
+
+test("media sections reject inverted, negative, and sub-second ranges", () => {
+  const base = { dir: "/tmp/x", id: "jNQXAC9IVRw", itag: 22, client: "web_embedded" };
+  for (const sections of [
+    { start: 75, end: 15 },
+    { start: -1, end: 15 },
+    { start: 15, end: 15.5 },
+    { start: Number.NaN, end: 15 },
+  ]) {
+    assert.throws(() => ytdlpArgv({ ...base, sections }), /Invalid media section/);
+  }
+});
+
 test("mux/HLS get 180s; 360p direct stays 45s; audio never HLS-stitched", () => {
   assert.equal(ytdlpRunTimeoutMs({ itag: 137 }), 180_000);
   assert.equal(ytdlpRunTimeoutMs({ itag: 18 }), 45_000);

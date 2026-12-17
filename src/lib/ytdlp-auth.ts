@@ -11,6 +11,20 @@
  */
 import { parseCookieImport } from "./cookies.ts";
 import { THROTTLE_FLAGS } from "./throttle.ts";
+import { formatYtdlpSection } from "./time-trimmer.ts";
+
+export type MediaSections = {
+  start: number;
+  end: number;
+};
+
+export function validateMediaSections(sections: MediaSections): MediaSections {
+  const { start, end } = sections;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < 1) {
+    throw new Error("Invalid media section: use a finite start at or after 0 and an end at least one second later.");
+  }
+  return { start, end };
+}
 
 const SESSION_NAMES = /^(SID|HSID|SSID|SAPISID|LOGIN_INFO|__SECURE-1PSID|__SECURE-3PSID)$/i;
 
@@ -310,6 +324,7 @@ export function ytdlpArgv(opts: {
   /** Set for a user-configured proxy: the operator's own hop MAY carry the session. */
   trustedProxy?: boolean;
   impersonate?: boolean;
+  sections?: MediaSections;
 }): string[] {
   const client = resolvePlayerClient(opts.client);
   const args = [
@@ -355,6 +370,16 @@ export function ytdlpArgv(opts: {
     "mp4/mkv",
     "-f",
     ytdlpFormatSelector(opts.itag),
+  );
+  if (opts.sections) {
+    const sections = validateMediaSections(opts.sections);
+    args.push(
+      "--download-sections",
+      formatYtdlpSection(sections.start, sections.end),
+      "--force-keyframes-at-cuts",
+    );
+  }
+  args.push(
     "-o",
     `${opts.dir}/media.%(ext)s`,
     `https://www.youtube.com/watch?v=${opts.id}`,

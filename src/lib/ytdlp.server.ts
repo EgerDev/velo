@@ -13,6 +13,7 @@ import {
   formatYtdlpFailure,
   isAudioItag,
   pythonBin,
+  type MediaSections,
   type YtdlpFailure,
 } from "@/lib/ytdlp-auth";
 import { markSocksDead, markSocksGood, releaseSocks, takeSocks } from "@/lib/socks-pool.server";
@@ -51,6 +52,7 @@ async function runClient(opts: {
   /** Set for a user-configured proxy: it MAY carry the session (cookies). */
   trustedProxy?: boolean;
   impersonate?: boolean;
+  sections?: MediaSections;
   signal?: AbortSignal;
 }): Promise<string> {
   let processProxy = opts.proxy;
@@ -126,6 +128,7 @@ async function muxOne(opts: {
   itag: number;
   cookies?: string;
   pot?: string;
+  sections?: MediaSections;
   signal?: AbortSignal;
 }): Promise<MuxResult> {
   // Before the tmpdir, the client ladder and the SOCKS hops: none of that can
@@ -189,6 +192,7 @@ async function muxOne(opts: {
         proxy,
         trustedProxy,
         impersonate,
+        sections: opts.sections,
         signal: opts.signal,
       });
       const filePath = join(dir, filename);
@@ -338,10 +342,12 @@ export async function downloadWithYtdlp(opts: {
   itag: number;
   cookies?: string;
   pot?: string;
+  sections?: MediaSections;
   signal?: AbortSignal;
 }): Promise<Response> {
   const privateMux = Boolean(opts.cookies?.trim());
-  if (!privateMux) {
+  const uncachedMux = privateMux || Boolean(opts.sections);
+  if (!uncachedMux) {
     const cached = await muxCacheGet(opts.id, opts.itag);
     if (cached) {
       if (opts.signal?.aborted) throw new Error("aborted");
@@ -350,15 +356,15 @@ export async function downloadWithYtdlp(opts: {
   }
 
   const runMux = async () => {
-    const release = await acquireYtdlpSlot(privateMux ? opts.signal : undefined);
+    const release = await acquireYtdlpSlot(uncachedMux ? opts.signal : undefined);
     try {
-      return await muxOne({ ...opts, signal: privateMux ? opts.signal : undefined });
+      return await muxOne({ ...opts, signal: uncachedMux ? opts.signal : undefined });
     } finally {
       release();
     }
   };
 
-  if (privateMux) {
+  if (uncachedMux) {
     const produced = await runMux();
     return mediaFileResponse(
       produced.path,
