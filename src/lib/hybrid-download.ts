@@ -19,6 +19,7 @@ import {
   withTimeout,
 } from "@/lib/hybrid-net";
 import { ytdlpBlob } from "@/lib/hybrid-ytdlp";
+import { withCookies } from "@/lib/metadata-payload";
 
 export type { HybridStep } from "@/lib/hybrid-net";
 
@@ -228,7 +229,7 @@ export async function hybridFetchBlob(opts: {
     attempts.push({
       id: "relay",
       run: async (signal) => {
-        const media = await resolvePlayback({ data: { id: videoId, itag } });
+        const media = await resolvePlayback({ data: withCookies(cookies, { id: videoId, itag }) });
         const urls = [media.directUrl, media.url, fallbackUrl].filter(
           (value, index, all): value is string => Boolean(value) && all.indexOf(value) === index && !isImaUrl(value),
         );

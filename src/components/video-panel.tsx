@@ -113,6 +113,7 @@ function AudioStudioSkeleton() {
 
 type VideoPanelProps = {
   video: ResolvedVideo;
+  signedIn?: boolean;
   selected: VideoPreset | null;
   downloading: boolean;
   progress: DownloadProgress | null;
@@ -285,6 +286,7 @@ export function getResolutionBadge(preset: VideoPreset) {
 
 export function VideoPanel({
   video,
+  signedIn = false,
   selected,
   downloading,
   progress,
@@ -962,6 +964,7 @@ export function VideoPanel({
               <Suspense fallback={<TranscriptSkeleton />}>
                 <TranscriptViewer
                   videoId={video.id}
+                  signedIn={signedIn}
                   videoTitle={video.title}
                   captions={video.captions}
                   onSeek={(seconds) => {
@@ -1281,6 +1284,7 @@ export function VideoPanel({
                   <Suspense fallback={<TranscriptSkeleton />}>
                     <TranscriptViewer
                       videoId={video.id}
+                      signedIn={signedIn}
                       videoTitle={video.title}
                       captions={video.captions}
                       onSeek={(seconds) => {

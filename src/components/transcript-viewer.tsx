@@ -33,9 +33,11 @@ import {
 } from "@/lib/nle-export";
 import type { CaptionTrack } from "@/lib/youtube";
 import { fetchTranscript } from "@/lib/resolve-video";
+import { withMetadataCookies } from "@/lib/metadata-payload";
 
 type TranscriptViewerProps = {
   videoId: string;
+  signedIn?: boolean;
   videoTitle: string;
   captions: CaptionTrack[];
   onSeek?: (seconds: number) => void;
@@ -88,7 +90,7 @@ const NLE_FORMAT_OPTIONS: {
   },
 ];
 
-export function TranscriptViewer({ videoId, videoTitle, captions, onSeek }: TranscriptViewerProps) {
+export function TranscriptViewer({ videoId, signedIn = false, videoTitle, captions, onSeek }: TranscriptViewerProps) {
   const defaultTrack = (tracks: CaptionTrack[]) =>
     tracks.find((c) => c.kind === "manual") ?? tracks[0] ?? null;
   const [selectedTrack, setSelectedTrack] = useState<CaptionTrack | null>(() => defaultTrack(captions));
@@ -143,11 +145,11 @@ export function TranscriptViewer({ videoId, videoTitle, captions, onSeek }: Tran
       setError(null);
       try {
         const res = await fetchTranscript({
-          data: {
+          data: withMetadataCookies(signedIn, {
             id: videoId,
             languageCode: selectedTrack?.languageCode,
             vssId: selectedTrack?.vssId,
-          },
+          }),
         });
         if (!cancelled) {
           setCues(res.cues);
@@ -167,7 +169,7 @@ export function TranscriptViewer({ videoId, videoTitle, captions, onSeek }: Tran
     return () => {
       cancelled = true;
     };
-  }, [videoId, selectedTrack]);
+  }, [videoId, selectedTrack, signedIn]);
 
   // Deferred so typing stays responsive while a multi-thousand-cue list
   // re-filters and re-renders.

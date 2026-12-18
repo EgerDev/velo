@@ -10,6 +10,8 @@ function contentDisposition(title: string, ext: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 import { getClient, getPlayableInfo, type PlayableInfo } from "@/lib/youtube-client.server";
+import type { MetadataSessionOptions } from "@/lib/ytdlp-auth";
+import { sharedMetadataCacheKey } from "@/lib/metadata-cache-policy";
 
 // VTT cache — avoids re-fetching the same caption track from YouTube's
 // timedtext endpoint, which is the primary cause of 429 rate-limiting.
@@ -19,8 +21,14 @@ const VTT_TTL_MS = 15 * 60_000;
 const MAX_VTT_CACHE = 100;
 const vttCache = new Map<string, { vtt: string; expires: number }>();
 
-function vttCacheKey(videoId: string, vssId: string, tlang?: string): string {
-  return tlang ? `${videoId}:${vssId}:${tlang}` : `${videoId}:${vssId}`;
+function vttCacheKey(
+  videoId: string,
+  vssId: string,
+  tlang: string | undefined,
+  session: MetadataSessionOptions | undefined,
+): string | null {
+  const parts = tlang ? ["captions", videoId, vssId, tlang] : ["captions", videoId, vssId];
+  return sharedMetadataCacheKey(parts, session);
 }
 
 function evictVttCache() {
@@ -76,9 +84,10 @@ export async function streamYoutubeCaptions(
   id: string,
   languageCode: string,
   vssId: string,
+  session?: MetadataSessionOptions,
 ): Promise<Response> {
-  const yt = await getClient();
-  const info = await getPlayableInfo(yt, id);
+  const yt = await getClient(session);
+  const info = await getPlayableInfo(yt, id, session);
   const track = info.captions?.caption_tracks?.find(
     (item) => item.language_code === languageCode && item.vss_id === vssId,
   );
@@ -94,8 +103,8 @@ export async function streamYoutubeCaptions(
   };
 
   // --- VTT cache: serve immediately if we already have this track -----------
-  const cacheKey = vttCacheKey(id, vssId);
-  const cached = vttCache.get(cacheKey);
+  const cacheKey = vttCacheKey(id, vssId, undefined, session);
+  const cached = cacheKey ? vttCache.get(cacheKey) : undefined;
   if (cached && cached.expires > Date.now()) {
     return new Response(cached.vtt, { status: 200, headers: responseHeaders });
   }
@@ -106,6 +115,7 @@ export async function streamYoutubeCaptions(
     headers: {
       accept: "text/vtt, text/plain, */*",
       referer: "https://www.youtube.com/",
+      ...(session ? { cookie: session.cookie } : {}),
     },
     signal: AbortSignal.timeout(12_000),
   });
@@ -113,8 +123,10 @@ export async function streamYoutubeCaptions(
   if (upstream.ok && upstream.body) {
     // Read the full body so we can cache it, then return it as a Response.
     const vttText = await upstream.text();
-    evictVttCache();
-    vttCache.set(cacheKey, { vtt: vttText, expires: Date.now() + VTT_TTL_MS });
+    if (cacheKey) {
+      evictVttCache();
+      vttCache.set(cacheKey, { vtt: vttText, expires: Date.now() + VTT_TTL_MS });
+    }
     return new Response(vttText, { status: 200, headers: responseHeaders });
   }
 
@@ -124,8 +136,10 @@ export async function streamYoutubeCaptions(
       const { fetchSubtitlesViaYtdlp } = await import("@/lib/ytdlp.server");
       const vttText = await fetchSubtitlesViaYtdlp({ id, lang: languageCode });
       if (vttText) {
-        evictVttCache();
-        vttCache.set(cacheKey, { vtt: vttText, expires: Date.now() + VTT_TTL_MS });
+        if (cacheKey) {
+          evictVttCache();
+          vttCache.set(cacheKey, { vtt: vttText, expires: Date.now() + VTT_TTL_MS });
+        }
         return new Response(vttText, { status: 200, headers: responseHeaders });
       }
     } catch {
@@ -142,6 +156,7 @@ export async function getTranscriptText(
   languageCode?: string,
   vssId?: string,
   tlang?: string,
+  session?: MetadataSessionOptions,
 ): Promise<{
   videoId: string;
   languageCode: string;
@@ -162,8 +177,8 @@ export async function getTranscriptText(
   totalWords: number;
   readingMinutes: number;
 }> {
-  const yt = await getClient();
-  const info = await getPlayableInfo(yt, id);
+  const yt = await getClient(session);
+  const info = await getPlayableInfo(yt, id, session);
   const tracks = info.captions?.caption_tracks ?? [];
   if (!tracks.length) {
     throw new Error("No captions or transcripts are available for this video.");
@@ -197,8 +212,8 @@ export async function getTranscriptText(
   if (translatedTo) target.searchParams.set("tlang", translatedTo.code);
 
   // --- VTT cache: return immediately if we already have this track ----------
-  const cacheKey = vttCacheKey(id, track.vss_id, translatedTo?.code);
-  const cached = vttCache.get(cacheKey);
+  const cacheKey = vttCacheKey(id, track.vss_id, translatedTo?.code, session);
+  const cached = cacheKey ? vttCache.get(cacheKey) : undefined;
   if (cached && cached.expires > Date.now()) {
     const { parseWebVttIntoCues } = await import("@/lib/transcript");
     const cues = parseWebVttIntoCues(cached.vtt);
@@ -224,6 +239,7 @@ export async function getTranscriptText(
     headers: {
       accept: "text/vtt, text/plain, */*",
       referer: "https://www.youtube.com/",
+      ...(session ? { cookie: session.cookie } : {}),
     },
     signal: AbortSignal.timeout(12_000),
   });
@@ -251,8 +267,10 @@ export async function getTranscriptText(
   }
 
   // --- Cache and return -----------------------------------------------------
-  evictVttCache();
-  vttCache.set(cacheKey, { vtt: vttText, expires: Date.now() + VTT_TTL_MS });
+  if (cacheKey) {
+    evictVttCache();
+    vttCache.set(cacheKey, { vtt: vttText, expires: Date.now() + VTT_TTL_MS });
+  }
 
   const { parseWebVttIntoCues } = await import("@/lib/transcript");
   const cues = parseWebVttIntoCues(vttText);

@@ -147,6 +147,7 @@ function Home() {
   async function lookup(raw?: string) {
     await lookupVideo({
       raw,
+      signedIn,
       urlRef,
       statusRef,
       requestRef,
@@ -198,6 +199,7 @@ function Home() {
   async function redownloadHistory(item: HistoryItem) {
     await redownloadHistoryItem({
       item,
+      signedIn,
       abortRef,
       updateUrl,
       applyVideo,
@@ -249,6 +251,7 @@ function Home() {
           status={status}
           error={error}
           isPending={isPending}
+          signedIn={signedIn}
           video={video}
           selected={selected}
           downloading={downloading}

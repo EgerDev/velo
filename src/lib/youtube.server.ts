@@ -14,6 +14,7 @@ import {
   youtubeWatchUrl,
 } from "@/lib/youtube";
 import { getClient, getPlayableInfo, type PlayableInfo } from "@/lib/youtube-client.server";
+import type { MetadataSessionOptions } from "@/lib/ytdlp-auth";
 import { collectCaptions, collectTranslationLanguages } from "@/lib/youtube-captions.server";
 import { toFormat, uniqueFormats, toSearchHit, uniqueHits, pickThumbnail, type RawFormat } from "@/lib/youtube-map.server";
 
@@ -29,17 +30,17 @@ export type { PlaybackFile } from "@/lib/youtube-stream.server";
 
 export async function resolveYoutubeVideo(
   input: string,
-  options?: { enrich?: boolean },
+  options?: { enrich?: boolean; session?: MetadataSessionOptions },
 ): Promise<ResolvedVideo> {
   const id = parseVideoId(input);
   if (!id) {
     throw new Error("Paste a valid YouTube link or 11-character video ID.");
   }
 
-  const yt = await getClient();
+  const yt = await getClient(options?.session);
   let info: PlayableInfo;
   try {
-    info = await getPlayableInfo(yt, id);
+    info = await getPlayableInfo(yt, id, options?.session);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Could not reach YouTube.";
     throw new Error(message.replace(/^InnertubeError:\s*/i, ""));
@@ -68,7 +69,7 @@ export async function resolveYoutubeVideo(
   const has1080 = formats.some((item) => (item.height ?? 0) >= 1080);
   // A bulk lookup is one metadata token for many ids. Starting yt-dlp per id
   // would turn that token into a process fan-out. Single resolve still enriches.
-  if (options?.enrich !== false && !has1080) {
+  if (options?.enrich !== false && !has1080 && !options?.session) {
     try {
       const { listYtdlpFormats } = await import("@/lib/ytdlp.server");
       const extra = await listYtdlpFormats(id);
@@ -118,6 +119,7 @@ export async function resolveYoutubeVideo(
 
 export async function resolveBulkMetadata(
   ids: string[],
+  session?: MetadataSessionOptions,
 ): Promise<Array<{ id: string; ok: boolean; video?: ResolvedVideo; error?: string }>> {
   const results: Array<{ id: string; ok: boolean; video?: ResolvedVideo; error?: string }> = [];
   const chunkSize = 3;
@@ -125,7 +127,7 @@ export async function resolveBulkMetadata(
     const chunk = ids.slice(i, i + chunkSize);
     const chunkPromises = chunk.map(async (id) => {
       try {
-        const video = await resolveYoutubeVideo(id, { enrich: false });
+        const video = await resolveYoutubeVideo(id, { enrich: false, session });
         return { id, ok: true, video };
       } catch (err) {
         return {
@@ -144,11 +146,14 @@ export async function resolveBulkMetadata(
   return results;
 }
 
-export async function searchYoutubeVideos(query: string): Promise<SearchHit[]> {
+export async function searchYoutubeVideos(
+  query: string,
+  session?: MetadataSessionOptions,
+): Promise<SearchHit[]> {
   const trimmed = query.trim();
   if (!trimmed) throw new Error("Type something to search.");
   try {
-    const yt = await getClient();
+    const yt = await getClient(session);
     const results = await yt.search(trimmed, { type: "video" });
     const hits = uniqueHits(
       [...(results?.videos || [])]
@@ -162,11 +167,14 @@ export async function searchYoutubeVideos(query: string): Promise<SearchHit[]> {
   }
 }
 
-export async function resolveYoutubePlaylist(input: string): Promise<PlaylistResult> {
+export async function resolveYoutubePlaylist(
+  input: string,
+  session?: MetadataSessionOptions,
+): Promise<PlaylistResult> {
   const id = parsePlaylistId(input);
   if (!id) throw new Error("That doesn’t look like a playlist link.");
   try {
-    const yt = await getClient();
+    const yt = await getClient(session);
     const playlist = await yt.getPlaylist(id);
     const items = uniqueHits(
       [...(playlist?.items || [])]

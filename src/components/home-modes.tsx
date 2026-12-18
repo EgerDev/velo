@@ -30,6 +30,7 @@ export function HomeModes(props: {
         <div className="mt-8">
           <TranscriptStudio
             initialUrl={props.url}
+            signedIn={props.signedIn}
             preferredLang={props.preferredLang}
             onOpenInDownloader={open}
           />

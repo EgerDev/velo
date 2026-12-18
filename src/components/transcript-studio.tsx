@@ -4,11 +4,13 @@ import { type ResolvedVideo } from "@/lib/youtube";
 import { AI_PROMPT_TEMPLATES, type TranscriptCue } from "@/lib/transcript";
 import { type NLEExportFormat } from "@/lib/nle-export";
 import { fetchTranscript, resolveVideo } from "@/lib/resolve-video";
+import { withMetadataCookies } from "@/lib/metadata-payload";
 import { TranscriptView } from "@/components/transcript-view";
 import { copyAiPrompt as copyAiPromptExport, copyTranscript, downloadTranscriptFile as downloadTranscriptExport, exportNleFile } from "@/lib/transcript-export";
 
 type TranscriptStudioProps = {
   initialUrl?: string;
+  signedIn?: boolean;
   preferredLang?: string | null;
   onOpenInDownloader?: (url: string) => void;
 };
@@ -20,7 +22,7 @@ const SAMPLE_PODCASTS = [
   { label: "3Blue1Brown", tag: "lecture · math", query: "https://www.youtube.com/watch?v=aircAruvnKk" },
 ];
 
-export function TranscriptStudio({ initialUrl = "", preferredLang = null, onOpenInDownloader }: TranscriptStudioProps) {
+export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredLang = null, onOpenInDownloader }: TranscriptStudioProps) {
   const [urlInput, setUrlInput] = useState(initialUrl);
   const [loading, setLoading] = useState(false);
   const [video, setVideo] = useState<ResolvedVideo | null>(null);
@@ -80,7 +82,7 @@ export function TranscriptStudio({ initialUrl = "", preferredLang = null, onOpen
     setError(null);
     setLoading(true);
     try {
-      const resolved = await resolveVideo({ data: { url: cleanUrl } });
+      const resolved = await resolveVideo({ data: withMetadataCookies(signedIn, { url: cleanUrl }) });
       if (currentReq !== videoReqRef.current) return;
       setVideo(resolved);
 
@@ -146,7 +148,7 @@ export function TranscriptStudio({ initialUrl = "", preferredLang = null, onOpen
       const wantTlang = tlang && track?.translatable ? tlang : undefined;
       const fetchCues = (translate: string | undefined) =>
         fetchTranscript({
-          data: { id: target.id, vssId, languageCode: track?.languageCode, tlang: translate },
+          data: withMetadataCookies(signedIn, { id: target.id, vssId, languageCode: track?.languageCode, tlang: translate }),
         });
       let res: Awaited<ReturnType<typeof fetchTranscript>>;
       try {

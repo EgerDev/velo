@@ -45,7 +45,13 @@ export async function streamBuilderDownload(opts: {
 
   const tryInnertube = async () => {
     const { streamYoutubeDownload } = await import("@/lib/youtube.server");
-    const result = await streamYoutubeDownload(opts.id, opts.itag, opts.signal);
+    const { metadataSessionFromCookies } = await import("@/lib/metadata-session");
+    const result = await streamYoutubeDownload(
+      opts.id,
+      opts.itag,
+      opts.signal,
+      metadataSessionFromCookies(opts.cookies),
+    );
     if (isMediaResponse(result)) return tag(result, "innertube");
     let detail = `innertube ${result.status}`;
     try {

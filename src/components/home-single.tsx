@@ -32,6 +32,7 @@ export function HomeSingle(props: {
   status: "idle" | "loading" | "error";
   error: string | null;
   isPending: boolean;
+  signedIn: boolean;
   video: ResolvedVideo | null;
   selected: VideoPreset | null;
   downloading: boolean;
@@ -168,6 +169,7 @@ export function HomeSingle(props: {
         <Suspense fallback={<VideoPanelSkeleton />}>
           <VideoPanel
             video={props.video}
+            signedIn={props.signedIn}
             selected={props.selected}
             downloading={props.downloading}
             progress={props.progress}

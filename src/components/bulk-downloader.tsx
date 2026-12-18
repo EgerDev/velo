@@ -44,6 +44,7 @@ import { processBulkItem } from "@/lib/bulk-process";
 import { processBulkTranscriptItems } from "@/lib/transcript-batch";
 import { startBulkQueue } from "@/lib/bulk-queue-run";
 import { loadBulkLinks, resolveBulkMetadata } from "@/lib/bulk-load";
+import { cookiesForDownload } from "@/lib/cookie-store";
 
 type BulkDownloaderProps = {
   onSelectSingleVideo?: (url: string) => void;
@@ -92,7 +93,7 @@ export function BulkDownloader({ onSelectSingleVideo, initialIds, signedIn }: Bu
   const stats = useMemo(() => calculateQueueStats(items), [items]);
 
   const resolveMetadataForItems = async (itemsToResolve: BulkItem[]) => {
-    await resolveBulkMetadata(itemsToResolve, mutate);
+    await resolveBulkMetadata(itemsToResolve, mutate, signedIn);
   };
 
   const handleLoadLinks = async () => {
@@ -101,6 +102,7 @@ export function BulkDownloader({ onSelectSingleVideo, initialIds, signedIn }: Bu
       items,
       globalPreset,
       expandPlaylists,
+      signedIn,
       extracted,
       mutate,
       setInputText,
@@ -153,6 +155,7 @@ export function BulkDownloader({ onSelectSingleVideo, initialIds, signedIn }: Bu
         scope,
         signal: abortControllerRef.current?.signal,
         mutate,
+        cookies: cookiesForDownload(signedIn),
         maxRetries: queueOptions.maxRetries,
         retryBaseDelayMs: queueOptions.retryBaseDelayMs,
       }),

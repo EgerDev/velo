@@ -3,6 +3,7 @@ import { orderedParallelStream } from "@/lib/parallel-stream";
 import { fileBasename } from "@/lib/safe-filename";
 import { getClient, getPlayableInfo, STREAM_HEADERS, type PlayableInfo } from "@/lib/youtube-client.server";
 import { containerExt } from "@/lib/youtube-map.server";
+import type { MetadataSessionOptions } from "@/lib/ytdlp-auth";
 
 function contentDisposition(title: string, ext: string): string {
   const base = fileBasename(title);
@@ -24,16 +25,16 @@ type FormatLike = {
   decipher: (player?: unknown) => Promise<string>;
 };
 
-async function findRawFormat(id: string, itag: number): Promise<{
+async function findRawFormat(id: string, itag: number, session?: MetadataSessionOptions): Promise<{
   format: FormatLike;
   title: string;
   player: unknown;
   cpn: string;
 }> {
-  const yt = await getClient();
+  const yt = await getClient(session);
   let info: PlayableInfo;
   try {
-    info = await getPlayableInfo(yt, id);
+    info = await getPlayableInfo(yt, id, session);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Could not reach YouTube.";
     throw new Error(message.replace(/^InnertubeError:\s*/i, ""));
@@ -210,8 +211,12 @@ export async function unlockPlaybackUrl(input: {
   return unlockStreamUrl(deciphered, { pot, cpn: input.cpn, stripAlr: true });
 }
 
-export async function getPlaybackUrl(id: string, itag: number): Promise<PlaybackFile> {
-  const { format, title, cpn } = await findRawFormat(id, itag);
+export async function getPlaybackUrl(
+  id: string,
+  itag: number,
+  session?: MetadataSessionOptions,
+): Promise<PlaybackFile> {
+  const { format, title, cpn } = await findRawFormat(id, itag, session);
   const deciphered = await decipherRawFormat({
     url: format.url,
     signatureCipher: format.signature_cipher,
@@ -234,12 +239,13 @@ export async function streamYoutubeDownload(
   id: string,
   itag: number,
   signal?: AbortSignal,
+  session?: MetadataSessionOptions,
 ): Promise<Response> {
   // The client races this against the same-hop path and aborts the loser, so
   // without these checks the server keeps resolving, deciphering, minting a POT
   // and probing googlevideo for a connection that is already gone.
   if (signal?.aborted) throw new Error("aborted");
-  const { format, title, cpn } = await findRawFormat(id, itag);
+  const { format, title, cpn } = await findRawFormat(id, itag, session);
   if (format.has_video && !format.has_audio) {
     return Response.json(
       { error: "This quality is video-only. Save uses yt-dlp to mux 137+140." },

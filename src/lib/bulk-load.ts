@@ -7,16 +7,18 @@ import {
 } from "@/lib/bulk-download";
 import { resolveBulkVideos, resolvePlaylist } from "@/lib/resolve-video";
 import { pickBestPreset } from "@/lib/youtube";
+import { withMetadataCookies } from "@/lib/metadata-payload";
 
 export async function resolveBulkMetadata(
   itemsToResolve: BulkItem[],
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void,
+  signedIn?: boolean,
 ) {
   const ids = itemsToResolve.map((i) => i.id);
   if (!ids.length) return;
   mutate((prev) => prev.map((item) => (ids.includes(item.id) ? { ...item, status: "resolving" } : item)));
   try {
-    const results = await resolveBulkVideos({ data: { ids } });
+    const results = await resolveBulkVideos({ data: withMetadataCookies(signedIn, { ids }) });
     mutate((prev) =>
       prev.map((item) => {
         const match = results.find((r) => r.id === item.id);
@@ -56,6 +58,7 @@ export async function loadBulkLinks(opts: {
   items: BulkItem[];
   globalPreset: BulkQualityPreset;
   expandPlaylists: boolean;
+  signedIn?: boolean;
   extracted: { totalUnique: number; playlistIds: string[]; videoIds: string[] };
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void;
   setInputText: (v: string) => void;
@@ -75,7 +78,7 @@ export async function loadBulkLinks(opts: {
     opts.mutate((prev) => [...prev, ...fresh]);
     opts.setInputText("");
     toast.success(`Imported ${fresh.length} video(s) from the manifest.`);
-    void resolveBulkMetadata(fresh, opts.mutate);
+    void resolveBulkMetadata(fresh, opts.mutate, opts.signedIn);
     return;
   }
   if (!opts.extracted.totalUnique && !opts.extracted.playlistIds.length) {
@@ -87,7 +90,9 @@ export async function loadBulkLinks(opts: {
     toast.info(`Expanding ${opts.extracted.playlistIds.length} playlist(s)...`);
     const settled = await Promise.allSettled(
       opts.extracted.playlistIds.map((plId) =>
-        resolvePlaylist({ data: { url: `https://www.youtube.com/playlist?list=${plId}` } }),
+        resolvePlaylist({
+          data: withMetadataCookies(opts.signedIn, { url: `https://www.youtube.com/playlist?list=${plId}` }),
+        }),
       ),
     );
     settled.forEach((res, i) => {
@@ -118,5 +123,5 @@ export async function loadBulkLinks(opts: {
   opts.mutate((prev) => [...prev, ...newItems]);
   opts.setInputText("");
   toast.success(`Added ${newItems.length} video(s) to the download queue.`);
-  void resolveBulkMetadata(newItems, opts.mutate);
+  void resolveBulkMetadata(newItems, opts.mutate, opts.signedIn);
 }

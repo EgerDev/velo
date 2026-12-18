@@ -13,6 +13,7 @@ import { beginBuilderSave, discardPendingSave, writePendingSave, type PendingSav
 import { isBuilderPreview } from "./builder-env.ts";
 import { mediaCacheScope, type MediaCacheScope } from "./media-cache-owner.ts";
 import { isUserAbort } from "./download-error.ts";
+import { withCookies } from "./metadata-payload.ts";
 
 export type TranscriptZipSource = {
   languageCode: string;
@@ -107,9 +108,10 @@ export function selectTranscriptTrack(captions: CaptionTrack[]): CaptionTrack | 
 export async function processTranscriptBulkItem(opts: {
   item: BulkItem;
   signal?: AbortSignal;
-  resolveVideo?: (input: { data: { url: string } }) => Promise<ResolvedVideo>;
+  cookies?: string;
+  resolveVideo?: (input: { data: { url: string; cookies?: string } }) => Promise<ResolvedVideo>;
   fetchTranscript?: (input: {
-    data: { id: string; languageCode?: string; vssId?: string; tlang?: string };
+    data: { id: string; languageCode?: string; vssId?: string; tlang?: string; cookies?: string };
   }) => Promise<TranscriptData & { translatedTo?: { code: string; name: string } | null }>;
   onProgress?: (percent: number) => void;
 }): Promise<TranscriptZipBuild> {
@@ -120,17 +122,17 @@ export async function processTranscriptBulkItem(opts: {
   const fetchTranscript =
     opts.fetchTranscript ?? (await import("@/lib/resolve-video")).fetchTranscript;
   opts.signal?.throwIfAborted();
-  const resolved = await resolveVideo({ data: { url: opts.item.url } });
+  const resolved = await resolveVideo({ data: withCookies(opts.cookies, { url: opts.item.url }) });
   report(42);
   const track = selectTranscriptTrack(resolved.captions);
   if (!track) throw new Error("No captions or transcripts are available for this video.");
   opts.signal?.throwIfAborted();
   const transcript = await fetchTranscript({
-    data: {
+    data: withCookies(opts.cookies, {
       id: opts.item.id,
       languageCode: track.languageCode,
       vssId: track.vssId,
-    },
+    }),
   });
   report(86);
   if (!transcript.cues.length) throw new Error("No transcript cues available to export.");
@@ -259,6 +261,7 @@ export async function processBulkTranscriptItems(opts: {
   items: BulkItem[];
   signal?: AbortSignal;
   scope?: MediaCacheScope;
+  cookies?: string;
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void;
   processTranscript?: (input: {
     item: BulkItem;
@@ -281,7 +284,7 @@ export async function processBulkTranscriptItems(opts: {
   const processTranscript =
     opts.processTranscript ??
     ((input: { item: BulkItem; signal?: AbortSignal; onProgress: (percent: number) => void }) =>
-      processTranscriptBulkItem(input));
+      processTranscriptBulkItem({ ...input, cookies: opts.cookies }));
   const saveArchive =
     opts.saveArchive ??
     (async (input: { blob: Blob; filename: string; pending?: PendingSave; signal?: AbortSignal }) => {

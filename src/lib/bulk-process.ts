@@ -6,6 +6,8 @@ import { pickBestPreset, type VideoPreset } from "@/lib/youtube";
 import { bulkAbortStatus, type BulkItem } from "@/lib/bulk-download";
 import { mediaCacheScope, type MediaCacheScope } from "@/lib/media-cache-owner";
 import { useHistoryStore } from "@/lib/history-store";
+import { withMetadataCookies } from "@/lib/metadata-payload";
+import { cookiesForDownload } from "@/lib/cookie-store";
 
 export async function processBulkItem(opts: {
   item: BulkItem;
@@ -17,7 +19,13 @@ export async function processBulkItem(opts: {
   const { item, mutate, scope = mediaCacheScope() } = opts;
   if (item.preset === "transcript") {
     const { processBulkTranscriptItems } = await import("./transcript-batch.ts");
-    await processBulkTranscriptItems({ items: [item], signal: opts.signal, scope, mutate });
+    await processBulkTranscriptItems({
+      items: [item],
+      signal: opts.signal,
+      scope,
+      mutate,
+      cookies: cookiesForDownload(opts.signedIn),
+    });
     return;
   }
   let pendingSave: ReturnType<typeof beginBuilderSave> | undefined;
@@ -30,7 +38,7 @@ export async function processBulkItem(opts: {
     let ext = item.filename?.split(".").pop() || "mp4";
     let isAudio = item.preset === "audio";
     if (!title || item.selectedItag == null) {
-      const v = await resolveVideo({ data: { url: item.url } });
+      const v = await resolveVideo({ data: withMetadataCookies(opts.signedIn, { url: item.url }) });
       title = v.title;
       const targetPreset =
         v.presets.find((p) => p.id === item.preset || (item.preset === "audio" && p.kind === "audio")) ??

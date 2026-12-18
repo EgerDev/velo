@@ -11,6 +11,7 @@ import { mediaCacheScope } from "@/lib/media-cache-owner";
 import type { HistoryItem } from "@/lib/history-store";
 import { clipFilename } from "@/lib/clip-range";
 import type { MediaSections } from "@/lib/ytdlp-auth";
+import { withMetadataCookies } from "@/lib/metadata-payload";
 
 let resolveService: Promise<typeof import("@/lib/resolve-video")> | null = null;
 
@@ -21,6 +22,7 @@ function loadResolveService() {
 
 export async function lookupVideo(opts: {
   raw: string | undefined;
+  signedIn: boolean;
   urlRef: MutableRefObject<string>;
   statusRef: MutableRefObject<string>;
   requestRef: MutableRefObject<number>;
@@ -61,7 +63,7 @@ export async function lookupVideo(opts: {
   try {
     if (id) {
       const { resolveVideo } = await loadResolveService();
-      const result = await resolveVideo({ data: { url: trimmed } });
+      const result = await resolveVideo({ data: withMetadataCookies(opts.signedIn, { url: trimmed }) });
       if (requestId !== opts.requestRef.current) return;
       opts.applyVideo(result);
       if (opts.urlRef.current === trimmed) opts.updateUrl(result.url);
@@ -70,14 +72,14 @@ export async function lookupVideo(opts: {
     }
     if (playlistId) {
       const { resolvePlaylist } = await loadResolveService();
-      const playlist = await resolvePlaylist({ data: { url: trimmed } });
+      const playlist = await resolvePlaylist({ data: withMetadataCookies(opts.signedIn, { url: trimmed }) });
       if (requestId !== opts.requestRef.current) return;
       opts.setResults({ kind: "playlist", playlist });
       opts.setStatus("idle");
       return;
     }
     const { searchVideos } = await loadResolveService();
-    const items = await searchVideos({ data: { query: trimmed } });
+    const items = await searchVideos({ data: withMetadataCookies(opts.signedIn, { query: trimmed }) });
     if (requestId !== opts.requestRef.current) return;
     if (items.length === 0) {
       opts.setError("No videos matched that search.");
@@ -207,6 +209,7 @@ export async function runHomeDownload(opts: {
 
 export async function redownloadHistoryItem(opts: {
   item: HistoryItem;
+  signedIn: boolean;
   abortRef: MutableRefObject<AbortController | null>;
   updateUrl: (url: string) => void;
   applyVideo: (result: ResolvedVideo, itag?: number) => void;
@@ -247,7 +250,7 @@ export async function redownloadHistoryItem(opts: {
   toast.message("No local copy — fetching from YouTube again");
   try {
     const { resolveVideo } = await loadResolveService();
-    const result = await resolveVideo({ data: { url: opts.item.url } });
+    const result = await resolveVideo({ data: withMetadataCookies(opts.signedIn, { url: opts.item.url }) });
     if (pendingSave.scope !== mediaCacheScope()) {
       void discardPendingSave(pendingSave);
       if (opts.abortRef.current === abort) opts.setDownloading(false);
