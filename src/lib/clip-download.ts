@@ -1,0 +1,146 @@
+import {
+  beginBuilderSave,
+  discardPendingSave,
+  saveMediaBlob,
+  type PendingSave,
+} from "./builder-save.ts";
+import { clipFilename, mediaSectionsFromRange } from "./clip-range.ts";
+import { classifyDownloadError, errorFromResponse } from "./download-error.ts";
+import type { DownloadProgress } from "./download-client.ts";
+import { nameForBlob } from "./media-name.ts";
+import { readBodyToBlob } from "./read-body.ts";
+import type { MediaSections } from "./ytdlp-auth.ts";
+import type { VideoPreset } from "./youtube-types.ts";
+
+export type ClipDownloadDeps = {
+  fetchImpl?: typeof fetch;
+  makeHeaders?: () => Headers | Promise<Headers>;
+  cookiesForDownload?: (signedIn?: boolean) => string | Promise<string>;
+  mintPoToken?: (videoId: string) => Promise<string>;
+  save?: typeof saveMediaBlob;
+};
+
+async function defaultHeaders(): Promise<Headers> {
+  const { downloadHeaders } = await import("@/lib/guest-id");
+  return downloadHeaders({ "content-type": "application/json" });
+}
+
+async function defaultCookies(signedIn?: boolean): Promise<string> {
+  const { cookiesForDownload } = await import("@/lib/cookie-store");
+  return cookiesForDownload(signedIn);
+}
+
+async function defaultMintPoToken(videoId: string): Promise<string> {
+  const { mintPoToken } = await import("@/lib/resolve-video");
+  const info = await mintPoToken({ data: { id: videoId } });
+  return info?.token ?? "";
+}
+
+function assertClipMedia(blob: Blob, type: string | null): Blob {
+  const mime = type ?? blob.type;
+  if (mime.includes("text/html") || mime.includes("application/json") || mime.includes("text/plain")) {
+    throw new Error("Got a block page instead of media.");
+  }
+  if (blob.size < 2048) throw new Error("Empty stream.");
+  return blob;
+}
+
+async function fetchClipBlob(opts: {
+  videoId: string;
+  itag: number;
+  sections: MediaSections;
+  cookies?: string;
+  pot?: string;
+  signal?: AbortSignal;
+  onBytes?: (loaded: number, total: number) => void;
+}, deps: ClipDownloadDeps): Promise<Blob> {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const makeHeaders = deps.makeHeaders ?? defaultHeaders;
+  const response = await fetchImpl("/api/builder", {
+    method: "POST",
+    headers: await makeHeaders(),
+    body: JSON.stringify({
+      id: opts.videoId,
+      itag: opts.itag,
+      cookies: opts.cookies || "",
+      pot: opts.pot || "",
+      start: opts.sections.start,
+      end: opts.sections.end,
+    }),
+    signal: opts.signal,
+    redirect: "error",
+  });
+  if (!response.ok) throw await errorFromResponse(response, "Clip builder");
+  const { blob, loaded, total } = await readBodyToBlob(response, opts.onBytes);
+  if (total > 0 && loaded < total) {
+    throw new Error(`Download ended early — got ${loaded} of ${total} bytes. The connection dropped; try again.`);
+  }
+  return assertClipMedia(blob, response.headers.get("content-type"));
+}
+
+export async function downloadClipFile(opts: {
+  videoId: string;
+  title: string;
+  preset: VideoPreset;
+  start: number;
+  end: number;
+  signedIn?: boolean;
+  pendingSave?: PendingSave;
+  signal?: AbortSignal;
+  onProgress: (progress: DownloadProgress) => void;
+}, deps: ClipDownloadDeps = {}): Promise<{ mode: "merged"; itag: number; ext: string; title: string }> {
+  const sections = mediaSectionsFromRange(opts.start, opts.end);
+  if (!sections) throw new Error("Clip downloads need both start and end times.");
+  const filename = clipFilename(opts.title, opts.preset.ext, sections);
+  const owned = !opts.pendingSave;
+  const pending = opts.pendingSave ?? beginBuilderSave(filename);
+  const signal = opts.signal
+    ? AbortSignal.any([opts.signal, pending.scope.signal])
+    : pending.scope.signal;
+  try {
+    signal.throwIfAborted();
+    opts.onProgress({ label: "Preparing the clip on the server", percent: 8 });
+    const cookies = await (deps.cookiesForDownload ?? defaultCookies)(opts.signedIn);
+    let pot = "";
+    try {
+      pot = await (deps.mintPoToken ?? defaultMintPoToken)(opts.videoId);
+    } catch {
+      /* guest clipping can still use the server ladder */
+    }
+    let lastEmit = 0;
+    const blob = await fetchClipBlob(
+      {
+        videoId: opts.videoId,
+        itag: opts.preset.itag,
+        sections,
+        cookies,
+        pot,
+        signal,
+        onBytes: (loaded, total) => {
+          const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+          if (loaded !== total && now - lastEmit < 100) return;
+          lastEmit = now;
+          const percent = total > 0 ? Math.min(96, 8 + Math.round((loaded / total) * 88)) : 32;
+          opts.onProgress({
+            label: "Downloading clip",
+            percent,
+            loaded,
+            total,
+          });
+        },
+      },
+      deps,
+    );
+    signal.throwIfAborted();
+    opts.onProgress({ label: "Saving clip", percent: 100 });
+    const save = deps.save ?? saveMediaBlob;
+    await save(blob, nameForBlob(filename, blob), pending, {
+      videoId: opts.videoId,
+      itag: opts.preset.itag,
+    }, signal);
+    return { mode: "merged", itag: opts.preset.itag, ext: opts.preset.ext, title: opts.preset.title };
+  } catch (err) {
+    if (owned) void discardPendingSave(pending);
+    throw classifyDownloadError(err);
+  }
+}

@@ -65,7 +65,7 @@ export function classifyDownloadError(
     if (opts.status != null) next.status = opts.status;
     return next;
   }
-  const message = err instanceof Error ? err.message : "Download failed.";
+  const message = err instanceof Error ? err.message : typeof err === "string" && err.trim() ? err : "Download failed.";
   const lower = message.toLowerCase();
   const steps = extraSteps.length ? extraSteps : [message];
   const retryAfterSec = opts.retryAfterSec;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classifyDownloadError, shouldEscalateSave } from "./download-error.ts";
+import { classifyDownloadError, errorFromResponse, shouldEscalateSave } from "./download-error.ts";
 
 test("a byte count containing 403 is not a blocked transfer", () => {
   const truncated = classifyDownloadError(
@@ -30,4 +30,9 @@ test("a lazy chunk that failed to load asks for a reload, never a quality fallba
     assert.match(err.message, /Reload the page/);
     assert.equal(shouldEscalateSave(new Error(message)), false);
   }
+});
+
+test("errorFromResponse preserves the server's JSON error message", async () => {
+  const err = await errorFromResponse(Response.json({ error: "clip failed" }, { status: 502 }), "Clip builder");
+  assert.equal(err.message, "clip failed");
 });
