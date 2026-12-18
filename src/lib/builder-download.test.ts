@@ -86,3 +86,57 @@ test("plain downloads omit postprocess and may still use the same-hop race", asy
   assert.equal(bodies[0]?.postprocess, undefined);
   assert.equal(sameHopCalls, 1);
 });
+
+
+test("audio-track downloads send the selection, skip the same-hop race, and use a track cache variant", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  let sameHopCalls = 0;
+  const saved: { cache?: Record<string, unknown> } = {};
+  await downloadViaBuilder(
+    {
+      videoId: "jNQXAC9IVRw",
+      filename: "x.mp4",
+      itag: 137,
+      audioTrack: { language: "fr", ids: { 140: "140-12", 251: "251-4" } },
+    },
+    {
+      makeHeaders: () => new Headers({ "content-type": "application/json" }),
+      mintPoToken: async () => "pot",
+      fetchImpl: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return mediaResponse();
+      },
+      fetchSameHop: async () => {
+        sameHopCalls += 1;
+        throw new Error("same-hop cannot select audio tracks");
+      },
+      save: async (_blob, _name, _pending, cache) => {
+        saved.cache = cache as unknown as Record<string, unknown>;
+        return "download";
+      },
+    },
+  );
+
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(bodies[0]?.audioTrack, { language: "fr", ids: { 140: "140-12", 251: "251-4" } });
+  assert.equal(sameHopCalls, 0);
+  assert.match(String(saved.cache?.cacheVariant ?? ""), /tr:140-12/);
+});
+
+test("downloads without a track selection omit audioTrack from the request body", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  await downloadViaBuilder(
+    { videoId: "jNQXAC9IVRw", filename: "x.mp4", itag: 137 },
+    {
+      makeHeaders: () => new Headers({ "content-type": "application/json" }),
+      mintPoToken: async () => "pot",
+      fetchImpl: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return mediaResponse();
+      },
+      save: async () => "download",
+    },
+  );
+  assert.equal(bodies.length, 1);
+  assert.equal("audioTrack" in (bodies[0] ?? {}), false);
+});

@@ -22,6 +22,7 @@ import {
   normalizeArchivePostprocess,
   type ArchivePostprocessOptions,
 } from "@/lib/archive-postprocess";
+import { audioTracksFromFormats, trackSelectionForDownload } from "@/lib/audio-tracks";
 
 export const Route = createFileRoute("/")({ component: Home });
 
@@ -33,6 +34,7 @@ function Home() {
   const [results, setResults] = useState<ResultsView | null>(null);
   const [presetId, setPresetId] = useState<string | null>(null);
   const [archiveOptions, setArchiveOptions] = useState<ArchivePostprocessOptions>(() => defaultArchivePostprocessOptions());
+  const [audioTrackKey, setAudioTrackKey] = useState<string | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
@@ -111,6 +113,17 @@ function Home() {
     return archiveOptionsForPresetKind(normalized, selected?.kind ?? "av");
   }, [archiveOptions, selected?.kind]);
 
+  const audioTracks = useMemo(() => audioTracksFromFormats(video?.formats ?? []), [video]);
+  const selectedAudioTrack = useMemo(() => {
+    if (!audioTracks.length) return null;
+    return (
+      audioTracks.find((track) => track.key === audioTrackKey) ??
+      audioTracks.find((track) => track.role === "original") ??
+      audioTracks[0] ??
+      null
+    );
+  }, [audioTracks, audioTrackKey]);
+
   useEffect(() => {
     if (!autoDownloadRef.current || !video || !selected || downloading) return;
     autoDownloadRef.current = false;
@@ -143,6 +156,7 @@ function Home() {
   function applyVideo(result: ResolvedVideo, preferredItag?: number) {
     setVideo(result);
     setArchiveOptions(defaultArchivePostprocessOptions(result.captions));
+    setAudioTrackKey(null);
     const wanted = wantedPresetRef.current;
     const preferred =
       (preferredItag != null
@@ -187,6 +201,7 @@ function Home() {
     pending?: Parameters<typeof runHomeDownload>[0]["pending"],
     clip?: Parameters<typeof runHomeDownload>[0]["clip"],
     postprocess: ArchivePostprocessOptions = effectiveArchiveOptions,
+    audioTrack = selectedAudioTrack ? trackSelectionForDownload(selectedAudioTrack) : null,
   ) {
     await runHomeDownload({
       target,
@@ -194,6 +209,7 @@ function Home() {
       usedFallback,
       clip,
       postprocess,
+      audioTrack,
       pending,
       isPending,
       signedIn,
@@ -278,6 +294,9 @@ function Home() {
           fallbackPrompt={visibleFallback}
           archiveOptions={archiveOptions}
           onArchiveOptions={setArchiveOptions}
+          audioTracks={audioTracks}
+          audioTrackKey={audioTrackKey ?? selectedAudioTrack?.key ?? null}
+          onAudioTrackKey={setAudioTrackKey}
           onUrl={updateUrl}
           onLookup={(raw) => void lookup(raw)}
           onClearError={() => {

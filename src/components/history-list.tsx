@@ -11,7 +11,7 @@ import {
   storageStatus,
   type StorageStatus,
 } from "@/lib/media-cache";
-import { archivePostprocessCacheVariant } from "@/lib/archive-postprocess";
+import { downloadCacheVariant } from "@/lib/download-variant";
 
 function timeAgo(ts: number): string {
   const delta = Date.now() - ts;
@@ -115,7 +115,7 @@ export function HistoryList({ onOpen, onRedownload, downloading }: HistoryListPr
       </div>
       <ul className="stagger flex flex-col gap-2">
         {items.map((item) => {
-          const local = cachedKeys.has(cacheKey(item.id, item.lastItag, undefined, archivePostprocessCacheVariant(item.postprocess)));
+          const local = cachedKeys.has(cacheKey(item.id, item.lastItag, undefined, downloadCacheVariant({ postprocess: item.postprocess, audioTrack: item.audioTrack })));
           return (
             <li key={`${item.id}-${item.downloadedAt}`}>
               <article className="lift glass group flex gap-3 rounded-xl p-2">

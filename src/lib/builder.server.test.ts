@@ -43,3 +43,9 @@ test("archival postprocessing skips innertube because only yt-dlp can transform 
     ["ytdlp"],
   );
 });
+
+
+test("an exact audio track skips innertube because it cannot select tracks", () => {
+  assert.deepEqual(builderAttemptPlan(22, undefined, undefined, { language: "fr", ids: { 140: "140-12" } }), ["ytdlp"]);
+  assert.deepEqual(builderAttemptPlan(18, undefined, undefined, { language: null, ids: { 140: "140-3" } }), ["ytdlp"]);
+});

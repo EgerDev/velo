@@ -120,6 +120,7 @@ export async function runHomeDownload(opts: {
   usedFallback?: boolean;
   clip?: MediaSections;
   postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: import("@/lib/download-variant").AudioTrackSelection | null;
   pending?: ReturnType<typeof beginBuilderSave>;
   isPending: boolean;
   signedIn: boolean;
@@ -177,6 +178,7 @@ export async function runHomeDownload(opts: {
       onProgress,
       clip: opts.clip,
       postprocess,
+      audioTrack: opts.audioTrack,
     });
     wrote = true;
     settled = true;
@@ -192,6 +194,7 @@ export async function runHomeDownload(opts: {
       lastPreset: saved.title,
       lastExt: saved.ext,
       ...(hasArchivePostprocess(postprocess) ? { postprocess } : {}),
+      ...(opts.audioTrack ? { audioTrack: opts.audioTrack } : {}),
     });
     toast.success(`Saving ${saved.title}`);
   } catch (err) {
@@ -246,6 +249,7 @@ export async function redownloadHistoryItem(opts: {
     pending: ReturnType<typeof beginBuilderSave>,
     clip?: MediaSections,
     postprocess?: ArchivePostprocessOptions,
+    audioTrack?: import("@/lib/download-variant").AudioTrackSelection,
   ) => Promise<void>;
   setDownloading: (v: boolean) => void;
   setProgress: (v: DownloadProgress) => void;
@@ -298,7 +302,9 @@ export async function redownloadHistoryItem(opts: {
     opts.applyVideo(result, opts.item.lastItag);
     const preset =
       result.presets.find((p) => p.itag === opts.item.lastItag) ?? pickBestPreset(result.presets) ?? result.presets[0];
-    if (preset) await opts.runDownload(result, preset, false, pendingSave, undefined, artifact.postprocess);
+    if (preset) {
+      await opts.runDownload(result, preset, false, pendingSave, undefined, artifact.postprocess, opts.item.audioTrack ?? undefined);
+    }
     else {
       void discardPendingSave(pendingSave);
       opts.setDownloading(false);

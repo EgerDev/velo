@@ -12,11 +12,11 @@ import { linkAbort } from "./abort-link.ts";
 import { nameForBlob } from "./media-name.ts";
 import { readBodyToBlob } from "./read-body.ts";
 import {
-  archivePostprocessCacheVariant,
   hasArchivePostprocess,
   normalizeArchivePostprocess,
   type ArchivePostprocessOptions,
 } from "./archive-postprocess.ts";
+import { downloadCacheVariant, type AudioTrackSelection } from "./download-variant.ts";
 
 export type BuilderDownloadDeps = {
   fetchImpl?: typeof fetch;
@@ -60,6 +60,7 @@ async function fetchServerItag(opts: {
   signal?: AbortSignal;
   onBytes?: (loaded: number, total: number) => void;
   postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
 }, deps: BuilderDownloadDeps = {}): Promise<Blob> {
   const headers = await (deps.makeHeaders ?? defaultHeaders)();
   const postprocess = hasArchivePostprocess(opts.postprocess)
@@ -74,6 +75,7 @@ async function fetchServerItag(opts: {
       cookies: opts.cookies || "",
       pot: opts.pot || "",
       postprocess,
+      audioTrack: opts.audioTrack ?? undefined,
     }),
     signal: opts.signal,
     redirect: "error",
@@ -132,9 +134,10 @@ export async function fetchBuilderBlob(opts: {
   onBytes?: (loaded: number, total: number) => void;
   onProgress?: (label: string, percent: number) => void;
   postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
 }, deps: BuilderDownloadDeps = {}): Promise<Blob> {
   const server = { run: (signal: AbortSignal) => fetchServerItag({ ...opts, signal }, deps) };
-  if (isVideoOnlyItag(opts.itag) || hasArchivePostprocess(opts.postprocess)) {
+  if (isVideoOnlyItag(opts.itag) || hasArchivePostprocess(opts.postprocess) || opts.audioTrack) {
     return server.run(opts.signal ?? new AbortController().signal);
   }
   const fetchSameHopBlob = deps.fetchSameHop ?? (await import("@/lib/bypass")).fetchSameHopBlob;
@@ -168,6 +171,7 @@ export async function downloadViaBuilder(opts: {
   onProgress?: (progress: DownloadProgress) => void;
   onSteps?: (steps: HybridStep[]) => void;
   postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
 }, deps: BuilderDownloadDeps = {}): Promise<void> {
   const scope = opts.pendingSave?.scope ?? mediaCacheScope();
   scope.signal.throwIfAborted();
@@ -198,6 +202,7 @@ export async function downloadViaBuilder(opts: {
       cookies: opts.cookies,
       pot,
       postprocess: opts.postprocess,
+      audioTrack: opts.audioTrack,
       signal: opts.signal,
       onProgress: (label, percent) => opts.onProgress?.({ label, percent, steps }),
       onBytes: (loaded, total) => {
@@ -238,7 +243,7 @@ export async function downloadViaBuilder(opts: {
       videoId: opts.videoId,
       itag,
       scope,
-      cacheVariant: archivePostprocessCacheVariant(opts.postprocess),
+      cacheVariant: downloadCacheVariant({ postprocess: opts.postprocess, audioTrack: opts.audioTrack }),
     }, opts.signal);
   } catch (err) {
     steps[0] = {

@@ -17,6 +17,7 @@ import {
   normalizeArchivePostprocess,
   type ArchivePostprocessOptions,
 } from "./archive-postprocess.ts";
+import type { AudioTrackSelection } from "./download-variant.ts";
 
 export type DownloadProgress = {
   label: string;
@@ -170,10 +171,11 @@ export async function downloadPresetFile(opts: {
   signal?: AbortSignal;
   onProgress: (progress: DownloadProgress) => void;
   postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
 }, deps: DownloadPresetDeps = {}): Promise<DownloadOutcome> {
   const { videoId, title, preset, onProgress, signedIn } = opts;
   const postprocess = normalizeArchivePostprocess(opts.postprocess);
-  const archival = hasArchivePostprocess(postprocess);
+  const archival = hasArchivePostprocess(postprocess) || Boolean(opts.audioTrack);
   const outputExt = archiveOutputExt(preset.ext, postprocess);
   const base = fileBasename(title);
   const name = opts.filename ?? archiveDownloadFilename(base, preset.ext, postprocess);
@@ -202,6 +204,7 @@ export async function downloadPresetFile(opts: {
           signal,
           onProgress,
           postprocess,
+          audioTrack: opts.audioTrack,
         });
         return { mode: "merged" as const, itag: preset.itag, ext: outputExt, title: preset.title };
       },

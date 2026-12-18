@@ -13,6 +13,7 @@ import type { DownloadProgress, OfferedFile } from "@/lib/download-client";
 import { parsePlaylistId, parseVideoId, type ResolvedVideo, type VideoFormat, type VideoPreset } from "@/lib/youtube";
 import { parseChannelInput } from "@/lib/youtube-channel";
 import type { ArchivePostprocessOptions } from "@/lib/archive-postprocess";
+import type { AudioTrack } from "@/lib/audio-tracks";
 
 const loadVideoPanel = () => import("@/components/video-panel");
 const VideoPanel = lazy(() => loadVideoPanel().then((module) => ({ default: module.VideoPanel })));
@@ -45,6 +46,9 @@ export function HomeSingle(props: {
   fallbackPrompt: FallbackPrompt | null;
   archiveOptions: ArchivePostprocessOptions;
   onArchiveOptions: (next: ArchivePostprocessOptions) => void;
+  audioTracks: AudioTrack[];
+  audioTrackKey: string | null;
+  onAudioTrackKey: (key: string) => void;
   onUrl: (value: string) => void;
   onLookup: (raw?: string) => void;
   onClearError: () => void;
@@ -180,6 +184,9 @@ export function HomeSingle(props: {
             progress={props.progress}
             archiveOptions={props.archiveOptions}
             onArchiveOptions={props.onArchiveOptions}
+            audioTracks={props.audioTracks}
+            audioTrackKey={props.audioTrackKey}
+            onAudioTrackKey={props.onAudioTrackKey}
             canGoBack={Boolean(props.results)}
             onSelect={props.onSelectPreset}
             onDownload={() => {

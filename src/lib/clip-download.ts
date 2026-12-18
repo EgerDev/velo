@@ -11,6 +11,7 @@ import { nameForBlob } from "./media-name.ts";
 import { readBodyToBlob } from "./read-body.ts";
 import type { MediaSections } from "./ytdlp-auth.ts";
 import type { VideoPreset } from "./youtube-types.ts";
+import type { AudioTrackSelection } from "./download-variant.ts";
 
 export type ClipDownloadDeps = {
   fetchImpl?: typeof fetch;
@@ -52,6 +53,7 @@ async function fetchClipBlob(opts: {
   cookies?: string;
   pot?: string;
   signal?: AbortSignal;
+  audioTrack?: AudioTrackSelection | null;
   onBytes?: (loaded: number, total: number) => void;
 }, deps: ClipDownloadDeps): Promise<Blob> {
   const fetchImpl = deps.fetchImpl ?? fetch;
@@ -66,6 +68,7 @@ async function fetchClipBlob(opts: {
       pot: opts.pot || "",
       start: opts.sections.start,
       end: opts.sections.end,
+      audioTrack: opts.audioTrack ?? undefined,
     }),
     signal: opts.signal,
     redirect: "error",
@@ -87,6 +90,7 @@ export async function downloadClipFile(opts: {
   signedIn?: boolean;
   pendingSave?: PendingSave;
   signal?: AbortSignal;
+  audioTrack?: AudioTrackSelection | null;
   onProgress: (progress: DownloadProgress) => void;
 }, deps: ClipDownloadDeps = {}): Promise<{ mode: "merged"; itag: number; ext: string; title: string }> {
   const sections = mediaSectionsFromRange(opts.start, opts.end);
@@ -116,6 +120,7 @@ export async function downloadClipFile(opts: {
         cookies,
         pot,
         signal,
+        audioTrack: opts.audioTrack,
         onBytes: (loaded, total) => {
           const now = typeof performance !== "undefined" ? performance.now() : Date.now();
           if (loaded !== total && now - lastEmit < 100) return;

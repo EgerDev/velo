@@ -25,8 +25,9 @@ import {
   markDirectYtdlpBlocked,
   TMP_PREFIX,
 } from "@/lib/ytdlp-python.server";
-import { archivePostprocessCacheVariant, type ArchivePostprocessOptions } from "@/lib/archive-postprocess";
+import type { ArchivePostprocessOptions } from "@/lib/archive-postprocess";
 import { muxOutputFilename } from "@/lib/split-chapters.server";
+import { downloadCacheVariant, type AudioTrackSelection } from "@/lib/download-variant";
 import { selectDownloadedMedia } from "@/lib/media-output.server";
 import {
   acquireYtdlpSlot,
@@ -57,6 +58,7 @@ async function runClient(opts: {
   impersonate?: boolean;
   sections?: MediaSections;
   postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
   signal?: AbortSignal;
 }): Promise<string> {
   let processProxy = opts.proxy;
@@ -74,17 +76,16 @@ async function runClient(opts: {
       );
       await Promise.all(leftovers.map((name) => rm(join(opts.dir, name), { force: true })));
       let result = await run(pythonBin(), args, ytdlpRunTimeoutMs(opts), opts.signal);
-      if (result.code !== 0 && /requested format is not available/i.test(result.stderr)) {
+      // The availability-widening fallback chain ends in bare `bestaudio` /
+      // `+ba` — the ORIGINAL language. For an exact-track download that is a
+      // silently-wrong file, so the honest "format not available" error stands.
+      if (result.code !== 0 && !opts.audioTrack && /requested format is not available/i.test(result.stderr)) {
         const altArgs = [...args];
         const fIdx = altArgs.indexOf("-f");
         if (fIdx >= 0) {
-          if (isAudioItag(opts.itag)) {
-            altArgs[fIdx + 1] =
-              `${altArgs[fIdx + 1]}/${opts.itag}-7/${opts.itag}-0/bestaudio[ext=m4a]/251-7/251-0/bestaudio`;
-          } else {
-            altArgs[fIdx + 1] =
-              `${altArgs[fIdx + 1]}/${opts.itag}+140-7/${opts.itag}+140-0/${opts.itag}+ba[ext=m4a]/${opts.itag}+251-7/${opts.itag}+ba/bv[height<=1080]+ba/270/614/96/${opts.itag}`;
-          }
+          const { wideningAudioFallback, wideningVideoFallback } = await import("@/lib/ytdlp-auth");
+          const widening = isAudioItag(opts.itag) ? wideningAudioFallback(opts.itag) : wideningVideoFallback(opts.itag);
+          altArgs[fIdx + 1] = `${altArgs[fIdx + 1]}/${widening}`;
           result = await run(pythonBin(), altArgs, ytdlpRunTimeoutMs(opts), opts.signal);
         }
       }
@@ -137,6 +138,7 @@ async function muxOne(opts: {
   pot?: string;
   sections?: MediaSections;
   postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
   signal?: AbortSignal;
 }): Promise<MuxResult> {
   // Before the tmpdir, the client ladder and the SOCKS hops: none of that can
@@ -202,6 +204,7 @@ async function muxOne(opts: {
         impersonate,
         sections: opts.sections,
         postprocess: opts.postprocess,
+        audioTrack: opts.audioTrack,
         signal: opts.signal,
       });
       const filename = await muxOutputFilename(dir, mediaFilename, opts.postprocess);
@@ -354,11 +357,12 @@ export async function downloadWithYtdlp(opts: {
   pot?: string;
   sections?: MediaSections;
   postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
   signal?: AbortSignal;
 }): Promise<Response> {
   const privateMux = Boolean(opts.cookies?.trim());
   const uncachedMux = privateMux || Boolean(opts.sections);
-  const postprocessVariant = archivePostprocessCacheVariant(opts.postprocess);
+  const postprocessVariant = downloadCacheVariant({ postprocess: opts.postprocess, audioTrack: opts.audioTrack });
   if (!uncachedMux) {
     const cached = await muxCacheGet(opts.id, opts.itag, postprocessVariant);
     if (cached) {

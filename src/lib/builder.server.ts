@@ -16,8 +16,9 @@ export function builderAttemptPlan(
   itag: number,
   sections?: MediaSections,
   postprocess?: Partial<ArchivePostprocessOptions>,
+  audioTrack?: unknown,
 ): readonly BuilderAttempt[] {
-  if (sections || hasArchivePostprocess(postprocess)) return ["ytdlp"];
+  if (sections || hasArchivePostprocess(postprocess) || audioTrack) return ["ytdlp"];
   return itag === 18 || itag === 22 ? ["innertube", "ytdlp"] : ["ytdlp"];
 }
 
@@ -45,6 +46,7 @@ export async function streamBuilderDownload(opts: {
   pot?: string;
   sections?: MediaSections;
   postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: import("./download-variant.ts").AudioTrackSelection;
   signal?: AbortSignal;
 }): Promise<Response> {
   const errors: string[] = [];
@@ -79,6 +81,7 @@ export async function streamBuilderDownload(opts: {
       pot: opts.pot,
       sections: opts.sections,
       postprocess: opts.postprocess,
+      audioTrack: opts.audioTrack,
       signal: opts.signal,
     });
     if (isMediaResponse(result)) return tag(result, "ytdlp");
@@ -87,7 +90,7 @@ export async function streamBuilderDownload(opts: {
   };
 
   const steps = { innertube: tryInnertube, ytdlp: tryYtdlp };
-  for (const name of builderAttemptPlan(opts.itag, opts.sections, opts.postprocess)) {
+  for (const name of builderAttemptPlan(opts.itag, opts.sections, opts.postprocess, opts.audioTrack)) {
     const step = steps[name];
     try {
       return await step();

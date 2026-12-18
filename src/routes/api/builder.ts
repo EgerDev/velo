@@ -16,6 +16,7 @@ async function handleBuilder(
   pot?: string,
   sections?: MediaSections,
   postprocess?: Partial<ArchivePostprocessOptions>,
+  audioTrack?: import("@/lib/download-variant").AudioTrackSelection,
 ) {
   const { cookiesNeedSession, downloadQuotaResponse, downloadQuotaRefund } = await import("@/lib/guest-limit.server");
   const blocked = await cookiesNeedSession(request, cookies);
@@ -26,7 +27,7 @@ async function handleBuilder(
 
   try {
     const { streamBuilderDownload } = await import("@/lib/builder.server");
-    return await streamBuilderDownload({ id, itag, cookies, pot, sections, postprocess, signal: request.signal });
+    return await streamBuilderDownload({ id, itag, cookies, pot, sections, postprocess, audioTrack, signal: request.signal });
   } catch (err) {
     await downloadQuotaRefund(request);
     const { isQueueError } = await import("@/lib/download-pool.server");
@@ -77,7 +78,16 @@ export const Route = createFileRoute("/api/builder")({
           const message = err instanceof Error ? err.message : "Invalid clip range.";
           return Response.json({ error: message }, { status: 400 });
         }
-        return handleBuilder(request, id, parsed.data.itag, parsed.data.cookies, parsed.data.pot, sections, parsed.data.postprocess);
+        return handleBuilder(
+          request,
+          id,
+          parsed.data.itag,
+          parsed.data.cookies,
+          parsed.data.pot,
+          sections,
+          parsed.data.postprocess,
+          parsed.data.audioTrack as import("@/lib/download-variant").AudioTrackSelection | undefined,
+        );
       },
     },
   },

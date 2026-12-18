@@ -122,3 +122,13 @@ test("history artifacts preserve the postprocess variant needed for an honest re
     postprocess: undefined,
   });
 });
+
+
+test("history artifacts include the audio track in the cache variant", () => {
+  const artifact = archivedHistoryArtifact({
+    title: "A video",
+    lastExt: "mp4",
+    audioTrack: { language: "fr", ids: { 140: "140-12", 251: "251-4" } },
+  });
+  assert.match(artifact.cacheVariant, /tr:140-12/);
+});

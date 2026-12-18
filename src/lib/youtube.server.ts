@@ -72,13 +72,24 @@ export async function resolveYoutubeVideo(
     raw.map((f) => toFormat(f as unknown as RawFormat)).filter((f): f is VideoFormat => f !== null),
   );
   const has1080 = formats.some((item) => (item.height ?? 0) >= 1080);
+  const { hasMultipleAudioTracks, mergeTrackFormatIds } = await import("@/lib/audio-tracks");
+  const multiTrack = hasMultipleAudioTracks(formats);
   // A bulk lookup is one metadata token for many ids. Starting yt-dlp per id
   // would turn that token into a process fan-out. Single resolve still enriches.
-  if (options?.enrich !== false && !has1080 && !options?.session) {
+  // Multi-track videos always enrich: the exact yt-dlp format ids are the only
+  // way to download the audio track the user picks, and they are enumeration
+  // metadata that does not depend on the caller's session.
+  if (options?.enrich !== false && (multiTrack || (!has1080 && !options?.session))) {
     try {
       const { listYtdlpFormats } = await import("@/lib/ytdlp.server");
       const extra = await listYtdlpFormats(id);
-      if (extra.length) formats.push(...extra);
+      if (extra.length) {
+        if (multiTrack) {
+          const withIds = mergeTrackFormatIds(formats, extra);
+          formats.splice(0, formats.length, ...withIds);
+        }
+        if (!has1080 && !options?.session) formats.push(...extra);
+      }
     } catch {
       /* keep Innertube list */
     }

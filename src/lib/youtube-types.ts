@@ -7,6 +7,8 @@ export type StreamType = "direct" | "dash-mux" | "hls-stitch";
 
 export type VideoFormat = {
   itag: number;
+  /** Full yt-dlp format id when the entry came from a yt-dlp listing (`140-12`); bare itag string otherwise. */
+  formatId?: string;
   kind: MediaKind;
   qualityLabel: string;
   width?: number | null;

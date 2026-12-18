@@ -71,3 +71,36 @@ test("split-chapter downloads use a zip filename and report a zip outcome", asyn
   assert.equal(builder.input?.filename, "Me at the zoo - chapters.zip");
   assert.equal(outcome.ext, "zip");
 });
+
+
+test("an exact audio track reaches the builder and blocks the track-blind hybrid fallback", async () => {
+  let hybridCalls = 0;
+  const builder: { input?: Record<string, unknown> } = {};
+  const audioTrack = { language: "fr", ids: { 140: "140-12", 251: "251-4" } };
+
+  await assert.rejects(
+    () =>
+      downloadPresetFile(
+        {
+          videoId: "jNQXAC9IVRw",
+          title: "Me at the zoo",
+          preset: preset(),
+          audioTrack,
+          onProgress: () => {},
+        },
+        {
+          downloadViaBuilder: async (input) => {
+            builder.input = input as unknown as Record<string, unknown>;
+            throw new Error("HTTP Error 403: Forbidden");
+          },
+          downloadViaHybrid: async () => {
+            hybridCalls += 1;
+          },
+        },
+      ),
+    /403|Forbidden/i,
+  );
+
+  assert.deepEqual(builder.input?.audioTrack, audioTrack);
+  assert.equal(hybridCalls, 0);
+});

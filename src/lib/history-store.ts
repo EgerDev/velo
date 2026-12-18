@@ -16,6 +16,7 @@ export type HistoryItem = {
   lastPreset: string;
   lastExt: string;
   postprocess?: ArchivePostprocessOptions;
+  audioTrack?: { language: string | null; ids: Record<number, string> };
   downloadedAt: number;
 };
 

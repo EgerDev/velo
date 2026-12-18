@@ -135,15 +135,26 @@ export function archivedHistoryArtifact(item: {
   title: string;
   lastExt: string;
   postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: { language: string | null; ids: Record<number, string> };
 }): {
   filename: string;
   cacheVariant: string;
   postprocess: ArchivePostprocessOptions | undefined;
 } {
   const normalized = normalizeArchivePostprocess(item.postprocess);
+  // Composed exactly like downloadCacheVariant (track first, postprocess
+  // second, `|` joined). Duplicated here because download-variant imports this
+  // module — the dependency cannot run the other way.
+  const parts: string[] = [];
+  const firstTrackId = item.audioTrack
+    ? Object.entries(item.audioTrack.ids).sort(([a], [b]) => Number(a) - Number(b))[0]?.[1]
+    : undefined;
+  if (firstTrackId) parts.push(`tr:${firstTrackId}`);
+  const postprocessVariant = archivePostprocessCacheVariant(normalized);
+  if (postprocessVariant) parts.push(postprocessVariant);
   return {
     filename: archiveDownloadFilename(item.title, item.lastExt || "mp4", normalized),
-    cacheVariant: archivePostprocessCacheVariant(normalized),
+    cacheVariant: parts.join("|"),
     postprocess: hasArchivePostprocess(normalized) ? normalized : undefined,
   };
 }

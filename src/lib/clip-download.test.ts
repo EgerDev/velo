@@ -129,3 +129,31 @@ test("downloadClipFile does not fall back to a full-video path after the clip re
   );
   assert.equal(calls, 1);
 });
+
+
+test("clip downloads carry the exact audio track to the builder", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  await downloadClipFile(
+    {
+      videoId: "jNQXAC9IVRw",
+      title: "Me at the zoo",
+      preset: { id: "hd", itag: 22, kind: "av", title: "720p", hint: "", ext: "mp4", codec: null, size: null, height: 720, hasAudio: true },
+      start: 2,
+      end: 8,
+      audioTrack: { language: "fr", ids: { 140: "140-12" } },
+      onProgress: () => {},
+    },
+    {
+      makeHeaders: () => new Headers(),
+      cookiesForDownload: () => "",
+      mintPoToken: async () => "",
+      fetchImpl: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        const blob = new Blob([new Uint8Array(4096)], { type: "video/mp4" });
+        return new Response(blob, { status: 200, headers: { "content-type": "video/mp4" } });
+      },
+      save: async () => "download",
+    },
+  );
+  assert.deepEqual(bodies[0]?.audioTrack, { language: "fr", ids: { 140: "140-12" } });
+});

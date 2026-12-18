@@ -74,6 +74,7 @@ import {
 import type { DownloadProgress } from "@/lib/download-client";
 import { ArchiveOptions } from "@/components/archive-options";
 import { archiveOutputExt, type ArchivePostprocessOptions } from "@/lib/archive-postprocess";
+import type { AudioTrack } from "@/lib/audio-tracks";
 import { StepLog } from "@/components/step-log";
 import {
   estimateClipSize,
@@ -121,6 +122,9 @@ type VideoPanelProps = {
   progress: DownloadProgress | null;
   archiveOptions: ArchivePostprocessOptions;
   onArchiveOptions: (next: ArchivePostprocessOptions) => void;
+  audioTracks: AudioTrack[];
+  audioTrackKey: string | null;
+  onAudioTrackKey: (key: string) => void;
   canGoBack: boolean;
   onSelect: (id: string) => void;
   onDownload: () => void;
@@ -296,6 +300,9 @@ export function VideoPanel({
   progress,
   archiveOptions,
   onArchiveOptions,
+  audioTracks,
+  audioTrackKey,
+  onAudioTrackKey,
   canGoBack,
   onSelect,
   onDownload,
@@ -1089,6 +1096,31 @@ export function VideoPanel({
               );
             })}
           </div>
+
+          {audioTracks.length > 1 && audioTracks.some((track) => track.exact) ? (
+            <label className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/70 px-3.5 py-3">
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-fg">Audio track</span>
+                <span className="block text-[11px] text-muted">
+                  {audioTracks.some((track) => !track.exact)
+                    ? "Some tracks are unavailable — exact downloads need the yt-dlp listing."
+                    : "Downloads use exactly this track, never an arbitrary one."}
+                </span>
+              </span>
+              <select
+                value={audioTrackKey ?? audioTracks.find((track) => track.role === "original")?.key ?? audioTracks[0]?.key}
+                disabled={downloading}
+                onChange={(event) => onAudioTrackKey(event.target.value)}
+                className="h-9 max-w-[55%] truncate rounded-lg border border-border bg-surface px-2 text-xs text-fg"
+              >
+                {audioTracks.map((track) => (
+                  <option key={track.key} value={track.key} disabled={!track.exact}>
+                    {track.label}{track.exact ? "" : " (unavailable)"}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
 
           <ArchiveOptions
             options={archiveOptions}

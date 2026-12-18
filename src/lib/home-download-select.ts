@@ -3,6 +3,7 @@ import type { DownloadProgress } from "./download-client.ts";
 import type { MediaSections } from "./ytdlp-auth.ts";
 import type { VideoPreset } from "./youtube-types.ts";
 import type { ArchivePostprocessOptions } from "./archive-postprocess.ts";
+import type { AudioTrackSelection } from "./download-variant.ts";
 
 export type HomeDownloadOutcome = {
   mode: "merged";
@@ -20,6 +21,7 @@ export type HomeDownloadBase = {
   signal?: AbortSignal;
   onProgress: (progress: DownloadProgress) => void;
   postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
 };
 
 export type HomeDownloadRequest = HomeDownloadBase & {
