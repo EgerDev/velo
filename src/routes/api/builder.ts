@@ -1,17 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { z } from "zod";
 import { parseVideoId } from "@/lib/youtube";
 import { mediaSectionsFromRange } from "@/lib/clip-range";
 import type { MediaSections } from "@/lib/ytdlp-auth";
+import type { ArchivePostprocessOptions } from "@/lib/archive-postprocess";
 
-const bodySchema = z.object({
-  id: z.string(),
-  itag: z.number().int().positive(),
-  cookies: z.string().max(400_000).optional(),
-  pot: z.string().max(4000).optional(),
-  start: z.number().finite().nonnegative().optional(),
-  end: z.number().finite().nonnegative().optional(),
-});
+import { builderRequestSchema } from "@/lib/builder-request";
+
+const bodySchema = builderRequestSchema;
 
 async function handleBuilder(
   request: Request,
@@ -20,6 +15,7 @@ async function handleBuilder(
   cookies?: string,
   pot?: string,
   sections?: MediaSections,
+  postprocess?: Partial<ArchivePostprocessOptions>,
 ) {
   const { cookiesNeedSession, downloadQuotaResponse, downloadQuotaRefund } = await import("@/lib/guest-limit.server");
   const blocked = await cookiesNeedSession(request, cookies);
@@ -30,7 +26,7 @@ async function handleBuilder(
 
   try {
     const { streamBuilderDownload } = await import("@/lib/builder.server");
-    return await streamBuilderDownload({ id, itag, cookies, pot, sections, signal: request.signal });
+    return await streamBuilderDownload({ id, itag, cookies, pot, sections, postprocess, signal: request.signal });
   } catch (err) {
     await downloadQuotaRefund(request);
     const { isQueueError } = await import("@/lib/download-pool.server");
@@ -81,7 +77,7 @@ export const Route = createFileRoute("/api/builder")({
           const message = err instanceof Error ? err.message : "Invalid clip range.";
           return Response.json({ error: message }, { status: 400 });
         }
-        return handleBuilder(request, id, parsed.data.itag, parsed.data.cookies, parsed.data.pot, sections);
+        return handleBuilder(request, id, parsed.data.itag, parsed.data.cookies, parsed.data.pot, sections, parsed.data.postprocess);
       },
     },
   },

@@ -72,6 +72,8 @@ import {
   summarizeSamples,
 } from "@/lib/throttle-advisor";
 import type { DownloadProgress } from "@/lib/download-client";
+import { ArchiveOptions } from "@/components/archive-options";
+import { archiveOutputExt, type ArchivePostprocessOptions } from "@/lib/archive-postprocess";
 import { StepLog } from "@/components/step-log";
 import {
   estimateClipSize,
@@ -117,6 +119,8 @@ type VideoPanelProps = {
   selected: VideoPreset | null;
   downloading: boolean;
   progress: DownloadProgress | null;
+  archiveOptions: ArchivePostprocessOptions;
+  onArchiveOptions: (next: ArchivePostprocessOptions) => void;
   canGoBack: boolean;
   onSelect: (id: string) => void;
   onDownload: () => void;
@@ -290,6 +294,8 @@ export function VideoPanel({
   selected,
   downloading,
   progress,
+  archiveOptions,
+  onArchiveOptions,
   canGoBack,
   onSelect,
   onDownload,
@@ -1084,6 +1090,15 @@ export function VideoPanel({
             })}
           </div>
 
+          <ArchiveOptions
+            options={archiveOptions}
+            captions={video.captions}
+            hasChapters={chapters.length > 0}
+            isAudio={selected?.kind === "audio"}
+            disabled={downloading}
+            onChange={onArchiveOptions}
+          />
+
           {/* Primary Download CTA Action */}
         <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
           <Button
@@ -1107,7 +1122,7 @@ export function VideoPanel({
               <span>
                 Download {selected.title}
                 <span className="font-normal opacity-85 ml-1.5">
-                  ({formatBytes(selected.size)} · {selected.ext.toUpperCase()})
+                  ({formatBytes(selected.size)} · {archiveOutputExt(selected.ext, archiveOptions).toUpperCase()})
                 </span>
               </span>
             ) : (

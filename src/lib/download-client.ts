@@ -1,14 +1,22 @@
-import { fileBasename, type VideoPreset } from "@/lib/youtube";
-import type { HybridStep } from "@/lib/hybrid-download";
-import { classifyDownloadError, isUserAbort, type DownloadErrorCode } from "@/lib/download-error";
-import { saveViaBuilderThenHybrid } from "@/lib/save-escalate";
+import { fileBasename } from "./safe-filename.ts";
+import type { VideoPreset } from "./youtube-types.ts";
+import type { HybridStep } from "./hybrid-download.ts";
+import { classifyDownloadError, isUserAbort, type DownloadErrorCode } from "./download-error.ts";
+import { saveViaBuilderThenHybrid } from "./save-escalate.ts";
 import {
   beginBuilderSave,
   discardPendingSave,
   saveMediaBlob,
   type PendingSave,
-} from "@/lib/builder-save";
-import { linkAbort } from "@/lib/abort-link";
+} from "./builder-save.ts";
+import { linkAbort } from "./abort-link.ts";
+import {
+  archiveDownloadFilename,
+  archiveOutputExt,
+  hasArchivePostprocess,
+  normalizeArchivePostprocess,
+  type ArchivePostprocessOptions,
+} from "./archive-postprocess.ts";
 
 export type DownloadProgress = {
   label: string;
@@ -73,7 +81,7 @@ async function hybridMux(opts: {
   // Before downloading: don't spend the bandwidth on a file we can't combine.
   assertBrowserMuxFits(preset.size);
   const { hybridFetchBlob } = await import("@/lib/hybrid-download");
-  const { cookiesForDownload } = await import("@/lib/cookie-store");
+  const { cookiesForDownload } = await import("./cookie-store.ts");
   opts.signal?.throwIfAborted();
   const cookies = cookiesForDownload(opts.signedIn);
   const abort = new AbortController();
@@ -147,6 +155,11 @@ async function hybridMux(opts: {
   }
 }
 
+export type DownloadPresetDeps = {
+  downloadViaBuilder?: typeof import("./builder-download.ts").downloadViaBuilder;
+  downloadViaHybrid?: typeof import("./hybrid-download.ts").downloadViaHybrid;
+};
+
 export async function downloadPresetFile(opts: {
   videoId: string;
   title: string;
@@ -156,25 +169,30 @@ export async function downloadPresetFile(opts: {
   pendingSave?: PendingSave;
   signal?: AbortSignal;
   onProgress: (progress: DownloadProgress) => void;
-}): Promise<DownloadOutcome> {
+  postprocess?: Partial<ArchivePostprocessOptions>;
+}, deps: DownloadPresetDeps = {}): Promise<DownloadOutcome> {
   const { videoId, title, preset, onProgress, signedIn } = opts;
+  const postprocess = normalizeArchivePostprocess(opts.postprocess);
+  const archival = hasArchivePostprocess(postprocess);
+  const outputExt = archiveOutputExt(preset.ext, postprocess);
   const base = fileBasename(title);
-  const name = opts.filename ?? `${base}.${preset.ext}`;
+  const name = opts.filename ?? archiveDownloadFilename(base, preset.ext, postprocess);
   // Release the picker handle on failure only when we opened it here; when the
   // caller passed one in, the caller owns its disposal.
   const owned = !opts.pendingSave;
   const pending = opts.pendingSave ?? beginBuilderSave(name);
   const signal = opts.signal ? AbortSignal.any([opts.signal, pending.scope.signal]) : pending.scope.signal;
   try {
-    const { cookiesForDownload } = await import("@/lib/cookie-store");
+    const { cookiesForDownload } = await import("./cookie-store.ts");
     signal.throwIfAborted();
     const cookies = cookiesForDownload(signedIn);
     return await saveViaBuilderThenHybrid({
       signal,
+      allowHybrid: !archival,
       runBuilder: async () => {
-        const { downloadViaBuilder } = await import("@/lib/builder-download");
+        const runBuilderDownload = deps.downloadViaBuilder ?? (await import("@/lib/builder-download")).downloadViaBuilder;
         signal.throwIfAborted();
-        await downloadViaBuilder({
+        await runBuilderDownload({
           videoId,
           title,
           filename: name,
@@ -183,8 +201,9 @@ export async function downloadPresetFile(opts: {
           pendingSave: pending,
           signal,
           onProgress,
+          postprocess,
         });
-        return { mode: "merged" as const, itag: preset.itag, ext: preset.ext, title: preset.title };
+        return { mode: "merged" as const, itag: preset.itag, ext: outputExt, title: preset.title };
       },
       runHybrid: async (builderErr) => {
         onProgress({
@@ -196,9 +215,9 @@ export async function downloadPresetFile(opts: {
             if (!preset.audioItag && (preset.kind === "video" || preset.hasAudio === false)) {
               throw new Error("Need an audio track for this quality.");
             }
-            const { downloadViaHybrid } = await import("@/lib/hybrid-download");
+            const runHybridDownload = deps.downloadViaHybrid ?? (await import("@/lib/hybrid-download")).downloadViaHybrid;
             signal.throwIfAborted();
-            await downloadViaHybrid({
+            await runHybridDownload({
               videoId,
               itag: preset.itag,
               filename: name,
@@ -207,7 +226,7 @@ export async function downloadPresetFile(opts: {
               signal,
               onProgress: (label, percent) => onProgress({ label, percent }),
             });
-            return { mode: "merged" as const, itag: preset.itag, ext: preset.ext, title: preset.title };
+            return { mode: "merged" as const, itag: preset.itag, ext: outputExt, title: preset.title };
           }
           await hybridMux({
             videoId,
@@ -219,7 +238,7 @@ export async function downloadPresetFile(opts: {
             signal,
             onProgress,
           });
-          return { mode: "merged" as const, itag: preset.itag, ext: preset.ext, title: preset.title };
+          return { mode: "merged" as const, itag: preset.itag, ext: outputExt, title: preset.title };
         } catch (hybridErr) {
           if (isUserAbort(hybridErr, signal)) throw hybridErr;
           const { downloadHint } = await import("@/lib/download-error");

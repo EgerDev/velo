@@ -26,8 +26,8 @@ export type StorageStatus = {
   percent: number;
 };
 
-export function cacheKey(videoId: string, itag: number, owner = mediaCacheOwner()): string {
-  return `${owner}:${videoId}:${itag}`;
+export function cacheKey(videoId: string, itag: number, owner = mediaCacheOwner(), cacheVariant = ""): string {
+  return `${owner}:${videoId}:${itag}${cacheVariant ? `:${cacheVariant}` : ""}`;
 }
 
 
@@ -124,6 +124,7 @@ export async function putCachedMedia(opts: {
   itag: number;
   filename: string;
   blob: Blob;
+  cacheVariant?: string;
 }, scope = mediaCacheScope()): Promise<void> {
   if (typeof indexedDB === "undefined" || scope !== mediaCacheScope()) return;
   const { owner } = scope;
@@ -142,7 +143,7 @@ export async function putCachedMedia(opts: {
     // Exclude the row we are about to overwrite. `store.put` replaces it, so
     // counting it as an insert made a re-download silently drop a different
     // cached video.
-    const replacing = cacheKey(opts.videoId, opts.itag, owner);
+    const replacing = cacheKey(opts.videoId, opts.itag, owner, opts.cacheVariant ?? "");
     const evict = pickEvictions(
       mine
         .filter((row) => row.key !== replacing)
@@ -194,15 +195,16 @@ export async function blobIsMedia(blob: Blob): Promise<boolean> {
     const head = new Uint8Array(await blob.slice(0, 512).arrayBuffer());
     // Accepts converted audio (mp3/flac/wav/ogg) too, not just YouTube's own
     // fragment containers — an encoder output is still real media.
+    if (head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04) return true;
     return looksLikeMediaFile(head) !== null;
   } catch {
     return false;
   }
 }
 
-export async function getCachedMedia(videoId: string, itag: number, scope = mediaCacheScope()): Promise<CachedMedia | null> {
+export async function getCachedMedia(videoId: string, itag: number, scope = mediaCacheScope(), cacheVariant = ""): Promise<CachedMedia | null> {
   if (typeof indexedDB === "undefined" || scope !== mediaCacheScope()) return null;
-  const key = cacheKey(videoId, itag, scope.owner);
+  const key = cacheKey(videoId, itag, scope.owner, cacheVariant);
   try {
     const db = await openDb();
     try {

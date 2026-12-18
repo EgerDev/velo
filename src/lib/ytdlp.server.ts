@@ -25,6 +25,9 @@ import {
   markDirectYtdlpBlocked,
   TMP_PREFIX,
 } from "@/lib/ytdlp-python.server";
+import { archivePostprocessCacheVariant, type ArchivePostprocessOptions } from "@/lib/archive-postprocess";
+import { muxOutputFilename } from "@/lib/split-chapters.server";
+import { selectDownloadedMedia } from "@/lib/media-output.server";
 import {
   acquireYtdlpSlot,
   coalesceFile,
@@ -53,6 +56,7 @@ async function runClient(opts: {
   trustedProxy?: boolean;
   impersonate?: boolean;
   sections?: MediaSections;
+  postprocess?: Partial<ArchivePostprocessOptions>;
   signal?: AbortSignal;
 }): Promise<string> {
   let processProxy = opts.proxy;
@@ -65,7 +69,9 @@ async function runClient(opts: {
   const args = ytdlpArgv({ ...opts, proxy: processProxy });
   return withRetry(
     async () => {
-      const leftovers = (await readdir(opts.dir)).filter((name) => name.startsWith("media."));
+      const leftovers = (await readdir(opts.dir)).filter((name) =>
+        name.startsWith("media.") || name.startsWith("chapter-"),
+      );
       await Promise.all(leftovers.map((name) => rm(join(opts.dir, name), { force: true })));
       let result = await run(pythonBin(), args, ytdlpRunTimeoutMs(opts), opts.signal);
       if (result.code !== 0 && /requested format is not available/i.test(result.stderr)) {
@@ -89,9 +95,10 @@ async function runClient(opts: {
         });
         throw Object.assign(new Error(formatYtdlpFailure(opts.client, fail)), { ytdlp: fail });
       }
-      const files = (await readdir(opts.dir)).filter((name) => name.startsWith("media."));
-      if (!files[0]) throw new Error(`${opts.client}: produced no file.`);
-      return files[0];
+      const files = await readdir(opts.dir);
+      const media = selectDownloadedMedia(files);
+      if (!media) throw new Error(`${opts.client}: produced no file.`);
+      return media;
     },
     {
       attempts: 2,
@@ -129,6 +136,7 @@ async function muxOne(opts: {
   cookies?: string;
   pot?: string;
   sections?: MediaSections;
+  postprocess?: Partial<ArchivePostprocessOptions>;
   signal?: AbortSignal;
 }): Promise<MuxResult> {
   // Before the tmpdir, the client ladder and the SOCKS hops: none of that can
@@ -177,7 +185,7 @@ async function muxOne(opts: {
 
     const attempt = async (client: string, proxy?: string, trustedProxy = false): Promise<MuxResult> => {
       checkLadder();
-      const filename = await runClient({
+      const mediaFilename = await runClient({
         dir,
         id: opts.id,
         itag: opts.itag,
@@ -193,8 +201,10 @@ async function muxOne(opts: {
         trustedProxy,
         impersonate,
         sections: opts.sections,
+        postprocess: opts.postprocess,
         signal: opts.signal,
       });
+      const filename = await muxOutputFilename(dir, mediaFilename, opts.postprocess);
       const filePath = join(dir, filename);
       if (!(await looksLikeMediaFile(filePath))) throw new Error(`${client}: not a media file.`);
       const size = (await stat(filePath)).size;
@@ -343,12 +353,14 @@ export async function downloadWithYtdlp(opts: {
   cookies?: string;
   pot?: string;
   sections?: MediaSections;
+  postprocess?: Partial<ArchivePostprocessOptions>;
   signal?: AbortSignal;
 }): Promise<Response> {
   const privateMux = Boolean(opts.cookies?.trim());
   const uncachedMux = privateMux || Boolean(opts.sections);
+  const postprocessVariant = archivePostprocessCacheVariant(opts.postprocess);
   if (!uncachedMux) {
-    const cached = await muxCacheGet(opts.id, opts.itag);
+    const cached = await muxCacheGet(opts.id, opts.itag, postprocessVariant);
     if (cached) {
       if (opts.signal?.aborted) throw new Error("aborted");
       return mediaFileResponse(cached.path, cached.filename, "cache", "anon", cached.size);
@@ -378,12 +390,12 @@ export async function downloadWithYtdlp(opts: {
     );
   }
 
-  const stored = await coalesceFile(`${opts.id}.${opts.itag}`, async () => {
-    const cached = await muxCacheGet(opts.id, opts.itag);
+  const stored = await coalesceFile(`${opts.id}.${opts.itag}${postprocessVariant ? `.${postprocessVariant}` : ""}`, async () => {
+    const cached = await muxCacheGet(opts.id, opts.itag, postprocessVariant);
     if (cached) return cached;
     const produced = await runMux();
     try {
-      return await muxCachePut(opts.id, opts.itag, produced.path, produced.filename);
+      return await muxCachePut(opts.id, opts.itag, produced.path, produced.filename, postprocessVariant);
     } finally {
       void rm(produced.tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }

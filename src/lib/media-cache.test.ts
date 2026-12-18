@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mediaCacheScope } from "./media-cache-owner.ts";
-import { cacheBudget, cacheKey, isUsableCachedBlob, pickEvictions, planRecentSave, putCachedMedia, setMediaCacheOwner } from "./media-cache.ts";
+import { blobIsMedia, cacheBudget, cacheKey, isUsableCachedBlob, pickEvictions, planRecentSave, putCachedMedia, setMediaCacheOwner } from "./media-cache.ts";
 
 test("cache key is unique per account", () => {
   setMediaCacheOwner("guest");
@@ -114,4 +114,23 @@ test("an account switch during a cache write discards the pending copy", async (
   finishEstimate({ usage: 0, quota: 1024 ** 3 });
   await pending;
   assert.deepEqual(writes, []);
+});
+
+
+test("postprocessed media uses a distinct browser cache key", () => {
+  assert.equal(cacheKey("dQw4w9WgXcQ", 137, "guest"), "guest:dQw4w9WgXcQ:137");
+  assert.notEqual(
+    cacheKey("dQw4w9WgXcQ", 137, "guest", "meta"),
+    cacheKey("dQw4w9WgXcQ", 137, "guest", "split"),
+  );
+  assert.notEqual(
+    cacheKey("dQw4w9WgXcQ", 137, "guest", "meta"),
+    cacheKey("dQw4w9WgXcQ", 137, "guest"),
+  );
+});
+
+test("a chapter ZIP is accepted as a downloadable artifact rather than mistaken for a block page", async () => {
+  const bytes = new Uint8Array(4096);
+  bytes.set([0x50, 0x4b, 0x03, 0x04]);
+  assert.equal(await blobIsMedia(new Blob([bytes], { type: "application/zip" })), true);
 });

@@ -45,3 +45,23 @@ test("an aborted save does not start the hybrid race", async () => {
     (err: unknown) => err instanceof Error && err.name === "AbortError",
   );
 });
+
+
+test("archival saves do not fall back to an unprocessed hybrid file", async () => {
+  let hybrid = 0;
+  await assert.rejects(
+    () =>
+      saveViaBuilderThenHybrid({
+        allowHybrid: false,
+        runBuilder: async () => {
+          throw new Error("HTTP Error 403: Forbidden");
+        },
+        runHybrid: async () => {
+          hybrid += 1;
+          return "unprocessed";
+        },
+      }),
+    /403|Forbidden/i,
+  );
+  assert.equal(hybrid, 0);
+});

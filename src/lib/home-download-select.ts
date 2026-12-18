@@ -2,6 +2,7 @@ import type { PendingSave } from "./builder-save.ts";
 import type { DownloadProgress } from "./download-client.ts";
 import type { MediaSections } from "./ytdlp-auth.ts";
 import type { VideoPreset } from "./youtube-types.ts";
+import type { ArchivePostprocessOptions } from "./archive-postprocess.ts";
 
 export type HomeDownloadOutcome = {
   mode: "merged";
@@ -18,6 +19,7 @@ export type HomeDownloadBase = {
   pendingSave?: PendingSave;
   signal?: AbortSignal;
   onProgress: (progress: DownloadProgress) => void;
+  postprocess?: Partial<ArchivePostprocessOptions>;
 };
 
 export type HomeDownloadRequest = HomeDownloadBase & {
@@ -34,7 +36,7 @@ export async function downloadHomeMedia(
   deps: HomeDownloadDeps = {},
 ): Promise<HomeDownloadOutcome> {
   if (opts.clip) {
-    const { clip, ...base } = opts;
+    const { clip, postprocess: _clipPostprocess, ...base } = opts;
     const downloadClip =
       deps.downloadClip ?? (await import("./clip-download.ts")).downloadClipFile;
     return downloadClip({ ...base, start: clip.start, end: clip.end });

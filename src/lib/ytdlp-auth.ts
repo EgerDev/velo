@@ -12,6 +12,11 @@
 import { parseCookieImport } from "./cookies.ts";
 import { THROTTLE_FLAGS } from "./throttle.ts";
 import { formatYtdlpSection } from "./time-trimmer.ts";
+import {
+  hasArchivePostprocess,
+  normalizeArchivePostprocess,
+  type ArchivePostprocessOptions,
+} from "./archive-postprocess.ts";
 
 export type MediaSections = {
   start: number;
@@ -111,7 +116,9 @@ export function ytdlpRunTimeoutMs(opts: {
   itag: number;
   proxy?: string;
   cookiePath?: string;
+  postprocess?: Partial<ArchivePostprocessOptions>;
 }): number {
+  if (hasArchivePostprocess(opts.postprocess)) return 8 * 60_000;
   if (opts.proxy || opts.cookiePath || isVideoOnlyItag(opts.itag) || opts.itag === 96)
     return 180_000;
   return 45_000;
@@ -325,6 +332,7 @@ export function ytdlpArgv(opts: {
   trustedProxy?: boolean;
   impersonate?: boolean;
   sections?: MediaSections;
+  postprocess?: Partial<ArchivePostprocessOptions>;
 }): string[] {
   const client = resolvePlayerClient(opts.client);
   const args = [
@@ -379,11 +387,33 @@ export function ytdlpArgv(opts: {
       "--force-keyframes-at-cuts",
     );
   }
-  args.push(
-    "-o",
-    `${opts.dir}/media.%(ext)s`,
-    `https://www.youtube.com/watch?v=${opts.id}`,
-  );
+  const postprocess = normalizeArchivePostprocess(opts.postprocess);
+  if (hasArchivePostprocess(postprocess)) {
+    if (postprocess.embedMetadata) args.push("--embed-metadata");
+    if (postprocess.embedChapters) args.push("--embed-chapters");
+    else if (postprocess.embedMetadata) args.push("--no-embed-chapters");
+    if (postprocess.embedThumbnail) args.push("--embed-thumbnail");
+    if (postprocess.embedSubtitles) {
+      args.push(
+        "--embed-subs",
+        "--compat-options",
+        "no-keep-subs",
+        postprocess.subtitleAuto ? "--write-auto-subs" : "--write-subs",
+        "--sub-langs",
+        postprocess.subtitleLang ?? "en",
+      );
+    }
+    if (postprocess.removeSponsorblock) args.push("--sponsorblock-remove", "default");
+    if (postprocess.splitChapters) args.push("--split-chapters");
+  }
+  args.push("-o", `${opts.dir}/media.%(ext)s`);
+  if (postprocess.splitChapters) {
+    args.push(
+      "-o",
+      `chapter:${opts.dir}/chapter-%(section_number)02d - %(title)s - %(section_title)s.%(ext)s`,
+    );
+  }
+  args.push(`https://www.youtube.com/watch?v=${opts.id}`);
   return args;
 }
 

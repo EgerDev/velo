@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { VideoPreset } from "@/lib/youtube";
+import type { ArchivePostprocessOptions } from "./archive-postprocess.ts";
 import { setMediaCacheOwner } from "./media-cache-owner.ts";
 
 export type HistoryItem = {
@@ -14,6 +15,7 @@ export type HistoryItem = {
   lastItag: number;
   lastPreset: string;
   lastExt: string;
+  postprocess?: ArchivePostprocessOptions;
   downloadedAt: number;
 };
 

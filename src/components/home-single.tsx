@@ -12,6 +12,7 @@ import type { ResultsView } from "@/lib/home-draft";
 import type { DownloadProgress, OfferedFile } from "@/lib/download-client";
 import { parsePlaylistId, parseVideoId, type ResolvedVideo, type VideoFormat, type VideoPreset } from "@/lib/youtube";
 import { parseChannelInput } from "@/lib/youtube-channel";
+import type { ArchivePostprocessOptions } from "@/lib/archive-postprocess";
 
 const loadVideoPanel = () => import("@/components/video-panel");
 const VideoPanel = lazy(() => loadVideoPanel().then((module) => ({ default: module.VideoPanel })));
@@ -25,6 +26,7 @@ export type FallbackPrompt = {
   requestedPreset: VideoPreset;
   fallbackPreset: VideoPreset;
   errorText?: string;
+  postprocess?: ArchivePostprocessOptions;
 };
 
 export function HomeSingle(props: {
@@ -41,10 +43,12 @@ export function HomeSingle(props: {
   offer: OfferedFile[] | null;
   results: ResultsView | null;
   fallbackPrompt: FallbackPrompt | null;
+  archiveOptions: ArchivePostprocessOptions;
+  onArchiveOptions: (next: ArchivePostprocessOptions) => void;
   onUrl: (value: string) => void;
   onLookup: (raw?: string) => void;
   onClearError: () => void;
-  onDownload: (target: ResolvedVideo, preset: VideoPreset, usedFallback?: boolean) => void;
+  onDownload: (target: ResolvedVideo, preset: VideoPreset, usedFallback?: boolean, postprocess?: ArchivePostprocessOptions) => void;
   onDownloadClip: (target: ResolvedVideo, preset: VideoPreset, range: { start: number; end: number }) => void;
   onSelectPreset: (id: string | null) => void;
   onResetVideo: () => void;
@@ -124,7 +128,7 @@ export function HomeSingle(props: {
                     const prompt = props.fallbackPrompt;
                     if (!prompt || prompt.scope.signal.aborted) return;
                     props.onFallback(null);
-                    void props.onDownload(prompt.target, prompt.fallbackPreset, true);
+                    void props.onDownload(prompt.target, prompt.fallbackPreset, true, prompt.postprocess);
                   }}
                 >
                   <DownloadIcon className="size-4 mr-1.5" />
@@ -174,6 +178,8 @@ export function HomeSingle(props: {
             selected={props.selected}
             downloading={props.downloading}
             progress={props.progress}
+            archiveOptions={props.archiveOptions}
+            onArchiveOptions={props.onArchiveOptions}
             canGoBack={Boolean(props.results)}
             onSelect={props.onSelectPreset}
             onDownload={() => {

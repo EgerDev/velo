@@ -128,3 +128,37 @@ test("mediaFileResponse tells the client the real container", async (t: TestCont
     await res.body?.cancel();
   }
 });
+
+
+test("mux cache entries are isolated by postprocess variant", async (t: TestContext) => {
+  const srcDir = await mkdtemp(join(tmpdir(), "velo-pool-variant-"));
+  t.after(async () => {
+    await wipeMuxCache();
+    await rm(srcDir, { recursive: true, force: true });
+  });
+  await wipeMuxCache();
+  const src = join(srcDir, "media.mp4");
+  await writeFile(src, fakeMedia());
+  await muxCachePut("vid-post", 137, src, "media.mp4", "meta");
+  assert.equal(await muxCacheGet("vid-post", 137), null);
+  assert.equal(await muxCacheGet("vid-post", 137, "split"), null);
+  assert.ok(await muxCacheGet("vid-post", 137, "meta"));
+});
+
+test("zip chapter bundles keep their zip mime and can be cached", async (t: TestContext) => {
+  const srcDir = await mkdtemp(join(tmpdir(), "velo-pool-zip-"));
+  t.after(async () => {
+    await wipeMuxCache();
+    await rm(srcDir, { recursive: true, force: true });
+  });
+  await wipeMuxCache();
+  const zip = Buffer.alloc(4096);
+  zip.write("PK\u0003\u0004", 0, "latin1");
+  const src = join(srcDir, "media-chapters.zip");
+  await writeFile(src, zip);
+  const hit = await muxCachePut("vid-zip", 137, src, "media-chapters.zip", "split");
+  assert.ok(await muxCacheGet("vid-zip", 137, "split"));
+  const res = mediaFileResponse(hit.path, hit.filename, "test", "anon", hit.size);
+  assert.equal(res.headers.get("Content-Type"), "application/zip");
+  await res.body?.cancel();
+});

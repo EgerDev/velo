@@ -511,3 +511,78 @@ test("only a genuinely absent binary counts as a missing interpreter", () => {
   assert.equal(isMissingInterpreterError(new Error("spawn failed")), false);
   assert.equal(isMissingInterpreterError(null), false);
 });
+
+
+test("archival postprocess options emit explicit yt-dlp flags and a chapter output template", () => {
+  const argv = ytdlpArgv({
+    dir: "/tmp/x",
+    id: "jNQXAC9IVRw",
+    itag: 137,
+    client: "web_embedded",
+    postprocess: {
+      embedMetadata: true,
+      embedChapters: false,
+      embedThumbnail: true,
+      embedSubtitles: true,
+      subtitleLang: "pt-br",
+      subtitleAuto: true,
+      removeSponsorblock: true,
+      splitChapters: true,
+    },
+  });
+  assert.equal(argv.includes("--embed-metadata"), true);
+  assert.equal(argv.includes("--no-embed-chapters"), true);
+  assert.equal(argv.includes("--embed-chapters"), false);
+  assert.equal(argv.includes("--embed-thumbnail"), true);
+  assert.equal(argv.includes("--embed-subs"), true);
+  assert.equal(argv.includes("--write-auto-subs"), true);
+  assert.equal(argv[argv.indexOf("--compat-options") + 1], "no-keep-subs");
+  assert.equal(argv[argv.indexOf("--sub-langs") + 1], "pt-br");
+  assert.equal(argv[argv.indexOf("--sponsorblock-remove") + 1], "default");
+  assert.equal(argv.includes("--split-chapters"), true);
+  const outputs = argv.flatMap((arg, index) => (arg === "-o" ? [argv[index + 1] ?? ""] : []));
+  assert.equal(outputs.length, 2);
+  assert.equal(outputs[0], "/tmp/x/media.%(ext)s");
+  assert.equal(outputs[1], "chapter:/tmp/x/chapter-%(section_number)02d - %(title)s - %(section_title)s.%(ext)s");
+});
+
+test("manual subtitle embedding requests manual captions; chapter embedding is opt-in", () => {
+  const argv = ytdlpArgv({
+    dir: "/tmp/x",
+    id: "jNQXAC9IVRw",
+    itag: 22,
+    client: "web_embedded",
+    postprocess: {
+      embedMetadata: false,
+      embedChapters: true,
+      embedThumbnail: false,
+      embedSubtitles: true,
+      subtitleLang: "en",
+      subtitleAuto: false,
+      removeSponsorblock: false,
+      splitChapters: false,
+    },
+  });
+  assert.equal(argv.includes("--write-subs"), true);
+  assert.equal(argv.includes("--write-auto-subs"), false);
+  assert.equal(argv.includes("--embed-chapters"), true);
+  assert.equal(argv.includes("--no-embed-chapters"), false);
+});
+
+test("archival postprocessing gets the full ladder budget instead of the short media timeout", () => {
+  const plain = ytdlpRunTimeoutMs({ itag: 22 });
+  const archival = ytdlpRunTimeoutMs({
+    itag: 22,
+    postprocess: {
+      embedMetadata: true,
+      embedChapters: false,
+      embedThumbnail: false,
+      embedSubtitles: false,
+      subtitleLang: null,
+      subtitleAuto: false,
+      removeSponsorblock: false,
+      splitChapters: true,
+    },
+  });
+  assert.equal(archival > plain, true);
+});

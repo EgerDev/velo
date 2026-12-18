@@ -13,6 +13,14 @@ import type { HistoryItem } from "@/lib/history-store";
 import { clipFilename } from "@/lib/clip-range";
 import type { MediaSections } from "@/lib/ytdlp-auth";
 import { withMetadataCookies } from "@/lib/metadata-payload";
+import {
+  archiveDownloadFilename,
+  archiveOptionsForPresetKind,
+  archivedHistoryArtifact,
+  hasArchivePostprocess,
+  normalizeArchivePostprocess,
+  type ArchivePostprocessOptions,
+} from "@/lib/archive-postprocess";
 
 let resolveService: Promise<typeof import("@/lib/resolve-video")> | null = null;
 
@@ -111,6 +119,7 @@ export async function runHomeDownload(opts: {
   preset: VideoPreset;
   usedFallback?: boolean;
   clip?: MediaSections;
+  postprocess?: Partial<ArchivePostprocessOptions>;
   pending?: ReturnType<typeof beginBuilderSave>;
   isPending: boolean;
   signedIn: boolean;
@@ -129,9 +138,13 @@ export async function runHomeDownload(opts: {
   opts.abortRef.current?.abort();
   const abort = new AbortController();
   opts.abortRef.current = abort;
+  const postprocess = archiveOptionsForPresetKind(
+    normalizeArchivePostprocess(opts.postprocess),
+    opts.preset.kind,
+  );
   const downloadName = opts.clip
     ? clipFilename(opts.target.title, opts.preset.ext, opts.clip)
-    : `${opts.target.title}.${opts.preset.ext}`;
+    : archiveDownloadFilename(opts.target.title, opts.preset.ext, postprocess);
   const pendingSave = opts.pending ?? beginBuilderSave(downloadName);
   if (pendingSave.scope !== mediaCacheScope()) {
     void discardPendingSave(pendingSave);
@@ -163,6 +176,7 @@ export async function runHomeDownload(opts: {
       signal,
       onProgress,
       clip: opts.clip,
+      postprocess,
     });
     wrote = true;
     settled = true;
@@ -177,6 +191,7 @@ export async function runHomeDownload(opts: {
       lastItag: saved.itag,
       lastPreset: saved.title,
       lastExt: saved.ext,
+      ...(hasArchivePostprocess(postprocess) ? { postprocess } : {}),
     });
     toast.success(`Saving ${saved.title}`);
   } catch (err) {
@@ -195,6 +210,7 @@ export async function runHomeDownload(opts: {
           requestedPreset: opts.preset,
           fallbackPreset: fallback,
           errorText: err instanceof Error ? err.message : "YouTube restricted this stream.",
+          postprocess,
         });
         toast.warning(`YouTube restricted ${opts.preset.title}. Fallback option available below.`);
         return;
@@ -223,17 +239,25 @@ export async function redownloadHistoryItem(opts: {
   abortRef: MutableRefObject<AbortController | null>;
   updateUrl: (url: string) => void;
   applyVideo: (result: ResolvedVideo, itag?: number) => void;
-  runDownload: (target: ResolvedVideo, preset: VideoPreset, usedFallback: boolean, pending: ReturnType<typeof beginBuilderSave>) => Promise<void>;
+  runDownload: (
+    target: ResolvedVideo,
+    preset: VideoPreset,
+    usedFallback: boolean,
+    pending: ReturnType<typeof beginBuilderSave>,
+    clip?: MediaSections,
+    postprocess?: ArchivePostprocessOptions,
+  ) => Promise<void>;
   setDownloading: (v: boolean) => void;
   setProgress: (v: DownloadProgress) => void;
 }) {
   opts.abortRef.current?.abort();
   const abort = new AbortController();
   opts.abortRef.current = abort;
-  const pendingSave = beginBuilderSave(`${opts.item.title}.${opts.item.lastExt || "mp4"}`);
+  const artifact = archivedHistoryArtifact(opts.item);
+  const pendingSave = beginBuilderSave(artifact.filename);
   const { getCachedMedia, persistStorage, planRecentSave } = await import("@/lib/media-cache");
   void persistStorage();
-  const cached = await getCachedMedia(opts.item.id, opts.item.lastItag, pendingSave.scope);
+  const cached = await getCachedMedia(opts.item.id, opts.item.lastItag, pendingSave.scope, artifact.cacheVariant);
   if (pendingSave.scope !== mediaCacheScope()) {
     void discardPendingSave(pendingSave);
     return;
@@ -243,7 +267,12 @@ export async function redownloadHistoryItem(opts: {
     opts.setDownloading(true);
     opts.setProgress({ label: plan.label, percent: 90 });
     try {
-      await saveMediaBlob(cached.blob, cached.filename, pendingSave, { videoId: opts.item.id, itag: cached.itag }, abort.signal);
+      await saveMediaBlob(cached.blob, cached.filename, pendingSave, {
+        videoId: opts.item.id,
+        itag: cached.itag,
+        scope: pendingSave.scope,
+        cacheVariant: artifact.cacheVariant,
+      }, abort.signal);
       opts.setProgress({ label: "Saved from this browser", percent: 100 });
       toast.success("Saved from Recent — skipped YouTube");
     } catch (err) {
@@ -269,7 +298,7 @@ export async function redownloadHistoryItem(opts: {
     opts.applyVideo(result, opts.item.lastItag);
     const preset =
       result.presets.find((p) => p.itag === opts.item.lastItag) ?? pickBestPreset(result.presets) ?? result.presets[0];
-    if (preset) await opts.runDownload(result, preset, false, pendingSave);
+    if (preset) await opts.runDownload(result, preset, false, pendingSave, undefined, artifact.postprocess);
     else {
       void discardPendingSave(pendingSave);
       opts.setDownloading(false);

@@ -117,7 +117,7 @@ export async function saveMediaBlob(
   blob: Blob,
   filename: string,
   pending?: PendingSave,
-  cache?: { videoId: string; itag: number; scope?: MediaCacheScope },
+  cache?: { videoId: string; itag: number; scope?: MediaCacheScope; cacheVariant?: string },
   signal?: AbortSignal,
 ): Promise<"picker" | "download" | "tab"> {
   const scope = pending?.scope ?? cache?.scope ?? mediaCacheScope();
@@ -129,7 +129,8 @@ export async function saveMediaBlob(
   if (signal?.aborted || scope !== mediaCacheScope()) throw new DOMException("aborted", "AbortError");
   const name = safeDownloadName(filename);
   if (cache) {
-    void putCachedMedia({ ...cache, filename: name, blob }, scope).catch(() => undefined);
+    const { scope: _cacheScope, ...cacheRow } = cache;
+    void putCachedMedia({ ...cacheRow, filename: name, blob }, scope).catch(() => undefined);
   }
   const written = await writePendingSave(pending, blob);
   if (written === "saved") return "picker";

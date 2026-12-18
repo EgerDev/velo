@@ -16,6 +16,12 @@ import { useKeyboardShortcuts } from "@/lib/use-keyboard-shortcuts";
 import { mapExtensionPreset, readDraftUrl, useDraftUrl, writeDraftUrl, type ResultsView } from "@/lib/home-draft";
 import { lookupVideo, redownloadHistoryItem, runHomeDownload } from "@/lib/home-actions";
 import { deepLinkFromSearchParams } from "@/lib/share-target";
+import {
+  archiveOptionsForPresetKind,
+  defaultArchivePostprocessOptions,
+  normalizeArchivePostprocess,
+  type ArchivePostprocessOptions,
+} from "@/lib/archive-postprocess";
 
 export const Route = createFileRoute("/")({ component: Home });
 
@@ -26,6 +32,7 @@ function Home() {
   const [video, setVideo] = useState<ResolvedVideo | null>(null);
   const [results, setResults] = useState<ResultsView | null>(null);
   const [presetId, setPresetId] = useState<string | null>(null);
+  const [archiveOptions, setArchiveOptions] = useState<ArchivePostprocessOptions>(() => defaultArchivePostprocessOptions());
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
@@ -99,6 +106,11 @@ function Home() {
     return video.presets.find((p) => p.id === presetId) ?? pickBestPreset(video.presets) ?? video.presets[0] ?? null;
   }, [video, presetId]);
 
+  const effectiveArchiveOptions = useMemo(() => {
+    const normalized = normalizeArchivePostprocess(archiveOptions);
+    return archiveOptionsForPresetKind(normalized, selected?.kind ?? "av");
+  }, [archiveOptions, selected?.kind]);
+
   useEffect(() => {
     if (!autoDownloadRef.current || !video || !selected || downloading) return;
     autoDownloadRef.current = false;
@@ -130,6 +142,7 @@ function Home() {
 
   function applyVideo(result: ResolvedVideo, preferredItag?: number) {
     setVideo(result);
+    setArchiveOptions(defaultArchivePostprocessOptions(result.captions));
     const wanted = wantedPresetRef.current;
     const preferred =
       (preferredItag != null
@@ -173,12 +186,14 @@ function Home() {
     usedFallback = false,
     pending?: Parameters<typeof runHomeDownload>[0]["pending"],
     clip?: Parameters<typeof runHomeDownload>[0]["clip"],
+    postprocess: ArchivePostprocessOptions = effectiveArchiveOptions,
   ) {
     await runHomeDownload({
       target,
       preset,
       usedFallback,
       clip,
+      postprocess,
       pending,
       isPending,
       signedIn,
@@ -261,6 +276,8 @@ function Home() {
           offer={offer}
           results={results}
           fallbackPrompt={visibleFallback}
+          archiveOptions={archiveOptions}
+          onArchiveOptions={setArchiveOptions}
           onUrl={updateUrl}
           onLookup={(raw) => void lookup(raw)}
           onClearError={() => {
@@ -268,7 +285,8 @@ function Home() {
             setStatus("idle");
             updateUrl("");
           }}
-          onDownload={(target, preset, usedFallback) => void runDownload(target, preset, usedFallback)}
+          onDownload={(target, preset, usedFallback, postprocess) =>
+            void runDownload(target, preset, usedFallback, undefined, undefined, postprocess)}
           onDownloadClip={(target, preset, range) => void runDownload(target, preset, false, undefined, range)}
           onSelectPreset={setPresetId}
           onResetVideo={() => {

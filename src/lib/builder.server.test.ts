@@ -13,3 +13,33 @@ test("clip downloads skip innertube because it cannot cut a time range", () => {
   assert.deepEqual(builderAttemptPlan(18, { start: 15, end: 75 }), ["ytdlp"]);
   assert.deepEqual(builderAttemptPlan(22, { start: 15, end: 75 }), ["ytdlp"]);
 });
+
+
+test("archival postprocessing skips innertube because only yt-dlp can transform the file", () => {
+  assert.deepEqual(
+    builderAttemptPlan(18, undefined, {
+      embedMetadata: true,
+      embedChapters: false,
+      embedThumbnail: false,
+      embedSubtitles: false,
+      subtitleLang: null,
+      subtitleAuto: false,
+      removeSponsorblock: false,
+      splitChapters: false,
+    }),
+    ["ytdlp"],
+  );
+  assert.deepEqual(
+    builderAttemptPlan(22, undefined, {
+      embedMetadata: false,
+      embedChapters: false,
+      embedThumbnail: false,
+      embedSubtitles: false,
+      subtitleLang: null,
+      subtitleAuto: false,
+      removeSponsorblock: false,
+      splitChapters: true,
+    }),
+    ["ytdlp"],
+  );
+});
