@@ -15,6 +15,7 @@ import { useToolsBadge } from "@/lib/use-tools-badge";
 import { useKeyboardShortcuts } from "@/lib/use-keyboard-shortcuts";
 import { mapExtensionPreset, readDraftUrl, useDraftUrl, writeDraftUrl, type ResultsView } from "@/lib/home-draft";
 import { lookupVideo, redownloadHistoryItem, runHomeDownload } from "@/lib/home-actions";
+import { deepLinkFromSearchParams } from "@/lib/share-target";
 
 export const Route = createFileRoute("/")({ component: Home });
 
@@ -71,7 +72,7 @@ function Home() {
       if (params.get("lang")) preferredLangRef.current = params.get("lang");
       if (params.get("auto") === "1") autoDownloadRef.current = true;
 
-      const deepLink = params.get("v") || params.get("url") || params.get("q");
+      const deepLink = deepLinkFromSearchParams(params);
       if (deepLink && !urlRef.current) {
         updateUrl(deepLink);
         void lookup(deepLink);

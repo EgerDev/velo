@@ -2,31 +2,51 @@ import { readdirSync, readFileSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
 import { zipSync } from "fflate";
 
-const prefix = "extensions/velo-session";
+const distributions = [
+  { source: ["extensions", "velo-session"], publicName: "velo-session" },
+  { source: ["extension"], publicName: "velo-full" },
+];
+
 const contentTypes = new Map([
   [".zip", "application/zip"],
   [".js", "text/javascript; charset=utf-8"],
+  [".mjs", "text/javascript; charset=utf-8"],
   [".json", "application/json"],
   [".html", "text/html; charset=utf-8"],
+  [".css", "text/css; charset=utf-8"],
   [".txt", "text/plain; charset=utf-8"],
+  [".md", "text/markdown; charset=utf-8"],
+  [".svg", "image/svg+xml"],
   [".png", "image/png"],
 ]);
 
+function distributionAssets(root, { source, publicName }) {
+  const sourceDir = join(root, ...source);
+  const files = readdirSync(sourceDir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(sourceDir, join(entry.parentPath, entry.name)).split(sep).join("/"))
+    .sort();
+  const prefix = `extensions/${publicName}`;
+  /** @type {Map<string, Uint8Array>} */
+  const assets = new Map();
+  /** @type {Record<string, Uint8Array>} */
+  const archive = {};
+  for (const file of files) {
+    const data = readFileSync(join(sourceDir, file));
+    assets.set(`${prefix}/${file}`, data);
+    archive[`${publicName}/${file}`] = data;
+  }
+  assets.set(`${prefix}.zip`, zipSync(archive, { mtime: new Date(2000, 0, 1) }));
+  return assets;
+}
+
 /** @param {string} root */
 export function veloExtensionAssets(root) {
-  const source = join(root, "extensions", "velo-session");
-  const files = readdirSync(source, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => relative(source, join(entry.parentPath, entry.name)))
-    .sort();
   /** @type {Map<string, Uint8Array>} */
-  const assets = new Map(files.map((file) => [
-    `${prefix}/${file.split(sep).join("/")}`, readFileSync(join(source, file)),
-  ]));
-  const archive = Object.fromEntries(
-    Array.from(assets, ([name, data]) => [name.slice("extensions/".length), data]),
-  );
-  assets.set(`${prefix}.zip`, zipSync(archive, { mtime: new Date(2000, 0, 1) }));
+  const assets = new Map();
+  for (const distribution of distributions) {
+    for (const [name, data] of distributionAssets(root, distribution)) assets.set(name, data);
+  }
   return assets;
 }
 
@@ -37,7 +57,7 @@ export function veloExtensionPlugin() {
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
         const path = request.url?.split("?", 1)[0]?.slice(1) ?? "";
-        if (!path.startsWith(prefix) || (request.method !== "GET" && request.method !== "HEAD")) {
+        if (!path.startsWith("extensions/") || (request.method !== "GET" && request.method !== "HEAD")) {
           return next();
         }
         const asset = veloExtensionAssets(server.config.root).get(path);

@@ -617,19 +617,62 @@ test("migration chain applies cleanly on in-memory PGLite", async () => {
   }
 });
 
-test("the extension ZIP and unpacked distribution are generated from the same source", () => {
-  const sourceDir = join(ROOT, "extensions", "velo-session");
-  const sourceFiles = listTree(sourceDir).map((rel) => rel.split(sep).join("/"));
-  const assets = veloExtensionAssets(ROOT);
-  const archive = unzipSync(assets.get("extensions/velo-session.zip"));
-  assert.ok(sourceFiles.includes("manifest.json"));
-  assert.deepEqual(Object.keys(archive).sort(), sourceFiles.map((rel) => `velo-session/${rel}`).sort());
-  assert.equal(assets.size, sourceFiles.length + 1);
+function sourceFilesFor(...parts) {
+  return listTree(join(ROOT, ...parts)).map((rel) => rel.split(sep).join("/"));
+}
+
+function assertPackagedExtension(assets, { sourceParts, publicName, requiredFiles }) {
+  const sourceDir = join(ROOT, ...sourceParts);
+  const sourceFiles = sourceFilesFor(...sourceParts);
+  const zipBytes = assets.get(`extensions/${publicName}.zip`);
+  assert.ok(zipBytes, `extensions/${publicName}.zip must be generated`);
+  const archive = unzipSync(zipBytes);
+  for (const rel of requiredFiles) assert.ok(sourceFiles.includes(rel), `${publicName} source must include ${rel}`);
+  assert.deepEqual(Object.keys(archive).sort(), sourceFiles.map((rel) => `${publicName}/${rel}`).sort());
   for (const rel of sourceFiles) {
     const expected = readFileSync(join(sourceDir, rel));
-    assert.deepEqual(Buffer.from(assets.get(`extensions/velo-session/${rel}`)), expected, rel);
-    assert.deepEqual(Buffer.from(archive[`velo-session/${rel}`]), expected, rel);
+    assert.deepEqual(Buffer.from(assets.get(`extensions/${publicName}/${rel}`)), expected, rel);
+    assert.deepEqual(Buffer.from(archive[`${publicName}/${rel}`]), expected, rel);
   }
+  return sourceFiles;
+}
+
+test("the session extension ZIP and unpacked distribution are generated from the same source", () => {
+  const assets = veloExtensionAssets(ROOT);
+  assertPackagedExtension(assets, {
+    sourceParts: ["extensions", "velo-session"],
+    publicName: "velo-session",
+    requiredFiles: ["manifest.json", "content.js"],
+  });
+});
+
+test("the full extension ZIP is generated from extension/ with browser entry points intact", () => {
+  const assets = veloExtensionAssets(ROOT);
+  assertPackagedExtension(assets, {
+    sourceParts: ["extension"],
+    publicName: "velo-full",
+    requiredFiles: ["manifest.json", "content.js", "background.js", "popup.html"],
+  });
+});
+
+test("extension packaging emits exactly the two public extension distributions", () => {
+  const assets = veloExtensionAssets(ROOT);
+  const sessionFiles = sourceFilesFor("extensions", "velo-session");
+  const fullFiles = sourceFilesFor("extension");
+  const expected = [
+    ...sessionFiles.map((rel) => `extensions/velo-session/${rel}`),
+    "extensions/velo-session.zip",
+    ...fullFiles.map((rel) => `extensions/velo-full/${rel}`),
+    "extensions/velo-full.zip",
+  ].sort();
+  assert.deepEqual([...assets.keys()].sort(), expected);
+});
+
+test("the session guide exposes both the session add-on and full capture extension downloads", () => {
+  const guide = read("src/components/session-guide.tsx");
+  assert.match(guide, /\/extensions\/velo-session\.zip/);
+  assert.match(guide, /\/extensions\/velo-full\.zip/);
+  assert.match(guide, /Download Velo Capture Extension/);
 });
 
 test("invariant helpers self-test on synthetic snippets", () => {

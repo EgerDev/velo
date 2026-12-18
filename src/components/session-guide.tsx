@@ -17,6 +17,7 @@ import { toast } from "@/lib/lazy-toast";
 import { cn } from "@/lib/utils";
 
 export const VELO_EXTENSION_ZIP = "/extensions/velo-session.zip";
+export const VELO_FULL_EXTENSION_ZIP = "/extensions/velo-full.zip";
 
 export const INGEST_BOOKMARKLET_CODE = `javascript:(function(){window.open('https://'+window.location.host+'/?v='+encodeURIComponent(window.location.href));})();`;
 
@@ -188,6 +189,15 @@ export function SessionGuide({
                 Download Velo YouTube Session
               </a>
             </Button>
+            <Button asChild variant="secondary" className="h-9 w-full justify-start text-xs">
+              <a href={VELO_FULL_EXTENSION_ZIP} download="velo-full.zip">
+                <ExternalLink className="size-3.5 mr-1.5" />
+                Download Velo Capture Extension
+              </a>
+            </Button>
+            <p className="text-muted leading-relaxed">
+              The capture extension adds in-page download buttons, right-click capture, queueing, transcript tools, and session sync.
+            </p>
           </div>
 
           <div className="space-y-2">
