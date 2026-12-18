@@ -82,13 +82,14 @@ export function parseVideoId(input: string): string | null {
 export function parsePlaylistId(input: string): string | null {
   const raw = cleanYoutubeInput(input);
   if (!raw) return null;
+  if (raw === "WL" || raw === "LL") return raw;
   if (PLAYLIST_ID_RE.test(raw)) return raw;
 
   const url = asYoutubeUrl(raw);
   if (!url) return null;
   const list = url.searchParams.get("list");
   if (!list) return null;
-  if (list === "WL" || list === "LL") return null;
+  if (list === "WL" || list === "LL") return list;
   if (PLAYLIST_ID_RE.test(list) || /^[a-zA-Z0-9_-]{13,80}$/.test(list)) return list;
   return null;
 }

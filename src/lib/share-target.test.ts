@@ -32,6 +32,14 @@ describe("deepLinkFromSearchParams", () => {
     );
   });
 
+  it("extracts a channel URL shared in the text field", () => {
+    const shared = "Channel: https://www.youtube.com/@veritasium/videos";
+    assert.equal(
+      deepLinkFromSearchParams(new URLSearchParams(`text=${encodeURIComponent(shared)}`)),
+      "https://www.youtube.com/@veritasium",
+    );
+  });
+
   it("falls back to plain shared text as a search and returns null when empty", () => {
     assert.equal(deepLinkFromSearchParams(new URLSearchParams("text=lofi%20beats")), "lofi beats");
     assert.equal(deepLinkFromSearchParams(new URLSearchParams("title=only%20a%20title")), null);

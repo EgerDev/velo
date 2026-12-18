@@ -7,6 +7,7 @@
  */
 
 import { parseVideoId, parsePlaylistId, youtubeWatchUrl } from "./youtube.ts";
+import { channelRefKey, channelRefUrl, parseChannelInput } from "./youtube-channel.ts";
 
 export type BulkQualityPreset = "1080p" | "720p" | "360p" | "audio" | "transcript";
 
@@ -42,6 +43,7 @@ export type BulkItem = {
 export type BulkExtractionResult = {
   videoIds: string[];
   playlistIds: string[];
+  channelInputs: string[];
   totalUnique: number;
 };
 
@@ -60,11 +62,12 @@ export function bulkAbortStatus(opts: {
  */
 export function extractYoutubeLinks(rawText: string): BulkExtractionResult {
   if (!rawText || typeof rawText !== "string") {
-    return { videoIds: [], playlistIds: [], totalUnique: 0 };
+    return { videoIds: [], playlistIds: [], channelInputs: [], totalUnique: 0 };
   }
 
   const videoIdSet = new Set<string>();
   const playlistIdSet = new Set<string>();
+  const channelInputMap = new Map<string, string>();
 
   // Split by line breaks, commas, spaces, tabs, or quotes
   const tokens = rawText
@@ -79,7 +82,14 @@ export function extractYoutubeLinks(rawText: string): BulkExtractionResult {
       playlistIdSet.add(playlistId);
     }
 
-    // 2. Try video match
+    // 2. Try channel match. Keep the canonical URL so handle/user/vanity
+    // inputs remain resolvable after the freeform paste is discarded.
+    const channelRef = parseChannelInput(token);
+    if (channelRef) {
+      channelInputMap.set(channelRefKey(channelRef), channelRefUrl(channelRef));
+    }
+
+    // 3. Try video match
     const videoId = parseVideoId(token);
     if (videoId && !videoIdSet.has(videoId)) {
       videoIdSet.add(videoId);
@@ -111,6 +121,7 @@ export function extractYoutubeLinks(rawText: string): BulkExtractionResult {
   return {
     videoIds: Array.from(videoIdSet),
     playlistIds: Array.from(playlistIdSet),
+    channelInputs: Array.from(channelInputMap.values()),
     totalUnique: videoIdSet.size,
   };
 }

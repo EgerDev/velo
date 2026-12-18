@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { metadataCookiesSchema, metadataSessionFromCookies } from "./metadata-session.ts";
+import { PLAYLIST_MAX_LIMIT, collectionMetadataCost } from "./playlist-pagination.ts";
 
 async function assertMetadataBudget(cost = 1): Promise<void> {
   const { getRequest } = await import("@tanstack/react-start/server");
@@ -34,6 +35,12 @@ const playbackSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_-]{11}$/),
   itag: z.number().int().positive(),
   cookies: metadataCookiesSchema,
+});
+
+const collectionLimitSchema = z.number().int().min(1).max(PLAYLIST_MAX_LIMIT).optional();
+
+const collectionSchema = urlSchema.extend({
+  limit: collectionLimitSchema,
 });
 
 const cipherSchema = z.object({
@@ -83,11 +90,19 @@ export const resolvePlayback = createServerFn({ method: "POST" })
   });
 
 export const resolvePlaylist = createServerFn({ method: "POST" })
-  .validator((input: unknown) => urlSchema.parse(input))
+  .validator((input: unknown) => collectionSchema.parse(input))
   .handler(async ({ data }) => {
-    await assertMetadataBudget();
+    await assertMetadataBudget(collectionMetadataCost(data.limit));
     const { resolveYoutubePlaylist } = await import("@/lib/youtube.server");
-    return resolveYoutubePlaylist(data.url, metadataSessionFromCookies(data.cookies));
+    return resolveYoutubePlaylist(data.url, metadataSessionFromCookies(data.cookies), data.limit);
+  });
+
+export const resolveChannel = createServerFn({ method: "POST" })
+  .validator((input: unknown) => collectionSchema.parse(input))
+  .handler(async ({ data }) => {
+    await assertMetadataBudget(collectionMetadataCost(data.limit));
+    const { resolveYoutubeChannel } = await import("@/lib/youtube.server");
+    return resolveYoutubeChannel(data.url, metadataSessionFromCookies(data.cookies), data.limit);
   });
 
 export const fetchTranscript = createServerFn({ method: "POST" })

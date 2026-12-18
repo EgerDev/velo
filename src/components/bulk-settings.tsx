@@ -8,9 +8,11 @@ export function BulkSettings(props: {
   setQueueOptions: (v: BulkQueueOptions | ((p: BulkQueueOptions) => BulkQueueOptions)) => void;
   expandPlaylists: boolean;
   setExpandPlaylists: (v: boolean) => void;
+  playlistLimit: number;
+  setPlaylistLimit: (v: number) => void;
 }) {
   return (
-    <div className="mt-4 pt-4 border-t border-border/60 grid grid-cols-1 sm:grid-cols-4 gap-4 text-xs">
+    <div className="mt-4 pt-4 border-t border-border/60 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 text-xs">
       <div>
         <label className="text-subtle font-medium block mb-1">Quality Preset</label>
         <select
@@ -56,7 +58,21 @@ export function BulkSettings(props: {
         </select>
       </div>
       <div>
-        <label className="text-subtle font-medium block mb-1">Playlist Auto-Expand</label>
+        <label className="text-subtle font-medium block mb-1">Collection Limit</label>
+        <select
+          aria-label="Collection item limit"
+          value={props.playlistLimit}
+          onChange={(e) => props.setPlaylistLimit(Number(e.target.value))}
+          className="w-full rounded-md border border-border bg-elevated px-2.5 py-1.5 text-fg text-xs focus:outline-none focus:ring-1 focus:ring-accent"
+        >
+          <option value={50}>50 items</option>
+          <option value={100}>100 items</option>
+          <option value={200}>200 items</option>
+          <option value={500}>500 items (max)</option>
+        </select>
+      </div>
+      <div>
+        <label className="text-subtle font-medium block mb-1">Collection Expansion</label>
         <label className="flex items-center gap-2 mt-2 cursor-pointer text-fg">
           <input
             type="checkbox"
@@ -64,7 +80,7 @@ export function BulkSettings(props: {
             onChange={(e) => props.setExpandPlaylists(e.target.checked)}
             className="rounded border-border text-accent focus:ring-accent size-4"
           />
-          Expand playlist items
+          Expand playlists and channels
         </label>
       </div>
     </div>

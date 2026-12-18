@@ -45,6 +45,7 @@ import { processBulkTranscriptItems } from "@/lib/transcript-batch";
 import { startBulkQueue } from "@/lib/bulk-queue-run";
 import { loadBulkLinks, resolveBulkMetadata } from "@/lib/bulk-load";
 import { cookiesForDownload } from "@/lib/cookie-store";
+import { PLAYLIST_DEFAULT_LIMIT } from "@/lib/playlist-pagination";
 
 type BulkDownloaderProps = {
   onSelectSingleVideo?: (url: string) => void;
@@ -76,6 +77,7 @@ export function BulkDownloader({ onSelectSingleVideo, initialIds, signedIn }: Bu
   const runRef = useRef(0);
   const [globalPreset, setGlobalPreset] = useState<BulkQualityPreset>("1080p");
   const [expandPlaylists, setExpandPlaylists] = useState(true);
+  const [playlistLimit, setPlaylistLimit] = useState(PLAYLIST_DEFAULT_LIMIT);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
@@ -102,6 +104,7 @@ export function BulkDownloader({ onSelectSingleVideo, initialIds, signedIn }: Bu
       items,
       globalPreset,
       expandPlaylists,
+      playlistLimit,
       signedIn,
       extracted,
       mutate,
@@ -241,6 +244,8 @@ export function BulkDownloader({ onSelectSingleVideo, initialIds, signedIn }: Bu
       setQueueOptions={setQueueOptions}
       expandPlaylists={expandPlaylists}
       setExpandPlaylists={setExpandPlaylists}
+      playlistLimit={playlistLimit}
+      setPlaylistLimit={setPlaylistLimit}
       extracted={extracted}
       handleLoadLinks={() => void handleLoadLinks()}
       pasteSampleBatch={pasteSampleBatch}

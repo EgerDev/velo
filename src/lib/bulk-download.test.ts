@@ -37,6 +37,21 @@ Check out these videos:
     assert.equal(result.playlistIds[0], "PLrAXtmErZgOdP_8GztsuKi9up55ofpq42");
   });
 
+  it("extracts watch-later, liked, and channel collections", () => {
+    const channelId = "UCabcdefghijklmnopqrstuv";
+    const raw = `
+https://www.youtube.com/playlist?list=WL
+https://www.youtube.com/playlist?list=LL
+https://www.youtube.com/@veritasium/videos
+https://www.youtube.com/channel/${channelId}
+`;
+    const result = extractYoutubeLinks(raw);
+    assert.deepEqual(result.playlistIds, ["WL", "LL"]);
+    assert.equal(result.channelInputs.length, 2);
+    assert.ok(result.channelInputs.some((input) => input.includes("@veritasium")));
+    assert.ok(result.channelInputs.some((input) => input.includes(channelId)));
+  });
+
   it("handles empty or garbage input gracefully", () => {
     assert.equal(extractYoutubeLinks("").totalUnique, 0);
     assert.equal(extractYoutubeLinks("random text without youtube").totalUnique, 0);

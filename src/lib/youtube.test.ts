@@ -101,9 +101,11 @@ describe("parsePlaylistId", () => {
     assert.equal(parsePlaylistId("PLrAXtmRdnEQy6nuLMOVkdYdXKdL3r0i"), "PLrAXtmRdnEQy6nuLMOVkdYdXKdL3r0i");
   });
 
-  it("rejects watch-later and liked lists", () => {
-    assert.equal(parsePlaylistId("https://www.youtube.com/playlist?list=WL"), null);
-    assert.equal(parsePlaylistId("https://www.youtube.com/playlist?list=LL"), null);
+  it("parses watch-later and liked lists so authenticated sessions can open them", () => {
+    assert.equal(parsePlaylistId("https://www.youtube.com/playlist?list=WL"), "WL");
+    assert.equal(parsePlaylistId("https://www.youtube.com/playlist?list=LL"), "LL");
+    assert.equal(parsePlaylistId("WL"), "WL");
+    assert.equal(parsePlaylistId("LL"), "LL");
   });
 });
 

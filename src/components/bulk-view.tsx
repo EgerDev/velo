@@ -35,7 +35,9 @@ export type BulkViewProps = {
   setQueueOptions: (v: BulkQueueOptions | ((p: BulkQueueOptions) => BulkQueueOptions)) => void;
   expandPlaylists: boolean;
   setExpandPlaylists: (v: boolean) => void;
-  extracted: { totalUnique: number; playlistIds: string[]; videoIds: string[] };
+  playlistLimit: number;
+  setPlaylistLimit: (v: number) => void;
+  extracted: { totalUnique: number; playlistIds: string[]; videoIds: string[]; channelInputs: string[] };
   handleLoadLinks: () => void;
   pasteSampleBatch: () => void;
   items: BulkItem[];
@@ -56,7 +58,7 @@ export type BulkViewProps = {
 
 export function BulkView({
   inputText, setInputText, showOptions, setShowOptions, globalPreset, setGlobalPreset,
-  mutate, queueOptions, setQueueOptions, expandPlaylists, setExpandPlaylists,
+  mutate, queueOptions, setQueueOptions, expandPlaylists, setExpandPlaylists, playlistLimit, setPlaylistLimit,
   extracted, handleLoadLinks, pasteSampleBatch, items, stats, isProcessing,
   startQueue, pauseQueue, retryFailed, clearQueue, showExportMenu, setShowExportMenu,
   copyScript, copyUrlList, copyJson, onSelectSingleVideo, removeItem,
@@ -104,6 +106,8 @@ export function BulkView({
             setQueueOptions={setQueueOptions}
             expandPlaylists={expandPlaylists}
             setExpandPlaylists={setExpandPlaylists}
+            playlistLimit={playlistLimit}
+            setPlaylistLimit={setPlaylistLimit}
           />
         ) : null}
 
@@ -143,16 +147,16 @@ export function BulkView({
             </div>
 
             <div className="flex items-center gap-3">
-              {extracted.totalUnique > 0 || extracted.playlistIds.length > 0 ? (
+              {extracted.totalUnique > 0 || extracted.playlistIds.length > 0 || extracted.channelInputs.length > 0 ? (
                 <span className="text-xs font-mono font-medium text-accent">
                   {extracted.totalUnique} video(s)
-                  {extracted.playlistIds.length > 0 ? ` + ${extracted.playlistIds.length} playlist(s)` : ""} detected
+                  {extracted.playlistIds.length + extracted.channelInputs.length > 0 ? ` + ${extracted.playlistIds.length + extracted.channelInputs.length} collection(s)` : ""} detected
                 </span>
               ) : null}
 
               <Button
                 onClick={handleLoadLinks}
-                disabled={!extracted.totalUnique && !extracted.playlistIds.length}
+                disabled={!extracted.totalUnique && !extracted.playlistIds.length && !extracted.channelInputs.length}
                 className="cursor-pointer gap-1.5 text-xs h-8 bg-accent text-accent-fg font-medium hover:bg-accent/90"
               >
                 <ListPlus className="size-3.5" />

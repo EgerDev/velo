@@ -136,6 +136,8 @@ export type PlaylistResult = {
   author: string;
   thumbnail: string | null;
   total: string | null;
+  totalItems: number | null;
+  truncated: boolean;
   items: SearchHit[];
 };
 

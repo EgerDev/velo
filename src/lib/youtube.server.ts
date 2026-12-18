@@ -1,5 +1,4 @@
 import type {
-  CaptionTrack,
   ResolvedVideo,
   SearchHit,
   PlaylistResult,
@@ -13,8 +12,14 @@ import {
   publishedAtFromInfo,
   youtubeWatchUrl,
 } from "@/lib/youtube";
-import { getClient, getPlayableInfo, type PlayableInfo } from "@/lib/youtube-client.server";
+import { getClient, getPlayableInfo, type InnertubeClient, type PlayableInfo } from "@/lib/youtube-client.server";
 import type { MetadataSessionOptions } from "@/lib/ytdlp-auth";
+import { channelRefUrl, parseChannelInput, type ChannelRef } from "@/lib/youtube-channel";
+import {
+  collectContinuationItems,
+  normalizeCollectionLimit,
+  parseTotalItems,
+} from "@/lib/playlist-pagination";
 import { collectCaptions, collectTranslationLanguages } from "@/lib/youtube-captions.server";
 import { toFormat, uniqueFormats, toSearchHit, uniqueHits, pickThumbnail, type RawFormat } from "@/lib/youtube-map.server";
 
@@ -167,34 +172,129 @@ export async function searchYoutubeVideos(
   }
 }
 
+type ContinuationPage = {
+  items?: readonly unknown[];
+  videos?: readonly unknown[];
+  has_continuation: boolean;
+  getContinuation: () => Promise<ContinuationPage>;
+};
+
+function searchHitsOn(page: ContinuationPage): SearchHit[] {
+  const source = page.items ?? page.videos ?? [];
+  return [...source]
+    .map((item) => toSearchHit(item))
+    .filter((item): item is SearchHit => item !== null);
+}
+
+async function collectCollectionItems(firstPage: ContinuationPage, limit: number) {
+  return collectContinuationItems<ContinuationPage, SearchHit>({
+    firstPage,
+    limit,
+    readItems: searchHitsOn,
+    keyOf: (item) => item.id,
+    hasContinuation: (page) => page.has_continuation,
+    getContinuation: (page) => page.getContinuation(),
+    stopOnContinuationError: true,
+  });
+}
+
+function totalText(raw: string | null | undefined): string | null {
+  const text = raw?.trim();
+  return text && text !== "N/A" ? text : null;
+}
+
 export async function resolveYoutubePlaylist(
   input: string,
   session?: MetadataSessionOptions,
+  limitInput?: number,
 ): Promise<PlaylistResult> {
   const id = parsePlaylistId(input);
   if (!id) throw new Error("That doesn’t look like a playlist link.");
+  if ((id === "WL" || id === "LL") && !session?.cookie) {
+    throw new Error("Import your YouTube session cookies to open Watch Later or Liked videos.");
+  }
+  const limit = normalizeCollectionLimit(limitInput);
   try {
     const yt = await getClient(session);
     const playlist = await yt.getPlaylist(id);
-    const items = uniqueHits(
-      [...(playlist?.items || [])]
-        .map((item) => toSearchHit(item))
-        .filter((item): item is SearchHit => item !== null),
-    );
-    if (!items.length) {
+    const collected = await collectCollectionItems(playlist, limit);
+    if (!collected.items.length) {
       throw new Error("This playlist is empty or isn’t available.");
     }
     const info = playlist.info;
+    const total = totalText(info?.total_items);
     return {
       id,
-      title: info?.title?.trim() || "Playlist",
+      title: info?.title?.trim() || (id === "WL" ? "Watch Later" : id === "LL" ? "Liked videos" : "Playlist"),
       author: info?.author?.name?.trim() || "YouTube",
-      thumbnail: info?.thumbnails?.[0]?.url ?? items[0]?.thumbnail ?? null,
-      total: info?.total_items || null,
-      items: items.slice(0, 50),
+      thumbnail: info?.thumbnails?.[0]?.url ?? collected.items[0]?.thumbnail ?? null,
+      total,
+      totalItems: parseTotalItems(total),
+      truncated: collected.truncated,
+      items: collected.items,
     };
   } catch (err) {
     const msg = (err instanceof Error ? err.message : String(err)).replace(/^InnertubeError:\s*/i, "");
     throw new Error(msg || "Could not load playlist information.");
+  }
+}
+
+async function resolveChannelBrowseId(yt: InnertubeClient, ref: Exclude<ChannelRef, { channelId: string }>): Promise<string> {
+  const endpoint = await yt.resolveURL(channelRefUrl(ref));
+  const browseId = (endpoint.payload as { browseId?: unknown } | undefined)?.browseId;
+  if (typeof browseId !== "string" || !browseId.trim()) {
+    throw new Error("Could not resolve that channel URL.");
+  }
+  return browseId;
+}
+
+function channelThumbnail(channel: {
+  metadata?: {
+    avatar?: { url: string; width?: number }[];
+    thumbnail?: { url: string; width?: number }[];
+  };
+}, fallback: string | undefined): string | null {
+  const thumbs = channel.metadata?.avatar ?? channel.metadata?.thumbnail;
+  if (thumbs?.length) return pickThumbnail(thumbs, "channel");
+  return fallback ?? null;
+}
+
+export async function resolveYoutubeChannel(
+  input: string,
+  session?: MetadataSessionOptions,
+  limitInput?: number,
+): Promise<PlaylistResult> {
+  const ref = parseChannelInput(input);
+  if (!ref) throw new Error("That doesn’t look like a channel link.");
+  const limit = normalizeCollectionLimit(limitInput);
+  try {
+    const yt = await getClient(session);
+    const browseId = "channelId" in ref ? ref.channelId : await resolveChannelBrowseId(yt, ref);
+    let channel = await yt.getChannel(browseId);
+    // Tab navigation responses can omit the channel header/metadata even though
+    // they contain the video grid, so capture identity before opening Videos.
+    const rootTitle = channel.metadata.title?.trim() || null;
+    const rootThumbnail = channelThumbnail(channel, undefined);
+    if (channel.has_videos) {
+      channel = await channel.getVideos();
+    }
+    const collected = await collectCollectionItems(channel, limit);
+    if (!collected.items.length) {
+      throw new Error("This channel has no public uploads to queue.");
+    }
+    const title = channel.metadata.title?.trim() || rootTitle || "Channel uploads";
+    return {
+      id: browseId,
+      title,
+      author: "Channel uploads",
+      thumbnail: channelThumbnail(channel, rootThumbnail ?? collected.items[0]?.thumbnail),
+      total: null,
+      totalItems: null,
+      truncated: collected.truncated,
+      items: collected.items,
+    };
+  } catch (err) {
+    const msg = (err instanceof Error ? err.message : String(err)).replace(/^InnertubeError:\s*/i, "");
+    throw new Error(msg || "Could not load channel uploads.");
   }
 }

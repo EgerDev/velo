@@ -11,6 +11,7 @@ import { formatAsPreset } from "@/lib/home-format";
 import type { ResultsView } from "@/lib/home-draft";
 import type { DownloadProgress, OfferedFile } from "@/lib/download-client";
 import { parsePlaylistId, parseVideoId, type ResolvedVideo, type VideoFormat, type VideoPreset } from "@/lib/youtube";
+import { parseChannelInput } from "@/lib/youtube-channel";
 
 const loadVideoPanel = () => import("@/components/video-panel");
 const VideoPanel = lazy(() => loadVideoPanel().then((module) => ({ default: module.VideoPanel })));
@@ -221,13 +222,31 @@ export function HomeSingle(props: {
       {props.results?.kind === "playlist" && !props.video ? (
         <ResultList
           title={props.results.playlist.title}
-          subtitle={props.results.playlist.author ?? "Playlist"}
+          subtitle={collectionSubtitle(props.results.playlist)}
           items={props.results.playlist.items}
           onPick={(item) => void props.onLookup(`https://www.youtube.com/watch?v=${item.id}`)}
         />
       ) : null}
     </>
   );
+}
+
+function collectionSubtitle(playlist: {
+  author: string;
+  total: string | null;
+  totalItems: number | null;
+  truncated: boolean;
+  items: unknown[];
+}): string {
+  const parts = [playlist.author];
+  if (playlist.totalItems != null) parts.push(`${playlist.totalItems.toLocaleString()} videos`);
+  else if (playlist.total) parts.push(playlist.total);
+  parts.push(
+    playlist.truncated
+      ? `showing the first ${playlist.items.length}`
+      : `${playlist.items.length} shown`,
+  );
+  return parts.filter(Boolean).join(" · ");
 }
 
 function VideoPanelSkeleton() {
@@ -258,8 +277,9 @@ function UrlForm(props: {
   onLookup: (raw?: string) => void;
 }) {
   const url = useDraftUrl((s) => s.url);
-  const submitKind = parseVideoId(url) ? "fetch" : parsePlaylistId(url) ? "playlist" : url.trim() ? "search" : "idle";
-  const submitLabel = submitKind === "search" ? "Search" : submitKind === "playlist" ? "Open playlist" : "Fetch";
+  const channelRef = parseChannelInput(url);
+  const submitKind = parseVideoId(url) ? "fetch" : parsePlaylistId(url) || channelRef ? "playlist" : url.trim() ? "search" : "idle";
+  const submitLabel = submitKind === "search" ? "Search" : submitKind === "playlist" ? "Open collection" : "Fetch";
   const SubmitIcon = submitKind === "search" ? Search : submitKind === "playlist" ? Link2 : Gauge;
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {

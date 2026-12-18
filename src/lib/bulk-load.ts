@@ -1,24 +1,39 @@
-import { toast } from "@/lib/lazy-toast";
+import { toast } from "./lazy-toast.ts";
 import {
   createBulkItems,
   importBatchJson,
   type BulkItem,
   type BulkQualityPreset,
-} from "@/lib/bulk-download";
-import { resolveBulkVideos, resolvePlaylist } from "@/lib/resolve-video";
-import { pickBestPreset } from "@/lib/youtube";
-import { withMetadataCookies } from "@/lib/metadata-payload";
+} from "./bulk-download.ts";
+import { resolveBulkVideos, resolveChannel, resolvePlaylist } from "./resolve-video.ts";
+import { pickBestPreset } from "./youtube.ts";
+import { withMetadataCookies } from "./metadata-payload.ts";
 
 export async function resolveBulkMetadata(
   itemsToResolve: BulkItem[],
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void,
   signedIn?: boolean,
+  resolveVideos: typeof resolveBulkVideos = resolveBulkVideos,
 ) {
   const ids = itemsToResolve.map((i) => i.id);
   if (!ids.length) return;
   mutate((prev) => prev.map((item) => (ids.includes(item.id) ? { ...item, status: "resolving" } : item)));
   try {
-    const results = await resolveBulkVideos({ data: withMetadataCookies(signedIn, { ids }) });
+    const results: Awaited<ReturnType<typeof resolveBulkVideos>> = [];
+    // The server function caps one request at 50 ids; collections can now add
+    // hundreds, so chunk instead of failing the whole metadata refresh.
+    for (let offset = 0; offset < ids.length; offset += 50) {
+      const chunk = ids.slice(offset, offset + 50);
+      try {
+        results.push(...await resolveVideos({ data: withMetadataCookies(signedIn, { ids: chunk }) }));
+      } catch (error) {
+        results.push(...chunk.map((id) => ({
+          id,
+          ok: false,
+          error: error instanceof Error ? error.message : "Could not resolve metadata.",
+        })));
+      }
+    }
     mutate((prev) =>
       prev.map((item) => {
         const match = results.find((r) => r.id === item.id);
@@ -59,7 +74,8 @@ export async function loadBulkLinks(opts: {
   globalPreset: BulkQualityPreset;
   expandPlaylists: boolean;
   signedIn?: boolean;
-  extracted: { totalUnique: number; playlistIds: string[]; videoIds: string[] };
+  playlistLimit: number;
+  extracted: { totalUnique: number; playlistIds: string[]; videoIds: string[]; channelInputs: string[] };
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void;
   setInputText: (v: string) => void;
 }) {
@@ -81,36 +97,59 @@ export async function loadBulkLinks(opts: {
     void resolveBulkMetadata(fresh, opts.mutate, opts.signedIn);
     return;
   }
-  if (!opts.extracted.totalUnique && !opts.extracted.playlistIds.length) {
-    toast.error("No valid YouTube video or playlist links found in the text.");
+  if (!opts.extracted.totalUnique && !opts.extracted.playlistIds.length && !opts.extracted.channelInputs.length) {
+    toast.error("No valid YouTube video, playlist, or channel links found in the text.");
     return;
   }
   const newVideoIds = [...opts.extracted.videoIds];
-  if (opts.extracted.playlistIds.length > 0 && opts.expandPlaylists) {
-    toast.info(`Expanding ${opts.extracted.playlistIds.length} playlist(s)...`);
-    const settled = await Promise.allSettled(
-      opts.extracted.playlistIds.map((plId) =>
-        resolvePlaylist({
-          data: withMetadataCookies(opts.signedIn, { url: `https://www.youtube.com/playlist?list=${plId}` }),
-        }),
-      ),
-    );
+  const newVideoIdSet = new Set(newVideoIds);
+  const collectionCount = opts.extracted.playlistIds.length + opts.extracted.channelInputs.length;
+  if (collectionCount > 0 && opts.expandPlaylists) {
+    const noun = collectionCount === 1 ? "collection" : "collections";
+    toast.info(`Expanding ${collectionCount} ${noun}, up to ${opts.playlistLimit} items each...`);
+    const requests: Array<{ label: string; run: () => Promise<Awaited<ReturnType<typeof resolvePlaylist>>> }> = [
+      ...opts.extracted.playlistIds.map((plId) => ({
+        label: plId,
+        run: () =>
+          resolvePlaylist({
+            data: withMetadataCookies(opts.signedIn, {
+              url: `https://www.youtube.com/playlist?list=${plId}`,
+              limit: opts.playlistLimit,
+            }),
+          }),
+      })),
+      ...opts.extracted.channelInputs.map((input) => ({
+        label: input,
+        run: () =>
+          resolveChannel({
+            data: withMetadataCookies(opts.signedIn, { url: input, limit: opts.playlistLimit }),
+          }),
+      })),
+    ];
+    const settled = await Promise.allSettled(requests.map((request) => request.run()));
     settled.forEach((res, i) => {
       if (res.status === "fulfilled") {
-        // The server caps a playlist at 50 (resolveYoutubePlaylist); say so.
-        if (res.value.items.length >= 50 && res.value.total) {
-          toast.info(`Queued the first 50 of ${res.value.total} from "${res.value.title}".`);
+        if (res.value.truncated) {
+          const total = res.value.totalItems != null ? ` of ${res.value.totalItems}` : "";
+          toast.info(
+            `Queued the first ${res.value.items.length}${total} from "${res.value.title}" (limit ${opts.playlistLimit}).`,
+          );
         }
         for (const item of res.value.items) {
-          if (!newVideoIds.includes(item.id)) newVideoIds.push(item.id);
+          if (!newVideoIdSet.has(item.id)) {
+            newVideoIdSet.add(item.id);
+            newVideoIds.push(item.id);
+          }
         }
       } else {
-        toast.warning(`Could not expand playlist: ${opts.extracted.playlistIds[i]}`);
+        toast.warning(`Could not expand collection: ${requests[i]?.label ?? "unknown"}`);
       }
     });
   }
   if (!newVideoIds.length) {
-    toast.error("No video items could be extracted.");
+    toast.error(collectionCount > 0 && !opts.expandPlaylists
+      ? "Enable collection expansion to queue playlist or channel items."
+      : "No video items could be extracted.");
     return;
   }
   const existingIds = new Set(opts.items.map((i) => i.id));

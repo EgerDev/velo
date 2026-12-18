@@ -1,6 +1,7 @@
 import { toast } from "@/lib/lazy-toast";
 import type { MutableRefObject } from "react";
 import { parsePlaylistId, parseVideoId, pickMuxedFallback, pickBestPreset, type ResolvedVideo, type VideoPreset } from "@/lib/youtube";
+import { parseChannelInput } from "@/lib/youtube-channel";
 import type { DownloadProgress } from "@/lib/download-client";
 import { beginBuilderSave, discardPendingSave, saveMediaBlob } from "@/lib/builder-save";
 import { classifyDownloadError, downloadHint, isUserAbort, shouldEscalateSave } from "@/lib/download-error";
@@ -60,6 +61,7 @@ export async function lookupVideo(opts: {
   opts.setOffer(null);
   if (!keepResults) opts.setResults(null);
   const playlistId = parsePlaylistId(trimmed);
+  const channelRef = parseChannelInput(trimmed);
   try {
     if (id) {
       const { resolveVideo } = await loadResolveService();
@@ -73,6 +75,14 @@ export async function lookupVideo(opts: {
     if (playlistId) {
       const { resolvePlaylist } = await loadResolveService();
       const playlist = await resolvePlaylist({ data: withMetadataCookies(opts.signedIn, { url: trimmed }) });
+      if (requestId !== opts.requestRef.current) return;
+      opts.setResults({ kind: "playlist", playlist });
+      opts.setStatus("idle");
+      return;
+    }
+    if (channelRef) {
+      const { resolveChannel } = await loadResolveService();
+      const playlist = await resolveChannel({ data: withMetadataCookies(opts.signedIn, { url: trimmed }) });
       if (requestId !== opts.requestRef.current) return;
       opts.setResults({ kind: "playlist", playlist });
       opts.setStatus("idle");

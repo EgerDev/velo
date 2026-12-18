@@ -76,7 +76,7 @@ export const IP_PLAN: QuotaPlan = {
  * caption lookup — so an unmetered flood of attacker-chosen ids can get the
  * server IP rate-banned by YouTube. Sized generously above honest browsing.
  * Separate plan from `IP_PLAN` so metadata traffic and download traffic don't
- * drain each other's backstop. Capacity holds one playlist expansion plus its
+ * drain each other's backstop. Capacity holds one default collection expansion plus its
  * full bulk batch (50 ids charged together). The window still refills 300
  * lookups per 10 minutes.
  */

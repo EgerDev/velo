@@ -11,5 +11,7 @@ export function deepLinkFromSearchParams(params: Pick<URLSearchParams, "get">): 
   if (videoId) return youtubeWatchUrl(videoId);
   const playlistId = extracted.playlistIds[0];
   if (playlistId) return `https://www.youtube.com/playlist?list=${playlistId}`;
+  const channelInput = extracted.channelInputs[0];
+  if (channelInput) return channelInput;
   return text;
 }

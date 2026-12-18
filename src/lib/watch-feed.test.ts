@@ -37,6 +37,12 @@ describe("parseChannelInput", () => {
     });
   });
 
+  it("decodes percent-encoded handle paths", () => {
+    assert.deepEqual(parseChannelInput("https://www.youtube.com/%40veritasium/videos"), {
+      handle: "veritasium",
+    });
+  });
+
   it("maps /user/ to a legacy user ref and /c/ to a distinct vanity ref", () => {
     // /user/ and /c/ are different YouTube namespaces — resolving a /c/ name
     // through /user/ 404s for most channels, so they must not collapse together.
