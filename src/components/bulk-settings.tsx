@@ -26,7 +26,7 @@ export function BulkSettings(props: {
           <option value="1080p">1080p Full HD</option>
           <option value="720p">720p HD</option>
           <option value="audio">Audio Only</option>
-          <option value="transcript">Subtitles Only (export script)</option>
+          <option value="transcript">Subtitles Only (ZIP)</option>
         </select>
       </div>
       <div>

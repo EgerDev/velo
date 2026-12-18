@@ -15,6 +15,11 @@ export async function processBulkItem(opts: {
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void;
 }) {
   const { item, mutate, scope = mediaCacheScope() } = opts;
+  if (item.preset === "transcript") {
+    const { processBulkTranscriptItems } = await import("./transcript-batch.ts");
+    await processBulkTranscriptItems({ items: [item], signal: opts.signal, scope, mutate });
+    return;
+  }
   let pendingSave: ReturnType<typeof beginBuilderSave> | undefined;
   let wrote = false;
   let lastPct = -1;

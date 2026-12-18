@@ -1,7 +1,7 @@
-import { toast } from "@/lib/lazy-toast";
-import { mediaCacheScope, type MediaCacheScope } from "@/lib/media-cache-owner";
+import { toast } from "./lazy-toast.ts";
+import { mediaCacheScope, type MediaCacheScope } from "./media-cache-owner.ts";
 import type { MutableRefObject } from "react";
-import type { BulkItem, BulkQueueOptions } from "@/lib/bulk-download";
+import type { BulkItem, BulkQueueOptions } from "./bulk-download.ts";
 
 export async function startBulkQueue(opts: {
   isProcessing: boolean;
@@ -15,6 +15,7 @@ export async function startBulkQueue(opts: {
   queueOptions: BulkQueueOptions;
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void;
   processItem: (item: BulkItem, scope: MediaCacheScope) => Promise<void>;
+  processTranscriptItems: (items: BulkItem[], scope: MediaCacheScope) => Promise<void>;
 }) {
   if (opts.isProcessing) return;
   opts.setIsProcessing(true);
@@ -25,9 +26,16 @@ export async function startBulkQueue(opts: {
   const run = ++opts.runRef.current;
   const scope = mediaCacheScope();
   toast.info(`Starting batch download queue (Concurrency: ${opts.queueOptions.maxConcurrency})...`);
-  if (opts.itemsRef.current.some((i) => i.preset === "transcript")) {
-    toast.info("Captions-only items are export-only — use Export → yt-dlp script.");
-  }
+  const transcriptItems = opts.itemsRef.current.filter(
+    (item) =>
+      item.preset === "transcript" &&
+      (item.status === "ready" ||
+        item.status === "pending" ||
+        (item.status === "failed" && item.retryCount < opts.queueOptions.maxRetries)),
+  );
+  const transcriptRun = transcriptItems.length
+    ? opts.processTranscriptItems(transcriptItems, scope)
+    : Promise.resolve();
   const runWorker = async () => {
     while (scope === mediaCacheScope() && opts.runRef.current === run && opts.isProcessingRef.current && !opts.isPausedRef.current) {
       const current = opts.itemsRef.current;
@@ -62,7 +70,7 @@ export async function startBulkQueue(opts: {
     if (i > 0) await new Promise((r) => setTimeout(r, opts.queueOptions.staggerDelayMs * i));
     return runWorker();
   });
-  await Promise.all(workers);
+  await Promise.all([...workers, transcriptRun]);
   if (opts.runRef.current !== run || !opts.isProcessingRef.current) return;
   opts.setIsProcessing(false);
   if (scope !== mediaCacheScope()) return;
