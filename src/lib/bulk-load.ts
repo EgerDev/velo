@@ -8,6 +8,9 @@ import {
 import { resolveBulkVideos, resolveChannel, resolvePlaylist } from "./resolve-video.ts";
 import { pickBestPreset } from "./youtube.ts";
 import { withMetadataCookies } from "./metadata-payload.ts";
+import { applyDownloadArchiveSkips } from "./bulk-archive.ts";
+import { readDownloadArchive } from "./download-archive.ts";
+import { mediaCacheOwner } from "./media-cache-owner.ts";
 
 export async function resolveBulkMetadata(
   itemsToResolve: BulkItem[],
@@ -17,7 +20,11 @@ export async function resolveBulkMetadata(
 ) {
   const ids = itemsToResolve.map((i) => i.id);
   if (!ids.length) return;
-  mutate((prev) => prev.map((item) => (ids.includes(item.id) ? { ...item, status: "resolving" } : item)));
+  mutate((prev) => prev.map((item) =>
+    ids.includes(item.id) && (item.status === "pending" || item.status === "ready" || item.status === "failed")
+      ? { ...item, status: "resolving" }
+      : item,
+  ));
   try {
     const results: Awaited<ReturnType<typeof resolveBulkVideos>> = [];
     // The server function caps one request at 50 ids; collections can now add
@@ -64,7 +71,11 @@ export async function resolveBulkMetadata(
       }),
     );
   } catch {
-    mutate((prev) => prev.map((item) => (ids.includes(item.id) ? { ...item, status: "ready" } : item)));
+    mutate((prev) => prev.map((item) =>
+      ids.includes(item.id) && item.status !== "skipped" && item.status !== "completed" && item.status !== "downloading"
+        ? { ...item, status: "ready" }
+        : item,
+    ));
   }
 }
 
@@ -91,10 +102,15 @@ export async function loadBulkLinks(opts: {
       toast.info("Every video in that manifest is already queued.");
       return;
     }
-    opts.mutate((prev) => [...prev, ...fresh]);
+    const archived = applyDownloadArchiveSkips(fresh, readDownloadArchive(mediaCacheOwner()));
+    const newItems = archived.items;
+    opts.mutate((prev) => [...prev, ...newItems]);
     opts.setInputText("");
-    toast.success(`Imported ${fresh.length} video(s) from the manifest.`);
-    void resolveBulkMetadata(fresh, opts.mutate, opts.signedIn);
+    toast.success(`Imported ${newItems.length} video(s) from the manifest.`);
+    if (archived.newlySkipped) {
+      toast.info(`${archived.newlySkipped} imported item(s) were already downloaded in this browser and are marked skipped.`);
+    }
+    void resolveBulkMetadata(newItems, opts.mutate, opts.signedIn);
     return;
   }
   if (!opts.extracted.totalUnique && !opts.extracted.playlistIds.length && !opts.extracted.channelInputs.length) {
@@ -103,6 +119,7 @@ export async function loadBulkLinks(opts: {
   }
   const newVideoIds = [...opts.extracted.videoIds];
   const newVideoIdSet = new Set(newVideoIds);
+  const collectionMetadata = new Map<string, { collectionTitle: string; collectionIndex: number }>();
   const collectionCount = opts.extracted.playlistIds.length + opts.extracted.channelInputs.length;
   if (collectionCount > 0 && opts.expandPlaylists) {
     const noun = collectionCount === 1 ? "collection" : "collections";
@@ -135,12 +152,18 @@ export async function loadBulkLinks(opts: {
             `Queued the first ${res.value.items.length}${total} from "${res.value.title}" (limit ${opts.playlistLimit}).`,
           );
         }
-        for (const item of res.value.items) {
+        res.value.items.forEach((item, index) => {
+          if (!collectionMetadata.has(item.id)) {
+            collectionMetadata.set(item.id, {
+              collectionTitle: res.value.title,
+              collectionIndex: index + 1,
+            });
+          }
           if (!newVideoIdSet.has(item.id)) {
             newVideoIdSet.add(item.id);
             newVideoIds.push(item.id);
           }
-        }
+        });
       } else {
         toast.warning(`Could not expand collection: ${requests[i]?.label ?? "unknown"}`);
       }
@@ -158,9 +181,17 @@ export async function loadBulkLinks(opts: {
     toast.info("All entered links are already in the queue.");
     return;
   }
-  const newItems = createBulkItems(uniqueNewIds, opts.globalPreset);
+  const createdItems = createBulkItems(uniqueNewIds, opts.globalPreset).map((item) => ({
+    ...item,
+    ...collectionMetadata.get(item.id),
+  }));
+  const archived = applyDownloadArchiveSkips(createdItems, readDownloadArchive(mediaCacheOwner()));
+  const newItems = archived.items;
   opts.mutate((prev) => [...prev, ...newItems]);
   opts.setInputText("");
   toast.success(`Added ${newItems.length} video(s) to the download queue.`);
+  if (archived.newlySkipped) {
+    toast.info(`${archived.newlySkipped} item(s) were already downloaded in this browser and are marked skipped.`);
+  }
   void resolveBulkMetadata(newItems, opts.mutate, opts.signedIn);
 }

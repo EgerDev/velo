@@ -2,6 +2,8 @@ import { toast } from "./lazy-toast.ts";
 import { mediaCacheScope, type MediaCacheScope } from "./media-cache-owner.ts";
 import type { MutableRefObject } from "react";
 import type { BulkItem, BulkQueueOptions } from "./bulk-download.ts";
+import { applyDownloadArchiveSkips } from "./bulk-archive.ts";
+import { readDownloadArchive } from "./download-archive.ts";
 
 export async function startBulkQueue(opts: {
   isProcessing: boolean;
@@ -26,9 +28,20 @@ export async function startBulkQueue(opts: {
   const run = ++opts.runRef.current;
   const scope = mediaCacheScope();
   toast.info(`Starting batch download queue (Concurrency: ${opts.queueOptions.maxConcurrency})...`);
+  const archived = applyDownloadArchiveSkips(opts.itemsRef.current, readDownloadArchive(scope.owner));
+  if (archived.newlySkipped) {
+    opts.mutate((prev) => {
+      const byId = new Map(archived.items.map((item) => [item.id, item]));
+      return prev.map((item) => byId.get(item.id) ?? item);
+    });
+    toast.info(
+      `Skipped ${archived.newlySkipped} item(s) already downloaded in this browser. Use Redownload to save them again.`,
+    );
+  }
   const transcriptItems = opts.itemsRef.current.filter(
     (item) =>
       item.preset === "transcript" &&
+      item.selected !== false &&
       (item.status === "ready" ||
         item.status === "pending" ||
         (item.status === "failed" && item.retryCount < opts.queueOptions.maxRetries)),
@@ -45,6 +58,7 @@ export async function startBulkQueue(opts: {
           ? (current.find(
               (i) =>
                 i.preset !== "transcript" &&
+                i.selected !== false &&
                 (i.status === "ready" ||
                   i.status === "pending" ||
                   (i.status === "failed" && i.retryCount < opts.queueOptions.maxRetries)),

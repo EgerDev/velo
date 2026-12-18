@@ -15,7 +15,7 @@ test("bulk metadata resolution chunks large collections into server-sized reques
   const fakeResolve: typeof resolveBulkVideos = ((input: { data: { ids: string[] } }) => {
     chunks.push(input.data.ids.length);
     return Promise.resolve(input.data.ids.map((id) => ({ id, ok: false, error: "offline fixture" })));
-  }) as typeof resolveBulkVideos;
+  }) as unknown as typeof resolveBulkVideos;
   let current = items;
   await resolveBulkMetadata(items, (fn) => {
     current = fn(current);
@@ -24,4 +24,40 @@ test("bulk metadata resolution chunks large collections into server-sized reques
   assert.equal(current.length, 120);
   assert.ok(current.every((item) => item.status === "ready"));
   assert.ok(current.every((item) => item.error === "offline fixture"));
+});
+
+test("metadata resolution fills archived duplicate rows without resurrecting them", async () => {
+  const [item] = createBulkItems(["jNQXAC9IVRw"], "1080p");
+  item.status = "skipped";
+  item.skipReason = "archive";
+  let current = [item];
+  const fakeResolve: typeof resolveBulkVideos = ((input: { data: { ids: string[] } }) =>
+    Promise.resolve(input.data.ids.map((id) => ({
+      id,
+      ok: true,
+      video: {
+        id,
+        title: "Me at the zoo",
+        author: "jawed",
+        authorUrl: null,
+        duration: 19,
+        viewCount: null,
+        likeCount: null,
+        publishedAt: null,
+        thumbnail: "",
+        url: `https://www.youtube.com/watch?v=${id}`,
+        isLive: false,
+        isUpcoming: false,
+        description: null,
+        formats: [],
+        presets: [{ id: "1080p", itag: 137, audioItag: 140, ext: "mp4", kind: "av", size: 1024 }],
+        captions: [],
+      },
+    })))) as unknown as typeof resolveBulkVideos;
+  await resolveBulkMetadata([item], (fn) => {
+    current = fn(current);
+  }, false, fakeResolve);
+  assert.equal(current[0]?.status, "skipped");
+  assert.equal(current[0]?.skipReason, "archive");
+  assert.equal(current[0]?.title, "Me at the zoo");
 });

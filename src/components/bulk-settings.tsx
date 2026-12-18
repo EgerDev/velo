@@ -1,4 +1,5 @@
 import type { BulkItem, BulkQualityPreset, BulkQueueOptions } from "@/lib/bulk-download";
+import { validateOutputTemplate } from "@/lib/output-template";
 
 export function BulkSettings(props: {
   globalPreset: BulkQualityPreset;
@@ -10,9 +11,12 @@ export function BulkSettings(props: {
   setExpandPlaylists: (v: boolean) => void;
   playlistLimit: number;
   setPlaylistLimit: (v: number) => void;
+  outputTemplate: string;
+  setOutputTemplate: (v: string) => void;
 }) {
+  const templateError = validateOutputTemplate(props.outputTemplate);
   return (
-    <div className="mt-4 pt-4 border-t border-border/60 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 text-xs">
+    <div className="mt-4 pt-4 border-t border-border/60 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 text-xs">
       <div>
         <label className="text-subtle font-medium block mb-1">Quality Preset</label>
         <select
@@ -30,6 +34,22 @@ export function BulkSettings(props: {
           <option value="audio">Audio Only</option>
           <option value="transcript">Subtitles Only (ZIP)</option>
         </select>
+      </div>
+      <div className="sm:col-span-2">
+        <label className="text-subtle font-medium block mb-1">Filename template</label>
+        <input
+          aria-label="Filename template"
+          value={props.outputTemplate}
+          onChange={(e) => props.setOutputTemplate(e.target.value)}
+          placeholder="{title}.{ext}"
+          aria-invalid={templateError ? true : undefined}
+          className="w-full rounded-md border border-border bg-elevated px-2.5 py-1.5 text-fg text-xs font-mono focus:outline-none focus:ring-1 focus:ring-accent"
+        />
+        <p className={templateError ? "mt-1 text-[11px] text-danger" : "mt-1 text-[11px] text-subtle"}>
+          {templateError
+            ? `${templateError}; downloads will use the default template.`
+            : "Tokens: {title}, {id}, {author}, {playlist}, {index}, {preset}, {ext}. Collection items are numbered automatically; use {index} - {title}.{ext} or other tokens to customize. Transcript ZIPs keep their id-bearing default unless you customize this."}
+        </p>
       </div>
       <div>
         <label className="text-subtle font-medium block mb-1">Max Concurrency</label>
@@ -83,6 +103,9 @@ export function BulkSettings(props: {
           Expand playlists and channels
         </label>
       </div>
+      <p className="sm:col-span-2 lg:col-span-3 xl:col-span-6 text-[11px] text-subtle">
+        Queue selections, filename settings, and the duplicate archive are stored locally in this browser for the current account. They do not sync across devices.
+      </p>
     </div>
   );
 }

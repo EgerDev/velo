@@ -20,6 +20,8 @@ export function HomeModes(props: {
   preferredLang: string | null;
   batchIds: string[];
   signedIn: boolean;
+  accountScopeReady?: boolean;
+  expectedOwnerId?: string;
   onOpenVideo: (url: string) => void;
   onToolsStatus: (check: ToolCheck) => void;
 }) {
@@ -40,6 +42,8 @@ export function HomeModes(props: {
           <BulkDownloader
             initialIds={props.batchIds}
             signedIn={props.signedIn}
+            accountScopeReady={props.accountScopeReady}
+            expectedOwnerId={props.expectedOwnerId}
             onSelectSingleVideo={open}
           />
         </div>

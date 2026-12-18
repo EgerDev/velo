@@ -1,12 +1,15 @@
-import { CheckCircle2, Loader2, Play, X, XCircle } from "lucide-react";
+import { CheckCircle2, Loader2, Play, RotateCcw, X, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { BulkItem } from "@/lib/bulk-download";
+import type { BulkItem, BulkQualityPreset } from "@/lib/bulk-download";
 
 export function BulkQueueItem(props: {
   item: BulkItem;
   index: number;
   onOpen?: (url: string) => void;
   onRemove: (id: string) => void;
+  onRedownload?: (id: string) => void;
+  onPresetChange?: (id: string, preset: BulkQualityPreset) => void;
+  onToggleSelect?: (id: string, index: number, shiftKey: boolean) => void;
 }) {
   const { item, index } = props;
   return (
@@ -20,9 +23,20 @@ export function BulkQueueItem(props: {
             : item.status === "failed"
               ? "bg-danger/5 hover:bg-danger/10"
               : "hover:bg-elevated/60",
+        item.selected === false ? "opacity-60" : null,
       )}
     >
       <div className="flex items-center gap-3 min-w-0 flex-1">
+        <input
+          type="checkbox"
+          aria-label={`Select ${item.title || item.id} for download`}
+          checked={item.selected !== false}
+          disabled={item.status === "downloading"}
+          onClick={(event) => props.onToggleSelect?.(item.id, index, event.shiftKey)}
+          onChange={() => undefined}
+          className="size-4 shrink-0 rounded border-border text-accent focus:ring-accent cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+          title="Shift-click another checkbox to select a range"
+        />
         <span className="text-[11px] font-mono text-subtle w-5 shrink-0 text-center">{index + 1}</span>
         <div className="relative size-12 rounded-lg overflow-hidden bg-black/40 shrink-0 border border-border/50">
           {item.thumbnail ? (
@@ -60,6 +74,21 @@ export function BulkQueueItem(props: {
         </div>
       </div>
       <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-8 sm:pl-0">
+        {props.onPresetChange ? (
+          <select
+            aria-label={`Preset for ${item.title || item.id}`}
+            value={item.preset}
+            disabled={item.status === "downloading" || item.status === "completed"}
+            onChange={(event) => props.onPresetChange?.(item.id, event.target.value as BulkQualityPreset)}
+            className="h-7 max-w-24 rounded-md border border-border bg-elevated px-1.5 text-[11px] text-fg focus:outline-none focus:ring-1 focus:ring-accent disabled:opacity-50"
+          >
+            <option value="1080p">1080p</option>
+            <option value="720p">720p</option>
+            <option value="360p">360p</option>
+            <option value="audio">Audio</option>
+            <option value="transcript">Subs</option>
+          </select>
+        ) : null}
         <div className="flex items-center gap-2">
           {item.status === "downloading" ? (
             <div className="flex items-center gap-2">
@@ -82,7 +111,22 @@ export function BulkQueueItem(props: {
               Checking...
             </span>
           ) : item.status === "skipped" ? (
-            <span className="text-xs text-subtle font-mono">Skipped</span>
+            <span className="inline-flex items-center gap-2">
+              <span className="text-xs text-subtle font-mono">
+                {item.skipReason === "archive" ? "Already saved" : "Skipped"}
+              </span>
+              {item.skipReason === "archive" && props.onRedownload ? (
+                <button
+                  type="button"
+                  onClick={() => props.onRedownload?.(item.id)}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/10 cursor-pointer"
+                  title="Queue this video again even though this browser already saved it"
+                >
+                  <RotateCcw className="size-3" />
+                  Redownload
+                </button>
+              ) : null}
+            </span>
           ) : (
             <span className="text-xs text-subtle font-mono">Ready</span>
           )}

@@ -237,6 +237,8 @@ function Home() {
           preferredLang={preferredLangRef.current}
           batchIds={batchIds}
           signedIn={signedIn}
+          accountScopeReady={!isPending}
+          expectedOwnerId={accountOwnerId(user?.id)}
           onOpenVideo={(singleUrl) => {
             updateUrl(singleUrl);
             setViewMode("single");

@@ -7,13 +7,16 @@ import {
   type TranscriptCue,
   type TranscriptData,
 } from "./transcript.ts";
-import { fileBasename, type CaptionTrack, type ResolvedVideo } from "./youtube.ts";
+import type { CaptionTrack, ResolvedVideo } from "./youtube.ts";
 import { bulkAbortStatus, type BulkItem } from "./bulk-download.ts";
 import { beginBuilderSave, discardPendingSave, writePendingSave, type PendingSave } from "./builder-save.ts";
 import { isBuilderPreview } from "./builder-env.ts";
 import { mediaCacheScope, type MediaCacheScope } from "./media-cache-owner.ts";
 import { isUserAbort } from "./download-error.ts";
 import { withCookies } from "./metadata-payload.ts";
+import { archiveEntryForBulkItem } from "./bulk-archive.ts";
+import { recordDownloadArchiveEntry } from "./download-archive.ts";
+import { DEFAULT_OUTPUT_TEMPLATE, renderOutputTemplate } from "./output-template.ts";
 
 export type TranscriptZipSource = {
   languageCode: string;
@@ -38,9 +41,27 @@ export type TranscriptBatchSavePlan =
   | { kind: "individual"; files: TranscriptZipBuild[] }
   | { kind: "outer"; filename: string; bytes: Uint8Array<ArrayBuffer>; files: TranscriptZipBuild[] };
 
-export function transcriptZipFilename(title: string, videoId: string): string {
-  const base = fileBasename(title, "video", 80);
-  return `${base}-${videoId}-transcripts.zip`;
+export const LEGACY_TRANSCRIPT_OUTPUT_TEMPLATE = "{title}-{id}-transcripts.{ext}";
+
+export function transcriptZipFilename(
+  title: string,
+  videoId: string,
+  outputTemplate = LEGACY_TRANSCRIPT_OUTPUT_TEMPLATE,
+  context: { author?: string | null; collectionTitle?: string | null; collectionIndex?: number | null } = {},
+): string {
+  const numberedLegacy = typeof context.collectionIndex === "number" && context.collectionIndex > 0
+    ? "{index} - {title}-{id}-transcripts.{ext}"
+    : LEGACY_TRANSCRIPT_OUTPUT_TEMPLATE;
+  const template = outputTemplate === DEFAULT_OUTPUT_TEMPLATE ? numberedLegacy : outputTemplate;
+  return renderOutputTemplate(template, {
+    title,
+    id: videoId,
+    author: context.author ?? null,
+    ext: "zip",
+    preset: "transcript",
+    playlist: context.collectionTitle ?? null,
+    index: context.collectionIndex ?? null,
+  });
 }
 
 export function transcriptBatchZipFilename(date = new Date()): string {
@@ -83,12 +104,14 @@ export function buildTranscriptZip(
   videoId: string,
   cues: TranscriptCue[],
   source: TranscriptZipSource,
+  outputTemplate?: string,
+  context: { author?: string | null; collectionTitle?: string | null; collectionIndex?: number | null } = {},
 ): TranscriptZipBuild {
   const entries = buildTranscriptZipEntries(title, videoId, cues, source);
   return {
     videoId,
     title,
-    filename: transcriptZipFilename(title, videoId),
+    filename: transcriptZipFilename(title, videoId, outputTemplate, context),
     bytes: zipSync(entries, { mtime: new Date(2000, 0, 1) }),
     source,
     cueCount: cues.length,
@@ -109,6 +132,7 @@ export async function processTranscriptBulkItem(opts: {
   item: BulkItem;
   signal?: AbortSignal;
   cookies?: string;
+  outputTemplate?: string;
   resolveVideo?: (input: { data: { url: string; cookies?: string } }) => Promise<ResolvedVideo>;
   fetchTranscript?: (input: {
     data: { id: string; languageCode?: string; vssId?: string; tlang?: string; cookies?: string };
@@ -137,15 +161,26 @@ export async function processTranscriptBulkItem(opts: {
   report(86);
   if (!transcript.cues.length) throw new Error("No transcript cues available to export.");
   opts.signal?.throwIfAborted();
-  const build = buildTranscriptZip(resolved.title || opts.item.title || opts.item.id, opts.item.id, transcript.cues, {
-    languageCode: transcript.languageCode,
-    languageName: transcript.languageName,
-    kind: transcript.kind,
-    vssId: transcript.vssId,
-    translatedTo: transcript.translatedTo ?? null,
-    totalWords: transcript.totalWords,
-    readingMinutes: transcript.readingMinutes,
-  });
+  const build = buildTranscriptZip(
+    resolved.title || opts.item.title || opts.item.id,
+    opts.item.id,
+    transcript.cues,
+    {
+      languageCode: transcript.languageCode,
+      languageName: transcript.languageName,
+      kind: transcript.kind,
+      vssId: transcript.vssId,
+      translatedTo: transcript.translatedTo ?? null,
+      totalWords: transcript.totalWords,
+      readingMinutes: transcript.readingMinutes,
+    },
+    opts.outputTemplate,
+    {
+      author: resolved.author ?? opts.item.author,
+      collectionTitle: opts.item.collectionTitle,
+      collectionIndex: opts.item.collectionIndex,
+    },
+  );
   report(92);
   return build;
 }
@@ -164,10 +199,29 @@ export function shouldUseOuterTranscriptZip(totalBytes: number, memoryLimitBytes
   return totalBytes > 0 && totalBytes <= memoryLimitBytes;
 }
 
+function dedupeTranscriptZipFiles(files: TranscriptZipBuild[]): TranscriptZipBuild[] {
+  const used = new Set<string>();
+  return files.map((file) => {
+    let filename = file.filename;
+    if (used.has(filename.toLowerCase())) {
+      const base = filename.toLowerCase().endsWith(".zip") ? filename.slice(0, -4) : filename;
+      const extension = filename.toLowerCase().endsWith(".zip") ? ".zip" : "";
+      let index = 2;
+      do {
+        filename = `${base}-${index}${extension}`;
+        index += 1;
+      } while (used.has(filename.toLowerCase()));
+    }
+    used.add(filename.toLowerCase());
+    return filename === file.filename ? file : { ...file, filename };
+  });
+}
+
 export function planTranscriptBatchSave(
-  files: TranscriptZipBuild[],
+  inputFiles: TranscriptZipBuild[],
   memoryLimitBytes = transcriptBatchMemoryLimit(),
 ): TranscriptBatchSavePlan {
+  const files = dedupeTranscriptZipFiles(inputFiles);
   if (files.length <= 1) return { kind: "individual", files };
   const totalBytes = files.reduce((sum, file) => sum + file.bytes.length, 0);
   if (!shouldUseOuterTranscriptZip(totalBytes, memoryLimitBytes)) return { kind: "individual", files };
@@ -262,10 +316,12 @@ export async function processBulkTranscriptItems(opts: {
   signal?: AbortSignal;
   scope?: MediaCacheScope;
   cookies?: string;
+  outputTemplate?: string;
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void;
   processTranscript?: (input: {
     item: BulkItem;
     signal?: AbortSignal;
+    outputTemplate?: string;
     onProgress: (percent: number) => void;
   }) => Promise<TranscriptZipBuild>;
   saveArchive?: (input: {
@@ -283,7 +339,7 @@ export async function processBulkTranscriptItems(opts: {
   const retryBaseDelayMs = opts.retryBaseDelayMs ?? 2500;
   const processTranscript =
     opts.processTranscript ??
-    ((input: { item: BulkItem; signal?: AbortSignal; onProgress: (percent: number) => void }) =>
+    ((input: { item: BulkItem; signal?: AbortSignal; outputTemplate?: string; onProgress: (percent: number) => void }) =>
       processTranscriptBulkItem({ ...input, cookies: opts.cookies }));
   const saveArchive =
     opts.saveArchive ??
@@ -305,6 +361,7 @@ export async function processBulkTranscriptItems(opts: {
         build = await processTranscript({
           item,
           signal: opts.signal,
+          outputTemplate: opts.outputTemplate,
           onProgress: (percent) => {
             const clamped = Math.max(10, Math.min(88, Math.round(percent)));
             mutateBulkItem(opts.mutate, item.id, (current) =>
@@ -365,6 +422,10 @@ export async function processBulkTranscriptItems(opts: {
         signal: opts.signal,
       });
       for (const file of plan.files) {
+        recordDownloadArchiveEntry(
+          scope.owner,
+          archiveEntryForBulkItem({ id: file.videoId, preset: "transcript" }, file.title, plan.filename),
+        );
         mutateBulkItem(opts.mutate, file.videoId, (current) => ({
           ...current,
           status: "completed",
@@ -393,6 +454,10 @@ export async function processBulkTranscriptItems(opts: {
         pending,
         signal: opts.signal,
       });
+      recordDownloadArchiveEntry(
+        scope.owner,
+        archiveEntryForBulkItem({ id: file.videoId, preset: "transcript" }, file.title, file.filename),
+      );
       mutateBulkItem(opts.mutate, file.videoId, (current) => ({
         ...current,
         status: "completed",

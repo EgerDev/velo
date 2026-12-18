@@ -1,23 +1,14 @@
 import {
-  CheckCircle2,
-  ChevronDown,
-  Copy,
-  Download,
-  FileCode,
-  FileText,
   ListPlus,
-  Loader2,
   Pause,
   Play,
   RefreshCw,
   Sliders,
   Trash2,
   X,
-  XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { cn } from "@/lib/utils";
 import type { BulkItem, BulkQualityPreset, BulkQueueOptions } from "@/lib/bulk-download";
 import { BulkQueueItem } from "@/components/bulk-queue-item";
 import { BulkSettings } from "@/components/bulk-settings";
@@ -37,11 +28,13 @@ export type BulkViewProps = {
   setExpandPlaylists: (v: boolean) => void;
   playlistLimit: number;
   setPlaylistLimit: (v: number) => void;
+  outputTemplate: string;
+  setOutputTemplate: (v: string) => void;
   extracted: { totalUnique: number; playlistIds: string[]; videoIds: string[]; channelInputs: string[] };
   handleLoadLinks: () => void;
   pasteSampleBatch: () => void;
   items: BulkItem[];
-  stats: { total: number; completed: number; failed: number; downloading: number; totalProgress: number; isAllDone: boolean };
+  stats: { total: number; completed: number; failed: number; downloading: number; selected: number; hasSelectedWork: boolean; totalProgress: number; isAllDone: boolean };
   isProcessing: boolean;
   startQueue: () => void;
   pauseQueue: () => void;
@@ -54,14 +47,18 @@ export type BulkViewProps = {
   copyJson: () => void;
   onSelectSingleVideo?: (url: string) => void;
   removeItem: (id: string) => void;
+  redownloadItem: (id: string) => void;
+  changeItemPreset: (id: string, preset: BulkQualityPreset) => void;
+  toggleItemSelected: (id: string, index: number, shiftKey: boolean) => void;
+  selectAllItems: (selected: boolean) => void;
 };
 
 export function BulkView({
   inputText, setInputText, showOptions, setShowOptions, globalPreset, setGlobalPreset,
-  mutate, queueOptions, setQueueOptions, expandPlaylists, setExpandPlaylists, playlistLimit, setPlaylistLimit,
+  mutate, queueOptions, setQueueOptions, expandPlaylists, setExpandPlaylists, playlistLimit, setPlaylistLimit, outputTemplate, setOutputTemplate,
   extracted, handleLoadLinks, pasteSampleBatch, items, stats, isProcessing,
   startQueue, pauseQueue, retryFailed, clearQueue, showExportMenu, setShowExportMenu,
-  copyScript, copyUrlList, copyJson, onSelectSingleVideo, removeItem,
+  copyScript, copyUrlList, copyJson, onSelectSingleVideo, removeItem, redownloadItem, changeItemPreset, toggleItemSelected, selectAllItems,
 }: BulkViewProps) {
 
   return (
@@ -108,6 +105,8 @@ export function BulkView({
             setExpandPlaylists={setExpandPlaylists}
             playlistLimit={playlistLimit}
             setPlaylistLimit={setPlaylistLimit}
+            outputTemplate={outputTemplate}
+            setOutputTemplate={setOutputTemplate}
           />
         ) : null}
 
@@ -206,6 +205,23 @@ export function BulkView({
 
             {/* Action Buttons */}
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span className="text-[11px] font-mono text-subtle">
+                {stats.selected}/{stats.total} selected
+              </span>
+              <button
+                type="button"
+                onClick={() => selectAllItems(true)}
+                className="text-[11px] font-medium text-accent hover:underline cursor-pointer"
+              >
+                Select all
+              </button>
+              <button
+                type="button"
+                onClick={() => selectAllItems(false)}
+                className="text-[11px] font-medium text-accent hover:underline cursor-pointer"
+              >
+                Select none
+              </button>
               {isProcessing ? (
                 <Button
                   size="sm"
@@ -220,11 +236,11 @@ export function BulkView({
                 <Button
                   size="sm"
                   onClick={startQueue}
-                  disabled={stats.isAllDone}
+                  disabled={!stats.hasSelectedWork}
                   className="cursor-pointer gap-1.5 text-xs h-8 bg-accent text-accent-fg hover:bg-accent/90"
                 >
                   <Play className="size-3.5" />
-                  {stats.completed > 0 ? "Resume Queue" : "Start All Downloads"}
+                  {stats.completed > 0 ? "Resume Selected" : "Start Selected Downloads"}
                 </Button>
               )}
 
@@ -269,6 +285,9 @@ export function BulkView({
                 index={idx}
                 onOpen={onSelectSingleVideo}
                 onRemove={removeItem}
+                onRedownload={redownloadItem}
+                onPresetChange={changeItemPreset}
+                onToggleSelect={toggleItemSelected}
               />
             ))}
           </div>

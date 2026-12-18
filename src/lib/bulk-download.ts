@@ -38,6 +38,14 @@ export type BulkItem = {
   retryCount: number;
   selectedItag: number | null;
   selectedAudioItag: number | null;
+  /** Ordering/source metadata retained so filename templates can number collection items. */
+  collectionTitle?: string | null;
+  collectionIndex?: number | null;
+  /** Whether the row is included in queue runs and bulk exports. Undefined means selected. */
+  selected?: boolean;
+  /** Explicit user override for one archived copy; archive skips still win without it. */
+  forceRedownload?: boolean;
+  skipReason?: "manual" | "archive" | "picker" | null;
 };
 
 export type BulkExtractionResult = {
@@ -151,6 +159,7 @@ export function createBulkItems(
     retryCount: 0,
     selectedItag: null,
     selectedAudioItag: null,
+    selected: true,
   }));
 }
 
@@ -200,6 +209,7 @@ export function importBatchJson(text: string, defaultPreset: BulkQualityPreset =
     const [item] = createBulkItems([id], coercePreset(record.preset, defaultPreset));
     if (typeof record.title === "string") item.title = record.title;
     if (typeof record.author === "string") item.author = record.author;
+    item.selected = record.selected !== false;
     byId.set(id, item);
   }
 
@@ -228,7 +238,7 @@ export const DEFAULT_BULK_OPTIONS: BulkQueueOptions = {
  * Exports batch items as an executable bash shell script using optimal yt-dlp commands
  */
 export function exportYtdlpBatchScript(items: BulkItem[]): string {
-  const activeItems = items.filter((item) => item.status !== "skipped");
+  const activeItems = items.filter((item) => item.status !== "skipped" && item.selected !== false);
   const lines: string[] = [
     "#!/usr/bin/env bash",
     "# Velo - Generated Bulk Media Ingest Script",
@@ -271,7 +281,7 @@ export function exportYtdlpBatchScript(items: BulkItem[]): string {
  */
 export function exportUrlList(items: BulkItem[]): string {
   return items
-    .filter((item) => item.status !== "skipped")
+    .filter((item) => item.status !== "skipped" && item.selected !== false)
     .map((item) => item.url)
     .join("\n");
 }
@@ -287,6 +297,7 @@ export function exportBatchJson(items: BulkItem[]): string {
     author: item.author,
     duration: item.duration,
     preset: item.preset,
+    selected: item.selected !== false,
     status: item.status,
     filename: item.filename,
     error: item.error,
@@ -305,6 +316,12 @@ export function calculateQueueStats(items: BulkItem[]) {
   const pending = items.filter((i) => i.status === "pending" || i.status === "resolving").length;
   const ready = items.filter((i) => i.status === "ready").length;
   const skipped = items.filter((i) => i.status === "skipped").length;
+  const selectedItems = items.filter((i) => i.selected !== false);
+  const selected = selectedItems.length;
+  const hasSelectedWork = selectedItems.some(
+    (i) =>
+      i.status === "pending" || i.status === "resolving" || i.status === "ready" || i.status === "failed",
+  );
 
   const totalProgress =
     total > 0
@@ -325,6 +342,8 @@ export function calculateQueueStats(items: BulkItem[]) {
     pending,
     ready,
     skipped,
+    selected,
+    hasSelectedWork,
     totalProgress,
     isAllDone: total > 0 && completed + failed + skipped === total,
   };

@@ -63,6 +63,7 @@ async function hybridMux(opts: {
   title: string;
   preset: VideoPreset;
   signedIn?: boolean;
+  filename?: string;
   pendingSave?: PendingSave;
   signal?: AbortSignal;
   onProgress: (progress: DownloadProgress) => void;
@@ -134,7 +135,7 @@ async function hybridMux(opts: {
     );
     onProgress({ label: "Saving file", percent: 100 });
     if (opts.signal?.aborted) throw new Error("aborted");
-    await saveMediaBlob(merged, `${fileBasename(title)}.${preset.ext}`, opts.pendingSave, {
+    await saveMediaBlob(merged, opts.filename ?? `${fileBasename(title)}.${preset.ext}`, opts.pendingSave, {
       videoId,
       itag: preset.itag,
     }, opts.signal);
@@ -151,13 +152,14 @@ export async function downloadPresetFile(opts: {
   title: string;
   preset: VideoPreset;
   signedIn?: boolean;
+  filename?: string;
   pendingSave?: PendingSave;
   signal?: AbortSignal;
   onProgress: (progress: DownloadProgress) => void;
 }): Promise<DownloadOutcome> {
   const { videoId, title, preset, onProgress, signedIn } = opts;
   const base = fileBasename(title);
-  const name = `${base}.${preset.ext}`;
+  const name = opts.filename ?? `${base}.${preset.ext}`;
   // Release the picker handle on failure only when we opened it here; when the
   // caller passed one in, the caller owns its disposal.
   const owned = !opts.pendingSave;
@@ -212,6 +214,7 @@ export async function downloadPresetFile(opts: {
             title,
             preset,
             signedIn,
+            filename: name,
             pendingSave: pending,
             signal,
             onProgress,

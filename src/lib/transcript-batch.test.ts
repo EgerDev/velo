@@ -146,6 +146,52 @@ describe("processTranscriptBulkItem", () => {
     assert.match(build.filename, /transcripts\.zip$/);
     assert.ok(buildTranscriptZip("Me at the zoo", "jNQXAC9IVRw", cues, source).bytes.length > 0);
   });
+
+  it("keeps the id-bearing transcript zip name when the media default template is unchanged", async () => {
+    const [item] = createBulkItems(["jNQXAC9IVRw"], "transcript");
+    const build = await processTranscriptBulkItem({
+      item,
+      outputTemplate: "{title}.{ext}",
+      resolveVideo: async () =>
+        videoWithCaptions([
+          { languageCode: "es", languageName: "Spanish", kind: "manual", vssId: ".es" },
+        ]),
+      fetchTranscript: async () => transcriptData(),
+    });
+    assert.match(build.filename, /jNQXAC9IVRw-transcripts\.zip$/);
+  });
+
+  it("numbers collection transcript zips even before the user customizes the template", async () => {
+    const [item] = createBulkItems(["jNQXAC9IVRw"], "transcript");
+    item.collectionIndex = 7;
+    const build = await processTranscriptBulkItem({
+      item,
+      outputTemplate: "{title}.{ext}",
+      resolveVideo: async () =>
+        videoWithCaptions([
+          { languageCode: "es", languageName: "Spanish", kind: "manual", vssId: ".es" },
+        ]),
+      fetchTranscript: async () => transcriptData(),
+    });
+    assert.match(build.filename, /^07 - .+jNQXAC9IVRw-transcripts\.zip$/);
+  });
+
+  it("applies output filename templates with collection numbering to transcript zips", async () => {
+    const [item] = createBulkItems(["jNQXAC9IVRw"], "transcript");
+    item.collectionTitle = "Favorites";
+    item.collectionIndex = 7;
+    item.author = "jawed";
+    const build = await processTranscriptBulkItem({
+      item,
+      outputTemplate: "{playlist} - {index} - {title} ({author}).{ext}",
+      resolveVideo: async () =>
+        videoWithCaptions([
+          { languageCode: "es", languageName: "Spanish", kind: "manual", vssId: ".es" },
+        ]),
+      fetchTranscript: async () => transcriptData(),
+    });
+    assert.equal(build.filename, "Favorites - 07 - Me at the zoo (jawed).zip");
+  });
 });
 
 function zipBuild(videoId: string, title: string): TranscriptZipBuild {
@@ -174,6 +220,18 @@ describe("planTranscriptBatchSave", () => {
     assert.ok(entries["manifest.json"]);
     const manifest = JSON.parse(strFromU8(entries["manifest.json"])) as { items: unknown[] };
     assert.equal(manifest.items.length, 2);
+  });
+
+  it("deduplicates identical template-rendered zip names instead of overwriting outer zip entries", () => {
+    const first = { ...zipBuild("jNQXAC9IVRw", "Same"), filename: "Same.zip" };
+    const second = { ...zipBuild("aqz-KE-bpKQ", "Same"), filename: "Same.zip" };
+    const plan = planTranscriptBatchSave([first, second], 1024 * 1024);
+    assert.equal(plan.kind, "outer");
+    if (plan.kind !== "outer") return;
+    assert.notEqual(plan.files[0]?.filename, plan.files[1]?.filename);
+    const entries = unzipSync(plan.bytes);
+    assert.ok(entries[plan.files[0].filename]);
+    assert.ok(entries[plan.files[1].filename]);
   });
 
   it("falls back to individual per-video zips when the aggregate is too large", () => {
@@ -276,6 +334,7 @@ describe("bulk queue integration", () => {
   it("routes caption-only items to the transcript batch processor instead of skipping them", async () => {
     const [item] = createBulkItems(["jNQXAC9IVRw"], "transcript");
     item.status = "ready";
+    item.forceRedownload = true;
     const itemsRef = { current: [item] };
     const processingRef = { current: false };
     const pausedRef = { current: false };
