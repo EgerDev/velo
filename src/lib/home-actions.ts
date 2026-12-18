@@ -9,6 +9,8 @@ import type { ResultsView } from "@/lib/home-draft";
 import type { FallbackPrompt } from "@/components/home-single";
 import { mediaCacheScope } from "@/lib/media-cache-owner";
 import type { HistoryItem } from "@/lib/history-store";
+import { clipFilename } from "@/lib/clip-range";
+import type { MediaSections } from "@/lib/ytdlp-auth";
 
 let resolveService: Promise<typeof import("@/lib/resolve-video")> | null = null;
 
@@ -96,6 +98,7 @@ export async function runHomeDownload(opts: {
   target: ResolvedVideo;
   preset: VideoPreset;
   usedFallback?: boolean;
+  clip?: MediaSections;
   pending?: ReturnType<typeof beginBuilderSave>;
   isPending: boolean;
   signedIn: boolean;
@@ -114,7 +117,10 @@ export async function runHomeDownload(opts: {
   opts.abortRef.current?.abort();
   const abort = new AbortController();
   opts.abortRef.current = abort;
-  const pendingSave = opts.pending ?? beginBuilderSave(`${opts.target.title}.${opts.preset.ext}`);
+  const downloadName = opts.clip
+    ? clipFilename(opts.target.title, opts.preset.ext, opts.clip)
+    : `${opts.target.title}.${opts.preset.ext}`;
+  const pendingSave = opts.pending ?? beginBuilderSave(downloadName);
   if (pendingSave.scope !== mediaCacheScope()) {
     void discardPendingSave(pendingSave);
     return;
@@ -135,8 +141,8 @@ export async function runHomeDownload(opts: {
   opts.setProgress({ label: "Starting download", percent: 4 });
   try {
     if (!opts.preset.id.startsWith("fmt-")) opts.rememberPreset(opts.preset.id);
-    const { downloadPresetFile } = await import("@/lib/download-client");
-    const saved = await downloadPresetFile({
+    const { downloadHomeMedia } = await import("@/lib/home-download-select");
+    const saved = await downloadHomeMedia({
       videoId: opts.target.id,
       title: opts.target.title,
       preset: opts.preset,
@@ -144,6 +150,7 @@ export async function runHomeDownload(opts: {
       pendingSave,
       signal,
       onProgress,
+      clip: opts.clip,
     });
     wrote = true;
     settled = true;
@@ -166,7 +173,7 @@ export async function runHomeDownload(opts: {
     // Offline is not "YouTube restricted this quality": offering a lower one
     // would blame YouTube and cost the user quality when a retry would do.
     const offline = typeof navigator !== "undefined" && navigator.onLine === false;
-    if (!opts.usedFallback && opts.preset.audioItag && shouldEscalateSave(err) && !offline) {
+    if (!opts.clip && !opts.usedFallback && opts.preset.audioItag && shouldEscalateSave(err) && !offline) {
       const fallback = pickMuxedFallback(opts.target.presets, opts.preset);
       if (fallback && fallback.itag !== opts.preset.itag) {
         opts.setDownloading(false);

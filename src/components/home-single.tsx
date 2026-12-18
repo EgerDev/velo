@@ -43,6 +43,7 @@ export function HomeSingle(props: {
   onLookup: (raw?: string) => void;
   onClearError: () => void;
   onDownload: (target: ResolvedVideo, preset: VideoPreset, usedFallback?: boolean) => void;
+  onDownloadClip: (target: ResolvedVideo, preset: VideoPreset, range: { start: number; end: number }) => void;
   onSelectPreset: (id: string | null) => void;
   onResetVideo: () => void;
   onCloseOffer: () => void;
@@ -178,6 +179,13 @@ export function HomeSingle(props: {
                 return;
               }
               if (props.video && props.selected) void props.onDownload(props.video, props.selected);
+            }}
+            onDownloadClip={(range) => {
+              if (props.isPending) {
+                toast.error("Still checking your session.");
+                return;
+              }
+              if (props.video && props.selected) void props.onDownloadClip(props.video, props.selected, range);
             }}
             onDownloadFormat={(format: VideoFormat) => {
               if (!props.video) return;

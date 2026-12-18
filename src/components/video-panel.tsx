@@ -119,6 +119,7 @@ type VideoPanelProps = {
   canGoBack: boolean;
   onSelect: (id: string) => void;
   onDownload: () => void;
+  onDownloadClip: (range: { start: number; end: number }) => void;
   onDownloadFormat: (format: VideoFormat) => void;
   onReset: () => void;
 };
@@ -290,6 +291,7 @@ export function VideoPanel({
   canGoBack,
   onSelect,
   onDownload,
+  onDownloadClip,
   onDownloadFormat,
   onReset,
 }: VideoPanelProps) {
@@ -1824,8 +1826,19 @@ export function VideoPanel({
                   ) : null}
                 </div>
 
-                {/* Copy Section Flag */}
-                <div className="pt-2">
+                {/* Real server-side clip download, with the shell command kept as a secondary export. */}
+                <div className="grid gap-2 pt-2">
+                  <Button
+                    size="sm"
+                    className="w-full text-xs"
+                    disabled={!trimValidation.valid || !selected || downloading}
+                    onClick={() => {
+                      onDownloadClip({ start: trimValidation.start, end: trimValidation.end });
+                    }}
+                  >
+                    <Download className="size-3 mr-1.5" />
+                    {downloading ? "Preparing clip…" : `Download clip${selected ? ` · ${selected.title}` : ""}`}
+                  </Button>
                   <Button
                     variant="outline"
                     size="sm"

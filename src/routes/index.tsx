@@ -165,11 +165,18 @@ function Home() {
   const visibleFallback = !isPending && fallbackPrompt?.scope.owner === accountOwnerId(user?.id)
     && !fallbackPrompt.scope.signal.aborted ? fallbackPrompt : null;
 
-  async function runDownload(target: ResolvedVideo, preset: VideoPreset, usedFallback = false, pending?: Parameters<typeof runHomeDownload>[0]["pending"]) {
+  async function runDownload(
+    target: ResolvedVideo,
+    preset: VideoPreset,
+    usedFallback = false,
+    pending?: Parameters<typeof runHomeDownload>[0]["pending"],
+    clip?: Parameters<typeof runHomeDownload>[0]["clip"],
+  ) {
     await runHomeDownload({
       target,
       preset,
       usedFallback,
+      clip,
       pending,
       isPending,
       signedIn,
@@ -256,6 +263,7 @@ function Home() {
             updateUrl("");
           }}
           onDownload={(target, preset, usedFallback) => void runDownload(target, preset, usedFallback)}
+          onDownloadClip={(target, preset, range) => void runDownload(target, preset, false, undefined, range)}
           onSelectPreset={setPresetId}
           onResetVideo={() => {
             setVideo(null);
