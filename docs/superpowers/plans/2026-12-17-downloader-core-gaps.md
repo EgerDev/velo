@@ -1,6 +1,6 @@
 # Downloader Core Gaps Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Close the near-term feature gaps in `docs/feature-gap-research.md` in independently shippable phases.
 
@@ -41,25 +41,25 @@
 - Produces: `ytdlpArgv(opts: { sections?: { start: number; end: number } ; ... })` includes `--download-sections` and `--force-keyframes-at-cuts` when `sections` is present.
 - Produces: `downloadWithYtdlp(opts: { sections?: { start: number; end: number }; ... })`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 In `src/lib/ytdlp-auth.test.ts`, assert that a valid `{start: 15, end: 75}` adds `--download-sections`, `*00:15-01:15`, and `--force-keyframes-at-cuts`, while no sections preserves the current argv shape.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `node scripts/run-ts-tests.mjs src/lib/ytdlp-auth.test.ts` (or the repo's exact single-file test equivalent; if unsupported, run `npm test`).
 Expected: FAIL because `sections` is not represented.
 
-- [ ] **Step 3: Implement section-aware argv**
+- [x] **Step 3: Implement section-aware argv**
 
 Add a small validated `MediaSections` type, thread it through `ytdlpArgv`, `runClient`, `muxOne`, and `downloadWithYtdlp`. Use `formatYtdlpSection` from `src/lib/time-trimmer.ts`. Bypass public mux cache/coalescing for sectioned output.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npm test`.
 Expected: PASS, including the new argv test.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 `git add src/lib/ytdlp-auth.ts src/lib/ytdlp-auth.test.ts src/lib/ytdlp.server.ts && git commit -m "feat: support server-side media sections"`
 
@@ -77,22 +77,22 @@ Expected: PASS, including the new argv test.
 - Produces: POST `/api/builder` accepts optional `start`/`end` seconds and uses yt-dlp-only clipping when both are valid.
 - Produces: client `downloadClipFile({ videoId, title, preset, start, end, signedIn, pendingSave, signal, onProgress })`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 
 Test request/body validation helpers: missing end, inverted range, negative start, and a valid centisecond range. Test the client clip filename contains the time range and never falls back to a full-video downloader.
 
-- [ ] **Step 2: Run tests red**
+- [x] **Step 2: Run tests red**
 Expected: FAIL because the API/schema/client function do not exist.
 
-- [ ] **Step 3: Implement API and client path**
+- [x] **Step 3: Implement API and client path**
 
 Extend the POST schema with optional finite nonnegative `start`/`end`; require both when either is present and enforce `end - start >= 1`. Pass sections through `streamBuilderDownload` to yt-dlp; when sections exist, skip direct Innertube plans. Implement `downloadClipFile` using only the server clipping route and `saveMediaBlob`; do not call hybrid/full-file fallbacks.
 
-- [ ] **Step 4: Run tests green**
+- [x] **Step 4: Run tests green**
 Run: `npm test`.
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 `git add src/routes/api/builder.ts src/lib/builder.server.ts src/lib/clip-download.ts src/lib/clip-download.test.ts src/lib/builder-download.ts && git commit -m "feat: add clip download API path"`
 
@@ -108,22 +108,22 @@ Expected: PASS.
 - Consumes: `downloadClipFile` from Task 2.
 - Produces: `onDownloadClip(range: { start: number; end: number })` from `VideoPanel` through `HomeSingle` to the download runner.
 
-- [ ] **Step 1: Write a failing integration-contract test**
+- [x] **Step 1: Write a failing integration-contract test**
 
 A static/source test or pure function test proves the trimmer exposes a download action rather than only a clipboard action and that the runner passes the exact range object through unchanged.
 
-- [ ] **Step 2: Run red**
+- [x] **Step 2: Run red**
 Expected: FAIL before the prop/control exists.
 
-- [ ] **Step 3: Implement the control and plumbing**
+- [x] **Step 3: Implement the control and plumbing**
 
 Add a “Download clip” button beside the existing copy command. It uses the selected preset, begins a save in the same user gesture, and reports progress through the existing download progress UI. Clipboard export remains as a secondary action. Clip failure must surface the clipping error and never invoke `downloadPresetFile`.
 
-- [ ] **Step 4: Run green plus typecheck**
+- [x] **Step 4: Run green plus typecheck**
 Run: `npm test && npm run typecheck`.
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 `git add src/components/video-panel.tsx src/components/home-single.tsx src/routes/index.tsx src/lib/home-actions.ts && git commit -m "feat: download trimmer clips in app"`
 
@@ -141,22 +141,22 @@ Expected: PASS.
 - Produces: `buildTranscriptZipEntries(title, videoId, cues, formats)` and `processTranscriptBulkItem(...)`.
 - Produces: caption-only items are eligible in the bulk worker and complete as ZIP entries/files rather than being skipped.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 
 Test ZIP entry naming for duplicate/unsafe titles; all four transcript formats plus `manifest.json`; empty cues produce a clear failure; language/vss selection is preserved.
 
-- [ ] **Step 2: Run red**
+- [x] **Step 2: Run red**
 Expected: FAIL because module does not exist.
 
-- [ ] **Step 3: Implement ZIP transcript pipeline**
+- [x] **Step 3: Implement ZIP transcript pipeline**
 
 Use `fflate` to zip `.txt`, `.srt`, `.vtt`, `.json`, and manifest metadata per video. Batch behavior: if exactly one transcript item is selected, save its ZIP directly; if multiple transcript items are present, collect each video ZIP into an outer batch ZIP only when memory-safe, otherwise save per-video ZIPs sequentially. Never leave transcript items silently unprocessed.
 
-- [ ] **Step 4: Run green**
+- [x] **Step 4: Run green**
 Run: `npm test`.
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 `git add src/lib/transcript-batch.ts src/lib/transcript-batch.test.ts src/lib/bulk-process.ts src/lib/bulk-queue-run.ts src/components/bulk-settings.tsx && git commit -m "feat: download batch transcripts as zip"`
 
@@ -173,22 +173,22 @@ Expected: PASS.
 - Produces: `/extensions/velo-full.zip` generated from `extension/`, preserving `/extensions/velo-session.zip`.
 - Produces: manifest JSON includes a standards-compliant GET `share_target` whose action is `/` and whose shared URL/text reaches existing `?url=` ingestion.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 
 Extend invariant tests: full zip exists, contains `manifest.json` and `content.js`, and zip bytes match source files. Manifest test parses `share_target` and verifies action/params.
 
-- [ ] **Step 2: Run red**
+- [x] **Step 2: Run red**
 Expected: FAIL because only the session extension exists and no share target is rendered.
 
-- [ ] **Step 3: Implement packaging and manifest**
+- [x] **Step 3: Implement packaging and manifest**
 
 Generalize the packaging helper without breaking the existing session zip test. Add `share_target` to `renderWebManifest`. Add a visible download link for the full extension near the existing capture/session guidance.
 
-- [ ] **Step 4: Run green**
+- [x] **Step 4: Run green**
 Run: `npm test`.
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 `git add scripts/package-velo-extension.mjs scripts/repo-invariants.test.mjs scripts/grok-pwa-shared.mjs scripts/grok-pwa-plugin.test.mjs src/components/session-guide.tsx src/components/tools-panel.tsx && git commit -m "feat: ship extension package and share target"`
 
@@ -206,7 +206,7 @@ Expected: PASS.
 - Produces: server function inputs accept optional `cookies: string` bounded like download endpoints.
 - Produces: YouTube server functions accept `session?: MetadataSessionOptions` and authenticated clients never enter global anonymous caches.
 
-- [ ] Write schema/cache-isolation tests first; run red; implement plumbing; run green; commit `feat: use sessions for authenticated metadata`.
+- [x] Write schema/cache-isolation tests first; run red; implement plumbing; run green; commit `feat: use sessions for authenticated metadata`.
 
 ### Task 7: Watch Later/Liked and playlist/channel scale
 
@@ -218,7 +218,7 @@ Expected: PASS.
 **Interfaces:**
 - Produces: authenticated Watch Later/Liked playlist resolution; continuation-aware playlist/channel loader with explicit `limit` and accurate `total`/`truncated` state.
 
-- [ ] Write parser/pagination tests first; run red; implement; run green; commit `feat: expand authenticated feeds and full playlists`.
+- [x] Write parser/pagination tests first; run red; implement; run green; commit `feat: expand authenticated feeds and full playlists`.
 
 ### Task 8: Durable queue, archive, and output naming
 
@@ -231,7 +231,7 @@ Expected: PASS.
 **Interfaces:**
 - Produces: local per-owner archive key `videoId:presetId`, duplicate skip/redownload semantics, serialized queue restore with active items reset to ready, filename token rendering.
 
-- [ ] Write archive/persistence/template tests first; run red; implement; run green; commit `feat: make bulk downloads durable and organized`.
+- [x] Write archive/persistence/template tests first; run red; implement; run green; commit `feat: make bulk downloads durable and organized`.
 
 ### Task 9: Archival postprocessing
 
@@ -243,7 +243,7 @@ Expected: PASS.
 **Interfaces:**
 - Produces: explicit options for embed metadata/chapters/thumbnails/subtitles, SponsorBlock removal, and split chapters; cache keys include every postprocess variant.
 
-- [ ] Write argv/cache-key tests first; run red; implement; run green; commit `feat: add archival postprocessing options`.
+- [x] Write argv/cache-key tests first; run red; implement; run green; commit `feat: add archival postprocessing options`.
 
 ### Task 10: Audio track selection and honest AI scope
 
@@ -255,11 +255,11 @@ Expected: PASS.
 - Produces: exact yt-dlp audio format id preservation and user-selectable original/dub/auto-dub/descriptive tracks.
 - Produces: copy no longer claims built-in AI transcription/summarization unless a separately approved implementation exists.
 
-- [ ] Write format-id/selector/copy tests first; run red; implement; run green; commit `feat: select audio tracks and clarify AI tooling`.
+- [x] Write format-id/selector/copy tests first; run red; implement; run green; commit `feat: select audio tracks and clarify AI tooling`.
 
 ### Final task: whole-branch verification and review
 
-- [ ] Run `npm test && npm run typecheck && npm run lint && npm run build`.
-- [ ] Inspect `git diff` for unrelated changes and secrets.
-- [ ] Commit any remaining scoped fixes separately.
-- [ ] Report exactly which phases are complete and which were deferred, with verification evidence.
+- [x] Run `npm test && npm run typecheck && npm run lint && npm run build`.
+- [x] Inspect `git diff` for unrelated changes and secrets.
+- [x] Commit any remaining scoped fixes separately.
+- [x] Report exactly which phases are complete and which were deferred, with verification evidence.
