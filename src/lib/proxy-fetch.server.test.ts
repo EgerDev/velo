@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, request as makeRequest, type Server } from "node:http";
 import { connect } from "node:net";
+import { Readable } from "node:stream";
 import { test } from "node:test";
 import { closeProxyFetchAgents, fetchWithHttpProxy, pinnedProxyUri } from "./proxy-fetch.server.ts";
 import { ProxyTransportError } from "./proxy-transport.server.ts";
@@ -114,4 +115,81 @@ test("resolved proxy URI pins the socket endpoint while preserving credentials a
   const pinned = new URL(pinnedProxyUri("https://user:pass@proxy.example:8443", "93.184.216.34"));
   assert.equal(pinned.hostname, "93.184.216.34"); assert.equal(pinned.port, "8443");
   assert.equal(pinned.username, "user"); assert.equal(pinned.password, "pass");
+});
+
+/** A forwarding proxy in front of a target that streams until its client leaves. */
+async function endlessMedia() {
+  const state = { sent: 0, closed: false };
+  const chunk = Buffer.alloc(64 * 1024);
+  const target = createServer((_request, response) => {
+    const media = new Readable({
+      // Not a synchronous push: everything here shares one event loop, and a
+      // source that is always ready would never let the sockets drain.
+      read() {
+        setImmediate(() => {
+          state.sent += chunk.length;
+          this.push(chunk);
+        });
+      },
+    });
+    response.on("close", () => {
+      state.closed = true;
+      media.destroy();
+    });
+    media.pipe(response);
+  });
+  const proxy = createServer((request, response) => {
+    const upstream = makeRequest(request.url ?? "", { headers: request.headers }, (media) => {
+      response.writeHead(media.statusCode ?? 502, media.headers);
+      media.pipe(response);
+    });
+    upstream.on("error", () => response.destroy());
+    response.on("close", () => upstream.destroy());
+    upstream.end();
+  });
+  const [targetPort, proxyPort] = await Promise.all([listen(target), listen(proxy)]);
+  const response = await fetchWithHttpProxy(
+    `http://127.0.0.1:${proxyPort}`,
+    `http://127.0.0.1:${targetPort}/videoplayback`,
+    undefined,
+    { allowPrivateProxyForTests: true, allowPrivateTargetForTests: true },
+  );
+  return {
+    state,
+    response,
+    stop: async () => {
+      await Promise.all([close(proxy), close(target)]);
+      await closeProxyFetchAgents();
+    },
+  };
+}
+
+const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("a slow reader holds the upstream back instead of buffering the file", async () => {
+  const { state, response, stop } = await endlessMedia();
+  const reader = response.body!.getReader();
+  try {
+    await reader.read();
+    await settle(500);
+    // Socket buffers along the way hold a few MB. Without backpressure the
+    // body grows for as long as the target keeps sending.
+    assert.ok(state.sent < 32 * 1024 * 1024, `upstream sent ${state.sent} bytes to an idle reader`);
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    await stop();
+  }
+});
+
+test("a reader that leaves stops the upstream transfer", async () => {
+  const { state, response, stop } = await endlessMedia();
+  try {
+    const reader = response.body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    for (let i = 0; i < 100 && !state.closed; i++) await settle(20);
+    assert.equal(state.closed, true);
+  } finally {
+    await stop();
+  }
 });

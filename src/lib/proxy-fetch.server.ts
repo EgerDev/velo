@@ -27,6 +27,33 @@ function agentFor(proxyUrl: string, address: string, servername: string): ProxyA
   return agent;
 }
 
+type ByteReader = {
+  read: () => Promise<{ done: boolean; value?: unknown }>;
+  cancel: (reason?: unknown) => Promise<void>;
+};
+
+/**
+ * One upstream read per consumer pull. Draining upstream in `start` ignored
+ * backpressure, so a slow client left the whole media file queued in memory.
+ */
+function pullThrough(reader: ByteReader): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.close();
+        return;
+      }
+      if (!(value instanceof Uint8Array)) {
+        await reader.cancel().catch(() => undefined);
+        throw new TypeError("Proxy returned a non-byte chunk.");
+      }
+      controller.enqueue(value);
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
+}
+
 /** Fetch through an operator-owned HTTP proxy while preserving the request. */
 export async function fetchWithHttpProxy(
   proxyUrl: string,
@@ -67,24 +94,7 @@ export async function fetchWithHttpProxy(
     dispatcher: agent,
   });
   const upstreamBody = upstream.body;
-  const responseBody = upstreamBody
-    ? new ReadableStream<Uint8Array>({
-        async start(controller) {
-          try {
-            for await (const chunk of upstreamBody) {
-              const value: unknown = chunk;
-              if (!(value instanceof Uint8Array))
-                throw new TypeError("Proxy returned a non-byte chunk.");
-              controller.enqueue(value);
-            }
-            controller.close();
-          } catch (error) {
-            controller.error(error);
-          }
-        },
-        cancel: () => upstreamBody.cancel(),
-      })
-    : null;
+  const responseBody = upstreamBody ? pullThrough(upstreamBody.getReader()) : null;
   return new Response(responseBody, {
     status: upstream.status,
     statusText: upstream.statusText,
