@@ -266,3 +266,36 @@ export function lockstepGroups(steps) {
     name.startsWith("@") ? name.split("/")[0] : name === "react-dom" ? "react" : name;
   return [...Map.groupBy(steps, (step) => family(step.name)).values()];
 }
+
+/**
+ * Find which groups to hold back from a batch that is known to fail, keeping
+ * everything else.
+ *
+ * `attempt` applies groups on top of whatever is already kept and rolls itself
+ * back on failure. Halving matters because each attempt is a full install and
+ * verify: with one bad family in twenty this is about ten of them, not twenty.
+ *
+ * Once the left half is kept, left + right is the set that just failed, so the
+ * right half is split without being tried whole. A single leftover is still
+ * tried on its own: the batch may have failed for a passing reason, and nothing
+ * should be held back on inference alone.
+ * @template T
+ * @param {T[]} groups a set already known to fail together
+ * @param {string} failed why it failed
+ * @param {(groups: T[]) => Promise<{ kept: boolean, failed?: string }>} attempt
+ * @returns {Promise<{ group: T, failed: string }[]>} the groups held back
+ */
+export async function bisectFailing(groups, failed, attempt) {
+  if (groups.length <= 1) return groups.map((group) => ({ group, failed }));
+  const middle = Math.ceil(groups.length / 2);
+  const left = groups.slice(0, middle);
+  const right = groups.slice(middle);
+
+  const first = await attempt(left);
+  if (first.kept && right.length > 1) return bisectFailing(right, failed, attempt);
+
+  const held = first.kept ? [] : await bisectFailing(left, first.failed ?? failed, attempt);
+  const second = await attempt(right);
+  if (second.kept) return held;
+  return [...held, ...(await bisectFailing(right, second.failed ?? failed, attempt))];
+}

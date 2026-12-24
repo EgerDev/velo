@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  bisectFailing,
   bumpSpec,
   buildUpdatePlan,
   classifyUpdate,
@@ -233,4 +234,45 @@ test("lockstep families bisect together: scope, and react with react-dom", () =>
     [["@tanstack/react-router", "@tanstack/react-start"], ["react", "react-dom"], ["zod"]],
   );
   assert.deepEqual(lockstepGroups([]), []);
+});
+
+/** Bisect `total` groups where `bad` ones fail; report what was held and the attempts spent. */
+async function simulateBisect(total, bad) {
+  const kept = [];
+  let attempts = 0;
+  const held = await bisectFailing(
+    Array.from({ length: total }, (_, i) => i),
+    "batch",
+    async (groups) => {
+      attempts += 1;
+      if (groups.some((group) => bad.includes(group))) return { kept: false, failed: "test" };
+      kept.push(...groups);
+      return { kept: true };
+    },
+  );
+  return { held: held.map(({ group }) => group), kept: kept.sort((a, b) => a - b), attempts };
+}
+
+test("bisecting holds back exactly the bad groups, wherever they sit", async () => {
+  for (const bad of [[0], [9], [22], [3, 9], [0, 22], [5, 6, 7]]) {
+    const { held, kept } = await simulateBisect(23, bad);
+    assert.deepEqual(held, bad);
+    assert.deepEqual(
+      kept,
+      Array.from({ length: 23 }, (_, i) => i).filter((i) => !bad.includes(i)),
+    );
+  }
+});
+
+test("one bad group costs a logarithmic number of verify cycles, not one per group", async () => {
+  for (let bad = 0; bad < 23; bad += 1) {
+    const { attempts } = await simulateBisect(23, [bad]);
+    assert.ok(attempts <= 10, `group ${bad} took ${attempts} attempts`);
+  }
+});
+
+test("a batch that failed for a passing reason holds nothing back", async () => {
+  const { held, kept } = await simulateBisect(8, []);
+  assert.deepEqual(held, []);
+  assert.equal(kept.length, 8);
 });
