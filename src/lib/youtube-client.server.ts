@@ -2,6 +2,7 @@ import { Innertube, Platform } from "youtubei.js";
 import { proxiedFetch } from "@/lib/user-proxy.server";
 import type { MetadataSessionOptions } from "@/lib/ytdlp-auth";
 import { sharedMetadataCacheKey } from "@/lib/metadata-cache-policy";
+import { createPlayerScriptCache } from "@/lib/player-script-cache";
 
 Platform.shim.eval = (data) => new Function(data.output)();
 
@@ -38,6 +39,9 @@ export type PlayableInfo = Awaited<ReturnType<InnertubeClient["getBasicInfo"]>>;
 let clientPromise: Promise<InnertubeClient> | null = null;
 let clientCreatedAt = 0;
 const CLIENT_TTL_MS = 4 * 60 * 60 * 1000;
+/** Every signed-in request builds its own client. The player script is public and identical for all of them. */
+const sessionPlayerCache = createPlayerScriptCache();
+
 export async function getClient(
   session?: MetadataSessionOptions,
 ): Promise<InnertubeClient> {
@@ -47,6 +51,7 @@ export async function getClient(
       location: "US",
       retrieve_player: true,
       enable_session_cache: false,
+      cache: sessionPlayerCache,
       fetch: proxiedFetch,
       cookie: session.cookie,
       visitor_data: session.visitorData,
