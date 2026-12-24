@@ -5,7 +5,7 @@
  * Same video:itag is coalesced and served from a short disk cache in tmpdir.
  */
 import { createReadStream } from "node:fs";
-import { copyFile, mkdir, open, rm, stat, unlink } from "node:fs/promises";
+import { copyFile, mkdir, open, rename, rm, stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -212,6 +212,18 @@ export async function ensureMuxCacheDir(dir = CACHE_DIR): Promise<void> {
   }
 }
 
+/** Rename when both paths share a filesystem, so caching a file costs no I/O; copy when they do not. */
+export async function moveFile(src: string, dest: string, renameFile = rename): Promise<void> {
+  try {
+    await renameFile(src, dest);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
+    await copyFile(src, dest);
+    await unlink(src).catch(() => undefined);
+  }
+}
+
+/** Takes ownership of `srcPath`: the file is moved into the cache. */
 export async function muxCachePut(
   id: string,
   itag: number,
@@ -232,7 +244,7 @@ export async function muxCachePut(
   }
   await evictIfNeeded(info.size);
   const dest = join(CACHE_DIR, `${key}-${Date.now()}${extOf(filename)}`);
-  await copyFile(srcPath, dest);
+  await moveFile(srcPath, dest);
   const hit: FileHit = { path: dest, filename, size: info.size };
   cacheIndex.push({ ...hit, key, at: Date.now() });
   return hit;

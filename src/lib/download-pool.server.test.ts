@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -9,6 +9,7 @@ import {
   ensureMuxCacheDir,
   isQueueError,
   mediaFileResponse,
+  moveFile,
   muxCacheGet,
   muxCachePut,
   queueError,
@@ -107,6 +108,44 @@ test("a row already removed during muxCacheGet's awaits must not evict an unrela
   // A itself is fully gone: no index row, no file left behind.
   assert.equal(await muxCacheGet("vid-a", 137), null);
   await assert.rejects(stat(hitA.path));
+});
+
+test("caching a mux moves the file instead of duplicating it", async (t: TestContext) => {
+  const srcDir = await mkdtemp(join(tmpdir(), "velo-pool-move-"));
+  t.after(async () => {
+    await wipeMuxCache();
+    await rm(srcDir, { recursive: true, force: true });
+  });
+  await wipeMuxCache();
+  const src = join(srcDir, "media.mp4");
+  await writeFile(src, fakeMedia());
+  const { ino } = await stat(src);
+
+  const hit = await muxCachePut("vid-move", 137, src, "media.mp4");
+
+  assert.equal((await stat(hit.path)).ino, ino, "same inode: no bytes were rewritten");
+  await assert.rejects(stat(src));
+});
+
+test("a cache on another filesystem falls back to a copy", async (t: TestContext) => {
+  const dir = await mkdtemp(join(tmpdir(), "velo-pool-exdev-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const src = join(dir, "src.mp4");
+  const dest = join(dir, "dest.mp4");
+  await writeFile(src, fakeMedia());
+
+  await moveFile(src, dest, async () => {
+    throw Object.assign(new Error("cross-device link not permitted"), { code: "EXDEV" });
+  });
+  assert.deepEqual(await readFile(dest), fakeMedia());
+  await assert.rejects(stat(src));
+
+  await assert.rejects(
+    moveFile(dest, src, async () => {
+      throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
+    }),
+    /no space left/,
+  );
 });
 
 test("mediaFileResponse tells the client the real container", async (t: TestContext) => {
