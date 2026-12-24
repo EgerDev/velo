@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import {
   MAX_YTDLP,
   acquireYtdlpSlot,
+  coalesceFile,
   ensureMuxCacheDir,
   isQueueError,
   mediaFileResponse,
@@ -161,4 +162,100 @@ test("zip chapter bundles keep their zip mime and can be cached", async (t: Test
   const res = mediaFileResponse(hit.path, hit.filename, "test", "anon", hit.size);
   assert.equal(res.headers.get("Content-Type"), "application/zip");
   await res.body?.cancel();
+});
+
+const hit = { path: "/tmp/x.mp4", filename: "x.mp4", size: 1 };
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A producer that only settles when told to, or when its job is aborted. */
+function manualJob() {
+  const signals: AbortSignal[] = [];
+  let finish = () => {};
+  const produce = (signal: AbortSignal) => {
+    signals.push(signal);
+    return new Promise<typeof hit>((resolve, reject) => {
+      finish = () => resolve(hit);
+      signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  };
+  return { produce, signals, finish: () => finish() };
+}
+
+test("a shared job is aborted once every client has left for the grace period", async () => {
+  const job = manualJob();
+  const a = new AbortController();
+  const b = new AbortController();
+  const first = coalesceFile("abandon", job.produce, a.signal, 40);
+  const second = coalesceFile("abandon", job.produce, b.signal, 40);
+  assert.equal(job.signals.length, 1);
+
+  a.abort();
+  await assert.rejects(first, /aborted/);
+  await pause(80);
+  assert.equal(job.signals[0]!.aborted, false, "one client is still waiting");
+
+  b.abort();
+  await assert.rejects(second, /aborted/);
+  assert.equal(job.signals[0]!.aborted, false, "the grace period has not passed");
+  await pause(80);
+  assert.equal(job.signals[0]!.aborted, true);
+});
+
+test("a client that returns within the grace period rejoins the same job", async () => {
+  const job = manualJob();
+  const a = new AbortController();
+  const first = coalesceFile("rejoin", job.produce, a.signal, 40);
+  a.abort();
+  await assert.rejects(first, /aborted/);
+
+  const back = coalesceFile("rejoin", job.produce, new AbortController().signal, 40);
+  await pause(80);
+  assert.equal(job.signals.length, 1);
+  assert.equal(job.signals[0]!.aborted, false);
+  job.finish();
+  assert.deepEqual(await back, hit);
+});
+
+test("a client arriving while a job is being torn down gets a fresh one", async () => {
+  const signals: AbortSignal[] = [];
+  // Ignores its abort for a while, like a process tree that is slow to die.
+  const slowToDie = (signal: AbortSignal) => {
+    signals.push(signal);
+    return pause(signals.length === 1 ? 120 : 5).then(() => {
+      if (signal.aborted) throw new Error("aborted");
+      return hit;
+    });
+  };
+  const a = new AbortController();
+  const first = coalesceFile("teardown", slowToDie, a.signal, 10);
+  a.abort();
+  await assert.rejects(first, /aborted/);
+  await pause(40);
+  assert.equal(signals[0]!.aborted, true);
+
+  assert.deepEqual(await coalesceFile("teardown", slowToDie, undefined, 10), hit);
+  assert.equal(signals.length, 2);
+  await pause(120);
+});
+
+test("an abandoned job gives its queue place and slot back", async () => {
+  const held = await Promise.all(Array.from({ length: MAX_YTDLP }, () => acquireYtdlpSlot()));
+  const a = new AbortController();
+  const job = coalesceFile(
+    "slot",
+    async (signal) => {
+      const release = await acquireYtdlpSlot(signal);
+      release();
+      return hit;
+    },
+    a.signal,
+    10,
+  );
+  assert.equal(ytdlpSlotSnapshot().queued, 1);
+  a.abort();
+  await assert.rejects(job, /aborted/);
+  await pause(40);
+  assert.equal(ytdlpSlotSnapshot().queued, 0);
+  for (const release of held) release();
+  assert.equal(ytdlpSlotSnapshot().inflight, 0);
 });

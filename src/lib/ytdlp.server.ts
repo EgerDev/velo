@@ -371,17 +371,17 @@ export async function downloadWithYtdlp(opts: {
     }
   }
 
-  const runMux = async () => {
-    const release = await acquireYtdlpSlot(uncachedMux ? opts.signal : undefined);
+  const runMux = async (signal?: AbortSignal) => {
+    const release = await acquireYtdlpSlot(signal);
     try {
-      return await muxOne({ ...opts, signal: uncachedMux ? opts.signal : undefined });
+      return await muxOne({ ...opts, signal });
     } finally {
       release();
     }
   };
 
   if (uncachedMux) {
-    const produced = await runMux();
+    const produced = await runMux(opts.signal);
     return mediaFileResponse(
       produced.path,
       produced.filename,
@@ -394,16 +394,16 @@ export async function downloadWithYtdlp(opts: {
     );
   }
 
-  const stored = await coalesceFile(`${opts.id}.${opts.itag}${postprocessVariant ? `.${postprocessVariant}` : ""}`, async () => {
+  const stored = await coalesceFile(`${opts.id}.${opts.itag}${postprocessVariant ? `.${postprocessVariant}` : ""}`, async (signal) => {
     const cached = await muxCacheGet(opts.id, opts.itag, postprocessVariant);
     if (cached) return cached;
-    const produced = await runMux();
+    const produced = await runMux(signal);
     try {
       return await muxCachePut(opts.id, opts.itag, produced.path, produced.filename, postprocessVariant);
     } finally {
       void rm(produced.tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }
-  });
+  }, opts.signal);
   if (opts.signal?.aborted) throw new Error("aborted");
   return mediaFileResponse(stored.path, stored.filename, "cache", "anon", stored.size);
 }
