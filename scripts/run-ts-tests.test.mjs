@@ -94,6 +94,33 @@ test("Given an intentionally failing fixture, when the runner starts, then Node 
   });
 });
 
+test("Given file arguments, when the runner starts, then only those files run", async () => {
+  await withFixture(async (root) => {
+    // Given
+    for (const name of ["wanted", "other"]) {
+      await writeFile(
+        join(root, `src/lib/${name}.test.ts`),
+        `import test from "node:test";\ntest("${name} sentinel", () => {});\n`,
+      );
+    }
+    const run = (file) =>
+      spawnSync(process.execPath, [runnerPath, file], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+      });
+
+    // When
+    const result = run("src/lib/wanted.test.ts");
+
+    // Then
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /wanted sentinel/);
+    assert.doesNotMatch(result.stdout, /other sentinel/);
+    assert.notEqual(run("src/lib/missing.test.ts").status, 0, "a typo must not pass");
+  });
+});
+
 test("Given a removed fixture, when discovery runs again, then stale paths are not retained", async () => {
   await withFixture(async (root) => {
     // Given
