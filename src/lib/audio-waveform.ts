@@ -47,18 +47,14 @@ export function synthesizePreviewPeaks(seed: string, barCount = 72): number[] {
 /** Decode an audio Blob in the browser via Web Audio API and return normalized waveform peaks. */
 export async function decodeBlobWaveformPeaks(blob: Blob, barCount = 80): Promise<number[] | null> {
   if (typeof window === "undefined") return null;
-  const AudioCtx =
-    window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtx) return null;
-  const ctx = new AudioCtx();
+  if (typeof OfflineAudioContext === "undefined") return null;
   try {
-    const arr = await blob.arrayBuffer();
-    const audioBuffer = await ctx.decodeAudioData(arr.slice(0));
-    const channelData = audioBuffer.getChannelData(0);
-    return extractWaveformPeaks(channelData, barCount);
+    // decodeAudioData resamples to the context's rate. The lowest rate the spec
+    // guarantees is plenty for ~80 bars and holds a sixth of the PCM of 48 kHz.
+    const ctx = new OfflineAudioContext(1, 1, 8000);
+    const audioBuffer = await ctx.decodeAudioData(await blob.arrayBuffer());
+    return extractWaveformPeaks(audioBuffer.getChannelData(0), barCount);
   } catch {
     return null;
-  } finally {
-    void ctx.close().catch(() => {});
   }
 }
