@@ -20,6 +20,7 @@ import { GUEST } from "@/lib/guest-copy";
 type LoginSearch = { error?: string; error_description?: string; link?: string };
 
 export const Route = createFileRoute("/login")({
+  head: () => ({ meta: [{ title: "Sign in · Velo" }, { name: "robots", content: "noindex" }] }),
   validateSearch: (search: Record<string, unknown>): LoginSearch => ({
     error: typeof search.error === "string" ? search.error : undefined,
     error_description: typeof search.error_description === "string" ? search.error_description : undefined,
@@ -47,13 +48,16 @@ function Login() {
   // Sign-in links are only offered where the server allows them — this app
   // can't send email, so the token comes back to the caller and the flow stays
   // gated. Assume off until told otherwise so the option never flashes in.
+  const [showProviders, setShowProviders] = useState(false);
   const [linkOffered, setLinkOffered] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     signInLinkStatus()
       .then((status) => {
-        if (!cancelled) setLinkOffered(status.enabled);
+        if (cancelled) return;
+        setShowProviders(status.federatedAuthConfigured);
+        setLinkOffered(status.enabled);
       })
       .catch(() => {
         if (!cancelled) setLinkOffered(false);
@@ -200,7 +204,7 @@ function Login() {
 
         {authEnabled ? (
           <div className="mt-8 space-y-3">
-            {GROK_PROVIDERS.map((provider) => (
+            {showProviders && GROK_PROVIDERS.map((provider) => (
               <Button
                 key={provider.providerId}
                 type="button"
@@ -216,11 +220,11 @@ function Login() {
               </Button>
             ))}
 
-            <div className="flex items-center gap-3 py-2">
+            {showProviders && <div className="flex items-center gap-3 py-2">
               <span className="h-px flex-1 bg-border" />
               <span className="text-xs text-subtle">or email</span>
               <span className="h-px flex-1 bg-border" />
-            </div>
+            </div>}
 
             <form className="space-y-3" onSubmit={(event) => void handleEmail(event)}>
               {mode === "signup" ? (
@@ -286,7 +290,6 @@ function Login() {
                   </Button>
                 </div>
               ) : null}
-              {error && busy !== "oauth" ? null : null}
               <Button type="submit" className="h-12 w-full" disabled={busy !== null}>
                 {busy === "email" || busy === "link"
                   ? "Working…"

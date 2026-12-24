@@ -1,17 +1,24 @@
-import { CheckCircle2, Loader2, Play, RotateCcw, X, XCircle } from "lucide-react";
+import { useState } from "react";
+import { ArrowDown, ArrowUp, CheckCircle2, Loader2, Pencil, Play, RotateCcw, X, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { BulkItem, BulkQualityPreset } from "@/lib/bulk-download";
 
 export function BulkQueueItem(props: {
   item: BulkItem;
   index: number;
+  totalCount?: number;
+  canReorder?: boolean;
+  onMove?: (id: string, direction: "up" | "down") => void;
   onOpen?: (url: string) => void;
   onRemove: (id: string) => void;
   onRedownload?: (id: string) => void;
   onPresetChange?: (id: string, preset: BulkQualityPreset) => void;
+  onRenameFilename?: (id: string, customFilename: string | null) => void;
   onToggleSelect?: (id: string, index: number, shiftKey: boolean) => void;
 }) {
   const { item, index } = props;
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(item.customFilename ?? "");
   return (
     <div
       className={cn(
@@ -51,12 +58,12 @@ export function BulkQueueItem(props: {
           <button
             type="button"
             onClick={() => props.onOpen?.(item.url)}
-            className="font-medium text-xs text-fg hover:text-accent cursor-pointer truncate text-left"
+            className="block max-w-full font-medium text-xs text-fg hover:text-accent cursor-pointer truncate text-left"
           >
             {item.title || `Video ID: ${item.id}`}
           </button>
           <div className="flex items-center gap-2 text-[11px] text-muted mt-0.5 font-mono">
-            <span>{item.author || "YouTube"}</span>
+            <span className="truncate">{item.author || "YouTube"}</span>
             {item.durationFormatted ? (
               <>
                 <span>·</span>
@@ -69,11 +76,89 @@ export function BulkQueueItem(props: {
                 <span>{item.sizeFormatted}</span>
               </>
             ) : null}
+            {item.customFilename ? (
+              <>
+                <span>·</span>
+                <span className="text-accent truncate max-w-[140px]">↳ {item.customFilename}</span>
+              </>
+            ) : null}
           </div>
+          {editingName && props.onRenameFilename ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                props.onRenameFilename?.(item.id, nameDraft.trim() || null);
+                setEditingName(false);
+              }}
+              className="mt-1 flex flex-wrap items-center gap-1"
+            >
+              <input
+                type="text"
+                value={nameDraft}
+                onChange={(e) => setNameDraft(e.target.value)}
+                placeholder="Custom filename stem (empty = template)…"
+                aria-label="Custom filename override"
+                autoFocus
+                className="h-6 min-w-0 flex-auto basis-full rounded border border-accent/40 bg-surface px-1.5 font-mono text-[10px] text-fg focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="h-6 rounded bg-accent px-2 text-[10px] font-medium text-accent-fg cursor-pointer"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingName(false)}
+                className="h-6 rounded border border-border px-1.5 text-[10px] text-muted hover:text-fg cursor-pointer"
+              >
+                Cancel
+              </button>
+            </form>
+          ) : null}
           {item.error ? <p className="text-[11px] text-danger truncate mt-0.5">{item.error}</p> : null}
         </div>
       </div>
-      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-8 sm:pl-0">
+      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 sm:max-w-[55%] pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11">
+        {props.onRenameFilename && item.status !== "downloading" ? (
+          <button
+            type="button"
+            onClick={() => {
+              setNameDraft(item.customFilename ?? "");
+              setEditingName((v) => !v);
+            }}
+            aria-label={`Custom filename for ${item.title || item.id}`}
+            title="Set custom output filename for this item"
+            className={cn(
+              "p-1 rounded hover:bg-elevated cursor-pointer",
+              item.customFilename ? "text-accent" : "text-subtle hover:text-fg",
+            )}
+          >
+            <Pencil className="size-3" />
+          </button>
+        ) : null}
+        {props.canReorder && props.onMove ? (
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              disabled={index === 0}
+              onClick={() => props.onMove?.(item.id, "up")}
+              aria-label={`Move ${item.title || item.id} up`}
+              className="p-1 text-subtle hover:text-fg disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <ArrowUp className="size-3" />
+            </button>
+            <button
+              type="button"
+              disabled={props.totalCount != null && index >= props.totalCount - 1}
+              onClick={() => props.onMove?.(item.id, "down")}
+              aria-label={`Move ${item.title || item.id} down`}
+              className="p-1 text-subtle hover:text-fg disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <ArrowDown className="size-3" />
+            </button>
+          </div>
+        ) : null}
         {props.onPresetChange ? (
           <select
             aria-label={`Preset for ${item.title || item.id}`}
@@ -82,6 +167,7 @@ export function BulkQueueItem(props: {
             onChange={(event) => props.onPresetChange?.(item.id, event.target.value as BulkQualityPreset)}
             className="h-7 max-w-24 rounded-md border border-border bg-elevated px-1.5 text-[11px] text-fg focus:outline-none focus:ring-1 focus:ring-accent disabled:opacity-50"
           >
+            <option value="4k">4K</option>
             <option value="1080p">1080p</option>
             <option value="720p">720p</option>
             <option value="360p">360p</option>

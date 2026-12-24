@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { BookOpen, Clock, ShieldCheck, ShieldAlert, ShieldQuestion } from "lucide-react";
+import { BookOpen, Clock, ShieldCheck, ShieldAlert, ShieldQuestion, SlidersHorizontal } from "lucide-react";
 import { Wordmark } from "@/components/wordmark";
 import { AccountChip } from "@/components/account-chip";
 import type { BrowserTab } from "@/components/session-guide";
@@ -12,6 +12,9 @@ const loadHistoryList = () => import("@/components/history-list");
 const HistoryList = lazy(() =>
   loadHistoryList().then((module) => ({ default: module.HistoryList })),
 );
+const PreferencesPanel = lazy(() =>
+  import("@/components/preferences-panel").then((module) => ({ default: module.PreferencesPanel })),
+);
 const SessionGuide = lazy(() =>
   import("@/components/session-guide").then((module) => ({ default: module.SessionGuide })),
 );
@@ -20,10 +23,12 @@ type AppHeaderProps = {
   downloading: boolean;
   onOpenHistory: (item: HistoryItem) => void;
   onRedownloadHistory: (item: HistoryItem) => void;
+  onQueueIds?: (videoIds: string[]) => void;
   /** False until the client has hydrated — history is a browser-only store. */
   historyReady: boolean;
   /** Reveal the session panel further down the page. */
   onReviewSession: () => void;
+  onOpenShortcuts?: () => void;
 };
 
 const LEVEL_STYLES: Record<SessionLevel, { tone: string; Icon: typeof ShieldCheck }> = {
@@ -79,7 +84,7 @@ function HeaderMenu({
   }, [open]);
 
   return (
-    <div ref={wrapRef} className="relative">
+    <div ref={wrapRef} className="lg:relative">
       <button
         ref={triggerRef}
         type="button"
@@ -98,14 +103,14 @@ function HeaderMenu({
         )}
       >
         {icon}
-        <span className="hidden sm:inline">{label}</span>
+        <span className="hidden lg:inline">{label}</span>
       </button>
       {open ? (
         <div
           id={panelId}
           className={cn(
-            "absolute top-full z-30 mt-2 w-[min(92vw,26rem)] rounded-xl border border-border bg-surface p-3 shadow-[var(--shadow-panel,0_16px_40px_rgba(0,0,0,0.45))]",
-            align === "right" ? "right-0" : "left-0",
+            "absolute top-full z-30 mt-2 max-h-[75dvh] overflow-y-auto overscroll-contain max-lg:mx-auto max-lg:inset-x-0 max-w-full w-[min(92vw,26rem)] rounded-xl border border-border bg-surface p-3 shadow-[var(--shadow-panel,0_16px_40px_rgba(0,0,0,0.45))]",
+            align === "right" ? "lg:right-0" : "lg:left-0",
           )}
         >
           <Suspense
@@ -123,8 +128,10 @@ export function AppHeader({
   downloading,
   onOpenHistory,
   onRedownloadHistory,
+  onQueueIds,
   historyReady,
   onReviewSession,
+  onOpenShortcuts,
 }: AppHeaderProps) {
   const raw = useCookieStore((s) => s.raw);
   const historyCount = useHistoryStore((s) => s.items.length);
@@ -138,9 +145,9 @@ export function AppHeader({
   }, [historyReady, historyCount]);
 
   return (
-    <header className="glass-nav sticky top-0 z-20 flex items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
+    <header className="glass-nav sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 px-2 pb-2.5 pt-[calc(0.625rem+env(safe-area-inset-top))] sm:px-6">
       <Wordmark />
-      <nav aria-label="Session and library" className="flex items-center gap-0.5 sm:gap-1">
+      <nav aria-label="Session and library" className="ml-auto flex flex-wrap items-center gap-0.5 sm:gap-1 pointer-coarse:[&_button[aria-expanded]]:min-h-11">
         <button
           type="button"
           onClick={onReviewSession}
@@ -152,37 +159,45 @@ export function AppHeader({
           )}
         >
           <Icon className="size-4 shrink-0" />
-          <span className="hidden sm:inline">{status.label}</span>
+          <span className="hidden lg:inline">{status.label}</span>
         </button>
 
         <HeaderMenu
-          label="History"
+          label={historyReady && historyCount > 0 ? `Library (${historyCount})` : "Library"}
           icon={<Clock className="size-4 shrink-0" />}
-          onIntent={historyReady && historyCount > 0 ? () => void loadHistoryList() : undefined}
+          onIntent={historyReady ? () => void loadHistoryList() : undefined}
         >
-          {historyReady && historyCount === 0 ? (
-            <div className="px-2 py-6">
-              <p className="font-display text-lg tracking-[var(--tracking-tight)] text-fg">
-                No cuts yet
-              </p>
-              <p className="mt-2 max-w-md text-sm leading-relaxed text-muted">
-                Saved files land here so you can open them again without hunting for the link.
-              </p>
-            </div>
-          ) : historyReady ? (
+          {historyReady ? (
             <HistoryList
               downloading={downloading}
               onOpen={onOpenHistory}
               onRedownload={onRedownloadHistory}
+              onQueueIds={onQueueIds}
             />
           ) : (
-            <p className="px-1 py-6 text-center text-xs text-muted">Loading your recent saves…</p>
+            <p className="px-1 py-6 text-center text-xs text-muted">Loading your library…</p>
           )}
+        </HeaderMenu>
+
+        <HeaderMenu label="Defaults" icon={<SlidersHorizontal className="size-4 shrink-0" />}>
+          <PreferencesPanel />
         </HeaderMenu>
 
         <HeaderMenu label="Guide" icon={<BookOpen className="size-4 shrink-0" />}>
           <SessionGuide browser={guideBrowser} onBrowser={setGuideBrowser} />
         </HeaderMenu>
+
+        {onOpenShortcuts ? (
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            title="Keyboard shortcuts (?)"
+            aria-label="Keyboard shortcuts"
+            className="inline-flex h-9 items-center justify-center rounded-md px-2 font-mono text-xs font-medium text-muted hover:bg-elevated/60 hover:text-fg transition-colors cursor-pointer"
+          >
+            ?
+          </button>
+        ) : null}
 
         <AccountChip />
       </nav>

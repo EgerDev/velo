@@ -25,6 +25,19 @@ import { DEFAULT_OUTPUT_TEMPLATE } from "@/lib/output-template";
 import { applyDownloadArchiveSkips } from "@/lib/bulk-archive";
 import { readDownloadArchive } from "@/lib/download-archive";
 import { planBulkSelectionToggle } from "@/lib/bulk-selection";
+import {
+  buildShareableBatchLink,
+  dedupeBulkItems,
+  exportM3u8Playlist,
+  exportPowerShellBatchScript,
+  exportQueueCsv,
+  fallbackBulkPreset,
+  moveBulkItem,
+  parseRangeExpression,
+} from "@/lib/bulk-tools";
+import { downloadTextFile } from "@/lib/download-file";
+import { formatTabProgressTitle, playCompletionChime } from "@/lib/completion-feedback";
+import { usePreferencesStore } from "@/lib/preferences-store";
 
 type BulkDownloaderProps = {
   onSelectSingleVideo?: (url: string) => void;
@@ -60,6 +73,7 @@ export function BulkDownloader({
   const [outputTemplate, setOutputTemplate] = useState(DEFAULT_OUTPUT_TEMPLATE);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [drainingAfterCurrent, setDrainingAfterCurrent] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [queueOptions, setQueueOptions] = useState<BulkQueueOptions>(DEFAULT_BULK_OPTIONS);
@@ -121,6 +135,35 @@ export function BulkDownloader({
 
   const extracted = useMemo(() => extractYoutubeLinks(inputText), [inputText]);
   const stats = useMemo(() => calculateQueueStats(items), [items]);
+
+  // Live browser tab-title progress & gentle Web Audio chime on batch completion
+  const baseTitleRef = useRef<string | null>(null);
+  const wasProcessingRef = useRef(false);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (baseTitleRef.current === null) baseTitleRef.current = document.title;
+    document.title = formatTabProgressTitle({
+      baseTitle: baseTitleRef.current,
+      active: isProcessing,
+      percent: stats.totalProgress,
+      completed: stats.completed,
+      total: stats.total,
+    });
+    if (wasProcessingRef.current && !isProcessing && stats.isAllDone && stats.completed > 0) {
+      if (usePreferencesStore.getState().completionSound) {
+        playCompletionChime(stats.failed > 0 ? "error" : "success");
+      }
+    }
+    wasProcessingRef.current = isProcessing;
+  }, [isProcessing, stats.totalProgress, stats.completed, stats.total, stats.isAllDone, stats.failed]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof document !== "undefined" && baseTitleRef.current) {
+        document.title = baseTitleRef.current;
+      }
+    };
+  }, []);
 
   const resolveMetadataForItems = async (itemsToResolve: BulkItem[]) => {
     await resolveBulkMetadata(itemsToResolve, mutate, signedIn);
@@ -198,6 +241,7 @@ export function BulkDownloader({
   );
 
   const startQueue = async () => {
+    setDrainingAfterCurrent(false);
     await startBulkQueue({
       isProcessing,
       setIsProcessing,
@@ -232,12 +276,82 @@ export function BulkDownloader({
 
   const pauseQueue = () => {
     setIsPaused(true);
+    setDrainingAfterCurrent(false);
     setIsProcessing(false);
     // Land the stop in the running workers now rather than a render later.
     isPausedRef.current = true;
     isProcessingRef.current = false;
     abortControllerRef.current?.abort();
     toast.info("Batch download queue paused.");
+  };
+
+  const pauseAfterCurrent = () => {
+    setIsPaused(true);
+    setDrainingAfterCurrent(true);
+    // Do NOT abort active transfers — let in-flight download finish, then halt workers.
+    isPausedRef.current = true;
+    toast.info("Will pause gracefully after current file finishes.");
+  };
+
+  const retryFailedWithFallback = () => {
+    let downgraded = 0;
+    mutate((prev) =>
+      prev.map((i) => {
+        if (i.status !== "failed") return i;
+        const nextPreset = fallbackBulkPreset(i.preset);
+        if (nextPreset !== i.preset) downgraded += 1;
+        return {
+          ...i,
+          preset: nextPreset,
+          status: "ready",
+          error: null,
+          selectedItag: null,
+          selectedAudioItag: null,
+        };
+      }),
+    );
+    toast.info(downgraded > 0 ? `Retrying failed items (${downgraded} stepped down a preset).` : "Retrying failed items.");
+    void startQueue();
+  };
+
+  const dedupeQueue = () => {
+    const res = dedupeBulkItems(itemsRef.current, { dropSkipped: false });
+    if (res.removedCount === 0) {
+      toast.info("No duplicate video IDs found in queue.");
+      return;
+    }
+    mutate(() => res.items);
+    toast.success(`Removed ${res.removedCount} duplicate queue item${res.removedCount === 1 ? "" : "s"}.`);
+  };
+
+  const renameItemFilename = (id: string, customFilename: string | null) => {
+    mutate((prev) => prev.map((item) => (item.id === id ? { ...item, customFilename } : item)));
+  };
+
+  const loadSnapshotIds = (videoIds: string[], preset: BulkQualityPreset) => {
+    const existing = new Set(itemsRef.current.map((i) => i.id));
+    const missing = videoIds.filter((id) => !existing.has(id));
+    if (!missing.length) {
+      toast.info("All videos from that snapshot are already in the queue.");
+      return;
+    }
+    const created = createBulkItems(missing, preset);
+    mutate((prev) => [...prev, ...created]);
+    toast.success(`Loaded ${created.length} video(s) from snapshot.`);
+    void resolveMetadataRef.current(created);
+  };
+
+  const downloadPowerShell = () => {
+    if (!items.length) return;
+    downloadTextFile(exportPowerShellBatchScript(items), "velo-queue.ps1", "text/plain;charset=utf-8");
+    setShowExportMenu(false);
+    toast.success("Saved velo-queue.ps1");
+  };
+
+  const copyShareBatchLink = async () => {
+    if (!items.length) return;
+    const origin = typeof window !== "undefined" ? window.location.origin : "https://velo.app";
+    await copyExport(buildShareableBatchLink(origin, items), "Shareable Velo batch link copied!");
   };
 
   const clearQueue = () => {
@@ -351,8 +465,86 @@ export function BulkDownloader({
     await copyExport(exportBatchJson(items), "Queue metadata JSON copied to clipboard!");
   };
 
+  const downloadM3u8 = () => {
+    if (!items.length) return;
+    downloadTextFile(exportM3u8Playlist(items), "velo-queue.m3u8", "audio/x-mpegurl;charset=utf-8");
+    setShowExportMenu(false);
+    toast.success("Saved velo-queue.m3u8");
+  };
+
+  const downloadCsv = () => {
+    if (!items.length) return;
+    downloadTextFile(exportQueueCsv(items), "velo-queue.csv", "text/csv;charset=utf-8");
+    setShowExportMenu(false);
+    toast.success("Saved velo-queue.csv");
+  };
+
+  const clearCompleted = () => {
+    mutate((prev) => prev.filter((i) => i.status !== "completed"));
+    toast.info("Cleared completed items from queue.");
+  };
+
+  const removeFailed = () => {
+    mutate((prev) => prev.filter((i) => i.status !== "failed"));
+    toast.info("Removed failed items from queue.");
+  };
+
+  const invertSelection = () => {
+    mutate((prev) =>
+      prev.map((item) =>
+        item.status === "downloading" ? item : { ...item, selected: item.selected === false },
+      ),
+    );
+  };
+
+  const selectRange = (expr: string) => {
+    const indices = parseRangeExpression(expr, itemsRef.current.length);
+    if (!indices.length) {
+      toast.error("No items matched that range (try e.g. 1-5, 8, odd, even).");
+      return;
+    }
+    const set = new Set(indices);
+    mutate((prev) =>
+      prev.map((item, idx) => (item.status === "downloading" ? item : { ...item, selected: set.has(idx) })),
+    );
+    toast.success(`Selected ${indices.length} item${indices.length === 1 ? "" : "s"}.`);
+  };
+
+  const applyPresetToSelected = (preset: BulkQualityPreset) => {
+    mutate((prev) =>
+      prev.map((item) => {
+        if (item.selected === false || item.status === "downloading" || item.status === "completed") {
+          return item;
+        }
+        return {
+          ...item,
+          preset,
+          status: item.status === "failed" || item.status === "skipped" ? "ready" : item.status,
+          progress: 0,
+          error: null,
+          skipReason: null,
+          selectedItag: null,
+          selectedAudioItag: null,
+        };
+      }),
+    );
+    toast.success(`Applied ${preset.toUpperCase()} preset to selected items.`);
+  };
+
+  const moveItem = (id: string, direction: "up" | "down") => {
+    mutate((prev) => moveBulkItem(prev, id, direction));
+  };
+
+  const importFromFile = (file: File) => {
+    void file.text().then((text) => {
+      setInputText(text);
+      toast.success(`Loaded ${file.name} into paste box — click "Add to Queue".`);
+    });
+  };
+
   return (
     <BulkView
+      ownerId={ownerId}
       inputText={inputText}
       setInputText={setInputText}
       showOptions={showOptions}
@@ -371,24 +563,41 @@ export function BulkDownloader({
       extracted={extracted}
       handleLoadLinks={() => void handleLoadLinks()}
       pasteSampleBatch={pasteSampleBatch}
+      importFromFile={importFromFile}
       items={items}
       stats={stats}
       isProcessing={isProcessing}
+      drainingAfterCurrent={drainingAfterCurrent}
       startQueue={() => void startQueue()}
       pauseQueue={pauseQueue}
+      pauseAfterCurrent={pauseAfterCurrent}
       retryFailed={retryFailed}
+      retryFailedWithFallback={retryFailedWithFallback}
+      dedupeQueue={dedupeQueue}
       clearQueue={clearQueue}
+      clearCompleted={clearCompleted}
+      removeFailed={removeFailed}
       showExportMenu={showExportMenu}
       setShowExportMenu={setShowExportMenu}
       copyScript={() => void copyScript()}
+      downloadPowerShell={downloadPowerShell}
+      copyShareBatchLink={() => void copyShareBatchLink()}
       copyUrlList={() => void copyUrlList()}
       copyJson={() => void copyJson()}
+      downloadM3u8={downloadM3u8}
+      downloadCsv={downloadCsv}
       onSelectSingleVideo={onSelectSingleVideo}
       removeItem={removeItem}
       redownloadItem={redownloadItem}
       changeItemPreset={changeItemPreset}
+      renameItemFilename={renameItemFilename}
+      loadSnapshotIds={loadSnapshotIds}
+      applyPresetToSelected={applyPresetToSelected}
       toggleItemSelected={toggleItemSelected}
       selectAllItems={selectAllItems}
+      invertSelection={invertSelection}
+      selectRange={selectRange}
+      moveItem={moveItem}
     />
   );
 }

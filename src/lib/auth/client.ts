@@ -1,5 +1,4 @@
 import { createAuthClient } from "better-auth/react";
-import { genericOAuthClient } from "better-auth/client/plugins";
 import { GROK_PROVIDERS } from "./providers";
 import { shouldUseOAuthPopup } from "./oauth-popup";
 
@@ -38,7 +37,6 @@ export function withAuthHeaders(init?: HeadersInit): Headers {
 }
 
 export const authClient = createAuthClient({
-  plugins: [genericOAuthClient()],
   advanced: {
     useSecureCookies: false,
     defaultCookieAttributes: { secure: true, sameSite: "lax", path: "/" },
@@ -71,8 +69,8 @@ export async function signIn(
     await openSignInPopup(providerId);
     return;
   }
-  const { error } = await authClient.signIn.oauth2({
-    providerId,
+  const { error } = await authClient.signIn.social({
+    provider: providerId,
     callbackURL: opts.callbackURL ?? "/",
     errorCallbackURL: opts.errorCallbackURL ?? "/login?error=oauth",
   });

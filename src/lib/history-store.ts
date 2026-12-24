@@ -17,6 +17,8 @@ export type HistoryItem = {
   lastExt: string;
   postprocess?: ArchivePostprocessOptions;
   audioTrack?: { language: string | null; ids: Record<number, string> };
+  note?: string;
+  tags?: string[];
   downloadedAt: number;
 };
 
@@ -32,12 +34,15 @@ type HistoryState = {
   lastPresetId: string | null;
   adoptOwner: (ownerId: string) => void;
   record: (item: Omit<HistoryItem, "downloadedAt">) => void;
+  updateMeta: (id: string, patch: { note?: string; tags?: string[] }) => void;
   rememberPreset: (id: string) => void;
   remove: (id: string) => void;
+  replaceItems: (items: HistoryItem[]) => void;
   clear: () => void;
 };
 
-const MAX_ITEMS = 40;
+export const HISTORY_MAX_ITEMS = 250;
+const MAX_ITEMS = HISTORY_MAX_ITEMS;
 const EMPTY_SHELF: HistoryShelf = { items: [], lastPresetId: null };
 const OWNER_POINTER = "velo-session-owner";
 const SHELF_PREFIX = "velo-history:";
@@ -201,11 +206,40 @@ export const useHistoryStore = create<HistoryState>()(
           // memory — basing writes on it keeps concurrent tabs additive
           // instead of last-writer-wins. Same in rememberPreset/remove.
           const current = readPersistedShelf(state.ownerId);
-          const next: HistoryItem = { ...item, downloadedAt: Date.now() };
-          const rest = current.items.filter((existing) => existing.id !== item.id);
+          const existing = current.items.find((e) => e.id === item.id);
+          const next: HistoryItem = {
+            ...item,
+            note: item.note ?? existing?.note,
+            tags: item.tags ?? existing?.tags,
+            downloadedAt: Date.now(),
+          };
+          const rest = current.items.filter((e) => e.id !== item.id);
           const shelf = {
             items: [next, ...rest].slice(0, MAX_ITEMS),
             lastPresetId: current.lastPresetId,
+          };
+          writePersistedShelf(state.ownerId, shelf);
+          return writeShelf(state.ownerId, shelf);
+        }),
+      updateMeta: (id, patch) =>
+        set((state) => {
+          const current = readPersistedShelf(state.ownerId);
+          const cleanNote = patch.note !== undefined ? patch.note.trim().slice(0, 280) : undefined;
+          const cleanTags =
+            patch.tags !== undefined
+              ? [...new Set(patch.tags.map((t) => t.replace(/^#/, "").trim().slice(0, 24)).filter(Boolean))].slice(0, 8)
+              : undefined;
+          const shelf = {
+            ...current,
+            items: current.items.map((item) =>
+              item.id === id
+                ? {
+                    ...item,
+                    ...(cleanNote !== undefined ? { note: cleanNote || undefined } : {}),
+                    ...(cleanTags !== undefined ? { tags: cleanTags.length ? cleanTags : undefined } : {}),
+                  }
+                : item,
+            ),
           };
           writePersistedShelf(state.ownerId, shelf);
           return writeShelf(state.ownerId, shelf);
@@ -221,6 +255,13 @@ export const useHistoryStore = create<HistoryState>()(
         set((state) => {
           const current = readPersistedShelf(state.ownerId);
           const shelf = { ...current, items: current.items.filter((item) => item.id !== id) };
+          writePersistedShelf(state.ownerId, shelf);
+          return writeShelf(state.ownerId, shelf);
+        }),
+      replaceItems: (items) =>
+        set((state) => {
+          const current = readPersistedShelf(state.ownerId);
+          const shelf = { ...current, items: items.slice(0, MAX_ITEMS) };
           writePersistedShelf(state.ownerId, shelf);
           return writeShelf(state.ownerId, shelf);
         }),

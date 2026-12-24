@@ -6,6 +6,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   const presetSelect = document.getElementById("default-preset");
   const langSelect = document.getElementById("default-lang");
   const statusAlert = document.getElementById("status-alert");
+  const pingAlert = document.getElementById("ping-alert");
+  const btnTestConnection = document.getElementById("btn-test-connection");
+  const btnResetDefaults = document.getElementById("btn-reset-defaults");
 
   // Load existing settings
   const { settings } = await chrome.storage.sync.get("settings");
@@ -52,5 +55,36 @@ document.addEventListener("DOMContentLoaded", async () => {
     setTimeout(() => {
       statusAlert.style.display = "none";
     }, 2500);
+  });
+
+  btnTestConnection?.addEventListener("click", async () => {
+    const base = (serverInput.value.trim() || "http://127.0.0.1:8080").replace(/\/$/, "");
+    pingAlert.style.display = "block";
+    pingAlert.textContent = `Checking ${base}…`;
+    const started = performance.now();
+    try {
+      const res = await fetch(`${base}/`, { method: "GET", cache: "no-store" });
+      const ms = Math.round(performance.now() - started);
+      pingAlert.textContent = res.ok
+        ? `✓ Reachable (${res.status}) in ${ms} ms.`
+        : `⚠ Responded with HTTP ${res.status} (${ms} ms).`;
+    } catch (err) {
+      pingAlert.textContent = `✗ Could not reach ${base} (${err?.message || "offline"}).`;
+    }
+  });
+
+  btnResetDefaults?.addEventListener("click", async () => {
+    serverInput.value = "http://127.0.0.1:8080";
+    presetSelect.value = "1080p";
+    langSelect.value = "en";
+    await chrome.storage.sync.set({
+      settings: { veloServerUrl: "http://127.0.0.1:8080", defaultPreset: "1080p", defaultLang: "en" },
+    });
+    statusAlert.textContent = "✓ Reset to defaults.";
+    statusAlert.style.display = "block";
+    setTimeout(() => {
+      statusAlert.style.display = "none";
+      statusAlert.textContent = "✓ Preferences saved successfully!";
+    }, 2200);
   });
 });

@@ -127,3 +127,107 @@ export function recordDownloadArchiveEntry(
   const next = addDownloadArchiveEntry(readDownloadArchive(ownerId, storage), entry);
   return writeDownloadArchive(ownerId, next, storage);
 }
+
+export function removeDownloadArchiveEntry(archive: DownloadArchive, key: string): DownloadArchive {
+  if (!(key in archive.entries)) return archive;
+  const entries = { ...archive.entries };
+  delete entries[key];
+  return { version: 1, entries };
+}
+
+/** Export archive IDs in `yt-dlp --download-archive` compatible format (`youtube <id>`). */
+export function exportArchiveAsYtdlpText(archive: DownloadArchive): string {
+  const ids = new Set<string>();
+  for (const entry of Object.values(archive.entries)) {
+    ids.add(entry.videoId);
+  }
+  return [...ids].map((id) => `youtube ${id}`).join("\n") + (ids.size ? "\n" : "");
+}
+
+/** Import `yt-dlp --download-archive` text (`youtube <id>` or bare 11-char IDs) into an archive. */
+export function importYtdlpArchiveText(
+  archive: DownloadArchive,
+  text: string,
+  presetId = "1080p",
+): { archive: DownloadArchive; added: number } {
+  let next = archive;
+  let added = 0;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = line.match(/^(?:youtube\s+)?([A-Za-z0-9_-]{11})$/i);
+    if (!match) continue;
+    const videoId = match[1];
+    if (hasDownloadArchiveEntry(next, videoId, presetId)) continue;
+    next = addDownloadArchiveEntry(next, {
+      videoId,
+      presetId,
+      title: null,
+      filename: null,
+      downloadedAt: Date.now(),
+    });
+    added += 1;
+  }
+  return { archive: next, added };
+}
+
+/** Bulk pre-seed archive entries from any pasted YouTube URLs, bare 11-char IDs, or yt-dlp lines. */
+export function importUrlsIntoArchive(
+  archive: DownloadArchive,
+  rawText: string,
+  presetId = "1080p",
+): { archive: DownloadArchive; added: number } {
+  let next = archive;
+  let added = 0;
+  const ids = new Set<string>();
+  const urlVidRe = /(?:[?&]v=|youtu\.be\/|\/(?:shorts|live|embed)\/)([A-Za-z0-9_-]{11})/g;
+  for (const m of rawText.matchAll(urlVidRe)) ids.add(m[1]);
+  for (const line of rawText.split(/[\r\n,\s]+/)) {
+    const clean = line.trim();
+    if (/^[A-Za-z0-9_-]{11}$/.test(clean)) ids.add(clean);
+  }
+  for (const videoId of ids) {
+    if (hasDownloadArchiveEntry(next, videoId, presetId)) continue;
+    next = addDownloadArchiveEntry(next, {
+      videoId,
+      presetId,
+      title: null,
+      filename: null,
+      downloadedAt: Date.now(),
+    });
+    added += 1;
+  }
+  return { archive: next, added };
+}
+
+function archiveCsvCell(v: unknown): string {
+  const s = v == null ? "" : String(v);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** Export browser download archive as CSV (`video_id,preset,title,filename,downloaded_at`). */
+export function exportArchiveAsCsv(archive: DownloadArchive): string {
+  const header = "video_id,preset,title,filename,downloaded_at";
+  const rows = Object.values(archive.entries)
+    .sort((a, b) => b.downloadedAt - a.downloadedAt)
+    .map((e) =>
+      [e.videoId, e.presetId, e.title ?? "", e.filename ?? "", e.downloadedAt ? new Date(e.downloadedAt).toISOString() : ""]
+        .map(archiveCsvCell)
+        .join(","),
+    );
+  return [header, ...rows].join("\n") + "\n";
+}
+
+/** Export browser download archive as pretty JSON. */
+export function exportArchiveAsJson(archive: DownloadArchive): string {
+  return JSON.stringify(
+    {
+      version: archive.version,
+      exportedAt: new Date().toISOString(),
+      count: Object.keys(archive.entries).length,
+      entries: Object.values(archive.entries).sort((a, b) => b.downloadedAt - a.downloadedAt),
+    },
+    null,
+    2,
+  );
+}

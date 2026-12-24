@@ -107,7 +107,7 @@ export function SessionGuide({
               key={tab.id}
               type="button"
               className={cn(
-                "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-all duration-[var(--motion-quick)] cursor-pointer",
+                "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-interactive duration-[var(--motion-quick)] cursor-pointer",
                 active
                   ? "bg-accent text-accent-fg shadow-sm"
                   : "text-muted hover:text-fg",

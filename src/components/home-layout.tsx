@@ -2,6 +2,9 @@ import type { ReactNode, RefObject } from "react";
 import { AppHeader } from "@/components/app-header";
 import { LazyCommandPalette } from "@/components/command-palette-loader";
 import { LazyCookieImport } from "@/components/cookie-import-loader";
+import { DropOverlay } from "@/components/drop-overlay";
+import { OfflineBanner } from "@/components/offline-banner";
+import { ShortcutsModal } from "@/components/shortcuts-modal";
 import { ModeTabs } from "@/components/mode-tabs";
 import { GUEST } from "@/lib/guest-copy";
 import type { ViewMode } from "@/lib/view-mode";
@@ -17,27 +20,37 @@ export function HomeLayout(props: {
   modeTabs: readonly ModeTab[];
   toolsBehind: boolean;
   sessionReveal: number;
+  shortcutsOpen: boolean;
+  onCloseShortcuts: () => void;
+  onOpenShortcuts: () => void;
   searchInputRef: RefObject<HTMLInputElement | null>;
   onOpenHistory: (item: HistoryItem) => void;
   onRedownloadHistory: (item: HistoryItem) => void;
+  onQueueIds: (videoIds: string[]) => void;
+  onDropSingleUrl: (url: string) => void;
   onMode: (mode: ViewMode) => void;
   onReviewSession: () => void;
   children: ReactNode;
 }) {
   return (
     <div className="min-h-dvh pb-[env(safe-area-inset-bottom)]">
+      <OfflineBanner />
       <a
         href="#download"
         className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-accent focus:px-4 focus:py-2 focus:text-sm focus:text-accent-fg"
       >
         Skip to download
       </a>
+      <DropOverlay onDropSingleUrl={props.onDropSingleUrl} onDropBulkIds={props.onQueueIds} />
+      <ShortcutsModal open={props.shortcutsOpen} onClose={props.onCloseShortcuts} />
       <AppHeader
         downloading={props.downloading}
         onOpenHistory={(item) => void props.onOpenHistory(item)}
         onRedownloadHistory={(item) => void props.onRedownloadHistory(item)}
+        onQueueIds={props.onQueueIds}
         historyReady={props.hydrated && !props.isPending}
         onReviewSession={props.onReviewSession}
+        onOpenShortcuts={props.onOpenShortcuts}
       />
       <LazyCommandPalette
         mode={props.activeMode}
@@ -56,6 +69,9 @@ export function HomeLayout(props: {
           requestAnimationFrame(focus);
         }}
         onReviewSession={props.onReviewSession}
+        onOpenShortcuts={props.onOpenShortcuts}
+        onOpenHistory={(item) => void props.onOpenHistory(item)}
+        onPasteUrl={props.onDropSingleUrl}
         signedIn={props.signedIn}
         onSignIn={() => {
           window.location.href = "/login";

@@ -23,6 +23,7 @@ export function HomeModes(props: {
   accountScopeReady?: boolean;
   expectedOwnerId?: string;
   onOpenVideo: (url: string) => void;
+  onQueueIds?: (videoIds: string[]) => void;
   onToolsStatus: (check: ToolCheck) => void;
 }) {
   const open = (singleUrl: string) => props.onOpenVideo(singleUrl);
@@ -58,7 +59,7 @@ export function HomeModes(props: {
         </div>
       ) : (
         <div className="mt-8">
-          <WatchPanel onSelectVideo={open} />
+          <WatchPanel onSelectVideo={open} onQueueIds={props.onQueueIds} />
         </div>
       )}
     </Suspense>

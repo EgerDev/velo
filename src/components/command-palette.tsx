@@ -1,12 +1,35 @@
 import { Command } from "cmdk";
-import { Film, ListPlus, FileText, Bell, Search, ShieldCheck, LogIn, Link2, RefreshCw } from "lucide-react";
+import {
+  Bell,
+  ClipboardPaste,
+  Clock,
+  FileText,
+  Film,
+  Heart,
+  Keyboard,
+  Link2,
+  ListPlus,
+  LogIn,
+  Monitor,
+  Moon,
+  Palette,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Star,
+  Sun,
+  Type,
+} from "lucide-react";
 import type { ViewMode } from "@/lib/view-mode";
+import { usePreferencesStore, type AccentPalette } from "@/lib/preferences-store";
+import { useHistoryStore, type HistoryItem } from "@/lib/history-store";
+import { useCollectionsStore } from "@/lib/collections-store";
+import { toast } from "@/lib/lazy-toast";
 
 /**
- * ⌘K command palette. Velo is effectively one page with a few modes plus a few
- * session actions, so the palette's job is fast keyboard navigation between
- * them — no routing, no server calls. It drives the same `Home` state the
- * segmented control does, so the two stay in lockstep.
+ * ⌘K command palette. Drives fast keyboard navigation across modes,
+ * appearance/density preferences, clipboard paste, shortcuts, and recent saves.
  */
 
 type Action = {
@@ -25,6 +48,9 @@ export type CommandPaletteProps = {
   onMode: (mode: ViewMode) => void;
   onFocusSearch: () => void;
   onReviewSession: () => void;
+  onOpenShortcuts?: () => void;
+  onOpenHistory?: (item: HistoryItem) => void;
+  onPasteUrl?: (url: string) => void;
   signedIn: boolean;
   onSignIn: () => void;
 };
@@ -46,13 +72,23 @@ export function CommandPalette({
   onMode,
   onFocusSearch,
   onReviewSession,
+  onOpenShortcuts,
+  onOpenHistory,
+  onPasteUrl,
   signedIn,
   onSignIn,
 }: CommandPaletteProps) {
+  const theme = usePreferencesStore((s) => s.theme);
+  const density = usePreferencesStore((s) => s.density);
+  const accentPalette = usePreferencesStore((s) => s.accentPalette);
+  const fontScale = usePreferencesStore((s) => s.fontScale);
+  const updatePrefs = usePreferencesStore((s) => s.update);
+  const recentHistory = useHistoryStore((s) => s.items).slice(0, 5);
+  const favorites =
+    useCollectionsStore((s) => s.collections.find((c) => c.id === "favorites")?.items ?? []).slice(0, 4);
+
   const act = (run: () => void) => () => {
     onOpenChange(false);
-    // Let the dialog finish closing before we move focus (e.g. into the link
-    // field), so focus-return doesn't fight the input focus.
     setTimeout(run, 0);
   };
 
@@ -78,6 +114,45 @@ export function CommandPalette({
         onFocusSearch();
       },
     },
+    ...(onPasteUrl
+      ? [
+          {
+            id: "paste-clipboard",
+            label: "Paste clipboard URL & fetch",
+            hint: "Read link from clipboard",
+            keywords: ["clipboard", "paste", "fetch", "url"],
+            icon: ClipboardPaste,
+            run: () => {
+              void navigator.clipboard
+                .readText()
+                .then((text) => {
+                  const trimmed = text.trim();
+                  if (!trimmed) {
+                    toast.info("Clipboard is empty.");
+                    return;
+                  }
+                  onPasteUrl(trimmed);
+                })
+                .catch(() => {
+                  toast.error("Clipboard access denied — paste into the link field instead.");
+                  onFocusSearch();
+                });
+            },
+          } as Action,
+        ]
+      : []),
+    ...(onOpenShortcuts
+      ? [
+          {
+            id: "shortcuts",
+            label: "Keyboard shortcuts",
+            hint: "Press ? anytime",
+            keywords: ["help", "keys", "hotkeys", "cheat"],
+            icon: Keyboard,
+            run: onOpenShortcuts,
+          } as Action,
+        ]
+      : []),
     {
       id: "review-session",
       label: "Review YouTube session",
@@ -86,18 +161,94 @@ export function CommandPalette({
       icon: ShieldCheck,
       run: onReviewSession,
     },
+    ...(signedIn && onPasteUrl
+      ? [
+          {
+            id: "open-watch-later",
+            label: "Open Watch Later playlist (WL)",
+            hint: "Signed-in YouTube feed",
+            keywords: ["watch later", "wl", "playlist"],
+            icon: Clock,
+            run: () => onPasteUrl("https://www.youtube.com/playlist?list=WL"),
+          } as Action,
+          {
+            id: "open-liked-videos",
+            label: "Open Liked Videos playlist (LL)",
+            hint: "Signed-in YouTube feed",
+            keywords: ["liked", "ll", "playlist", "favorites"],
+            icon: Heart,
+            run: () => onPasteUrl("https://www.youtube.com/playlist?list=LL"),
+          } as Action,
+        ]
+      : []),
     ...(signedIn
       ? []
       : [
           {
             id: "sign-in",
             label: "Sign in to Velo",
-            hint: "Higher caps & synced history",
+            hint: "Higher caps & account-scoped storage",
             keywords: ["account", "login", "auth"],
             icon: LogIn,
             run: onSignIn,
           } as Action,
         ]),
+  ];
+
+  const appearanceActions: Action[] = [
+    {
+      id: "theme-dark",
+      label: "Theme: Dark",
+      hint: theme === "dark" ? "Active" : "Archival obsidian",
+      keywords: ["theme", "dark", "appearance", "color"],
+      icon: Moon,
+      run: () => updatePrefs({ theme: "dark" }),
+    },
+    {
+      id: "theme-light",
+      label: "Theme: Light",
+      hint: theme === "light" ? "Active" : "Warm paper",
+      keywords: ["theme", "light", "appearance", "day"],
+      icon: Sun,
+      run: () => updatePrefs({ theme: "light" }),
+    },
+    {
+      id: "theme-system",
+      label: "Theme: System",
+      hint: theme === "system" ? "Active" : "Match OS preference",
+      keywords: ["theme", "system", "auto", "os"],
+      icon: Monitor,
+      run: () => updatePrefs({ theme: "system" }),
+    },
+    {
+      id: "toggle-density",
+      label: density === "compact" ? "Switch to Comfortable density" : "Switch to Compact density",
+      hint: `Currently ${density}`,
+      keywords: ["density", "compact", "comfortable", "spacing", "layout"],
+      icon: SlidersHorizontal,
+      run: () => updatePrefs({ density: density === "compact" ? "comfortable" : "compact" }),
+    },
+    {
+      id: "cycle-font-scale",
+      label: `Cycle text scale (currently ${fontScale === "sm" ? "94%" : fontScale === "lg" ? "106%" : "100%"})`,
+      hint: "94% / 100% / 106%",
+      keywords: ["font", "text", "size", "scale", "zoom"],
+      icon: Type,
+      run: () =>
+        updatePrefs({
+          fontScale: fontScale === "sm" ? "md" : fontScale === "md" ? "lg" : "sm",
+        }),
+    },
+    ...(["amber", "crimson", "emerald", "cobalt", "violet"] as AccentPalette[]).map(
+      (palette): Action => ({
+        id: `accent-${palette}`,
+        label: `Accent palette: ${palette[0].toUpperCase()}${palette.slice(1)}`,
+        hint: accentPalette === palette ? "Active" : "Switch accent color",
+        keywords: ["accent", "color", "palette", palette],
+        icon: Palette,
+        run: () => updatePrefs({ accentPalette: palette }),
+      }),
+    ),
   ];
 
   return (
@@ -109,7 +260,7 @@ export function CommandPalette({
       overlayClassName="velo-cmdk-overlay"
       contentClassName="velo-cmdk-content"
     >
-      <Command.Input placeholder="Search commands…" className="velo-cmdk-input" />
+      <Command.Input placeholder="Search commands, theme, or recent videos…" className="velo-cmdk-input" />
       <Command.List className="velo-cmdk-list">
         <Command.Empty className="velo-cmdk-empty">No matching command.</Command.Empty>
         <Command.Group heading="Switch mode" className="velo-cmdk-group">
@@ -122,6 +273,47 @@ export function CommandPalette({
             <CommandRow key={action.id} action={action} onRun={act(action.run)} />
           ))}
         </Command.Group>
+        <Command.Group heading="Appearance & layout" className="velo-cmdk-group">
+          {appearanceActions.map((action) => (
+            <CommandRow key={action.id} action={action} onRun={act(action.run)} />
+          ))}
+        </Command.Group>
+        {favorites.length > 0 && onPasteUrl ? (
+          <Command.Group heading="Starred favorites" className="velo-cmdk-group">
+            {favorites.map((fav) => (
+              <CommandRow
+                key={`fav-${fav.id}`}
+                action={{
+                  id: `fav-${fav.id}`,
+                  label: fav.title,
+                  hint: fav.author,
+                  keywords: ["favorite", "star", "collection", fav.author],
+                  icon: Star,
+                  run: () => onPasteUrl(fav.url),
+                }}
+                onRun={act(() => onPasteUrl(fav.url))}
+              />
+            ))}
+          </Command.Group>
+        ) : null}
+        {recentHistory.length > 0 && onOpenHistory ? (
+          <Command.Group heading="Recent saves" className="velo-cmdk-group">
+            {recentHistory.map((item) => (
+              <CommandRow
+                key={`recent-${item.id}-${item.downloadedAt}`}
+                action={{
+                  id: `recent-${item.id}`,
+                  label: item.title,
+                  hint: item.author,
+                  keywords: ["history", "recent", item.author, item.lastPreset],
+                  icon: Clock,
+                  run: () => onOpenHistory(item),
+                }}
+                onRun={act(() => onOpenHistory(item))}
+              />
+            ))}
+          </Command.Group>
+        ) : null}
       </Command.List>
       <div className="velo-cmdk-footer">
         <span>

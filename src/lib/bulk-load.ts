@@ -49,8 +49,12 @@ export async function resolveBulkMetadata(
         if (match.ok && match.video) {
           const v = match.video;
           const targetPreset =
-            v.presets.find((p) => p.id === item.preset || (item.preset === "audio" && p.kind === "audio")) ??
-            pickBestPreset(v.presets);
+            v.presets.find(
+              (p) =>
+                p.id === item.preset ||
+                (item.preset === "4k" && (p.id === "2160p" || (p.height != null && p.height >= 2160))) ||
+                (item.preset === "audio" && p.kind === "audio"),
+            ) ?? pickBestPreset(v.presets);
           return {
             ...item,
             title: v.title,

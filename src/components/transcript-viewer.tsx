@@ -531,7 +531,7 @@ export function TranscriptViewer({ videoId, signedIn = false, videoTitle, captio
                   key={tmpl.id}
                   type="button"
                   onClick={() => void handleCopyAiPrompt(tmpl.id)}
-                  className="flex items-start gap-2.5 rounded-lg border border-border/80 bg-elevated/60 p-2.5 text-left transition-all hover:border-accent hover:bg-elevated cursor-pointer group"
+                  className="flex items-start gap-2.5 rounded-lg border border-border/80 bg-elevated/60 p-2.5 text-left transition-interactive hover:border-accent hover:bg-elevated cursor-pointer group"
                 >
                   <span className="text-base">{tmpl.emoji}</span>
                   <div className="min-w-0 flex-1">
@@ -583,7 +583,7 @@ export function TranscriptViewer({ videoId, signedIn = false, videoTitle, captio
                   // completely gone once timestamps were toggled off.
                   <div
                     className={cn(
-                      "group flex items-start gap-3 rounded-lg p-2 transition-all",
+                      "group flex items-start gap-3 rounded-lg p-2 transition-interactive",
                       index > 0 && !isActive && "border-t-border/20",
                       isActive
                         ? "bg-accent/15 border border-accent/40 shadow-sm"

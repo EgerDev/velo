@@ -1,12 +1,54 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { strToU8, zipSync } from "fflate";
 import { toast } from "@/lib/lazy-toast";
 import { type ResolvedVideo } from "@/lib/youtube";
-import { AI_PROMPT_TEMPLATES, type TranscriptCue } from "@/lib/transcript";
+import {
+  AI_PROMPT_TEMPLATES,
+  cuesToJson,
+  cuesToPlainText,
+  cuesToSrt,
+  cuesToVtt,
+  type TranscriptCue,
+} from "@/lib/transcript";
+import { parseChapters } from "@/lib/chapters";
+import { downloadTextFile } from "@/lib/download-file";
+import {
+  analyzeTranscriptAnalytics,
+  analyzeTranscriptReadability,
+  autoPunctuateCues,
+  autoWrapSubtitleCues,
+  cleanTranscriptCues,
+  cuesToAnkiTsv,
+  cuesToAss,
+  cuesToAudacityLabels,
+  cuesToCsv,
+  cuesToLrc,
+  cuesToMarkdown,
+  cuesToStandaloneHtml,
+  detectTranscriptSilenceGaps,
+  diffTranscriptCues,
+  extractTranscriptEntities,
+  filterCuesAdvanced,
+  findAndReplaceCues,
+  formatSpeakerTurns,
+  lintSubtitles,
+  mergeBilingualCues,
+  parseLocalSubtitleFile,
+  redactTranscriptCues,
+  shiftCueTimings,
+  type RedactOptions,
+} from "@/lib/transcript-tools";
+import type { TranscriptDownloadFormat } from "@/components/transcript-props";
 import { type NLEExportFormat } from "@/lib/nle-export";
 import { fetchTranscript, resolveVideo } from "@/lib/resolve-video";
 import { withMetadataCookies } from "@/lib/metadata-payload";
 import { TranscriptView } from "@/components/transcript-view";
-import { copyAiPrompt as copyAiPromptExport, copyTranscript, downloadTranscriptFile as downloadTranscriptExport, exportNleFile } from "@/lib/transcript-export";
+import {
+  copyAiPrompt as copyAiPromptExport,
+  copyTranscript,
+  downloadTranscriptFile as downloadTranscriptExport,
+  exportNleFile,
+} from "@/lib/transcript-export";
 
 type TranscriptStudioProps = {
   initialUrl?: string;
@@ -22,19 +64,31 @@ const SAMPLE_PODCASTS = [
   { label: "3Blue1Brown", tag: "lecture · math", query: "https://www.youtube.com/watch?v=aircAruvnKk" },
 ];
 
+function safeFilenameStem(title: string): string {
+  return title.replace(/[/\\?%*:|"<>]/g, "_").slice(0, 60) || "transcript";
+}
+
 export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredLang = null, onOpenInDownloader }: TranscriptStudioProps) {
   const [urlInput, setUrlInput] = useState(initialUrl);
   const [loading, setLoading] = useState(false);
   const [video, setVideo] = useState<ResolvedVideo | null>(null);
   const [selectedLanguage, setSelectedLanguage] = useState<string>("");
+  const [secondaryLanguage, setSecondaryLanguage] = useState<string>("");
+  const [secondaryCues, setSecondaryCues] = useState<TranscriptCue[]>([]);
+  const [loadingSecondary, setLoadingSecondary] = useState(false);
   // YouTube auto-translate target ("" = original). Kept across track changes;
   // a track that can't be translated just shows its original text.
   const [translateTo, setTranslateTo] = useState<string>("");
   const [translatedTo, setTranslatedTo] = useState<{ code: string; name: string } | null>(null);
-  const [cues, setCues] = useState<TranscriptCue[]>([]);
+  const [originalCues, setOriginalCues] = useState<TranscriptCue[]>([]);
+  const [baseCues, setBaseCues] = useState<TranscriptCue[]>([]);
+  const [undoStack, setUndoStack] = useState<TranscriptCue[][]>([]);
   const [deletedCueIds, setDeletedCueIds] = useState<Set<number>>(new Set());
   const [loadingTranscript, setLoadingTranscript] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchRegex, setSearchRegex] = useState(false);
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [readerMode, setReaderMode] = useState<"cues" | "paragraphs">("cues");
   const [playingTime, setPlayingTime] = useState<number | null>(null);
   const [copiedPromptId, setCopiedPromptId] = useState<string | null>(null);
   const [copiedFormat, setCopiedFormat] = useState<string | null>(null);
@@ -42,37 +96,64 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
   const [fps, setFps] = useState<number>(30);
   const [error, setError] = useState<string | null>(null);
 
+  const cues = useMemo(
+    () => (secondaryCues.length ? mergeBilingualCues(baseCues, secondaryCues) : baseCues),
+    [baseCues, secondaryCues],
+  );
+
   // Active cues excluding deleted/removed sections
   const activeCues = useMemo(() => {
     return cues.filter((cue) => !deletedCueIds.has(cue.id));
   }, [cues, deletedCueIds]);
 
-  // Search filtered cues (showing all cues with deleted styling). Deferred so
-  // typing stays responsive while a long cue list re-renders.
   const deferredQuery = useDeferredValue(searchQuery);
-  const filteredCues = useMemo(() => {
-    const q = deferredQuery.trim().toLowerCase();
-    if (!q) return cues;
-    return cues.filter((cue) => cue.text.toLowerCase().includes(q));
-  }, [cues, deferredQuery]);
+  const searchResult = useMemo(
+    () =>
+      filterCuesAdvanced(cues, deferredQuery, {
+        regex: searchRegex,
+        caseSensitive: searchCaseSensitive,
+      }),
+    [cues, deferredQuery, searchRegex, searchCaseSensitive],
+  );
+  const filteredCues = searchResult.cues;
 
-  // Word statistics & estimated reading time
+  const lintReport = useMemo(() => lintSubtitles(activeCues), [activeCues]);
+  const diffSummary = useMemo(
+    () => diffTranscriptCues(originalCues, baseCues, deletedCueIds),
+    [originalCues, baseCues, deletedCueIds],
+  );
+  const readability = useMemo(() => analyzeTranscriptReadability(activeCues), [activeCues]);
+  const silenceGaps = useMemo(() => detectTranscriptSilenceGaps(activeCues, 3), [activeCues]);
+  const entities = useMemo(() => extractTranscriptEntities(activeCues), [activeCues]);
+
+  // Word statistics, WPM speaking pace & top keywords
   const stats = useMemo(() => {
-    const fullText = activeCues.map((c) => c.text).join(" ");
-    const words = fullText.trim() ? fullText.trim().split(/\s+/).length : 0;
-    const readingMinutes = Math.max(1, Math.round(words / 200));
+    const analytics = analyzeTranscriptAnalytics(activeCues);
+    const readingMinutes = Math.max(1, Math.round(analytics.words / 200));
     return {
-      words,
+      words: analytics.words,
+      uniqueWords: analytics.uniqueWords,
+      speakingRateWpm: analytics.speakingRateWpm,
       readingMinutes,
       cuesCount: activeCues.length,
       excludedCount: deletedCueIds.size,
+      topKeywords: analytics.topKeywords,
     };
   }, [activeCues, deletedCueIds]);
 
-  // Distinct from reqIdRef (which guards caption fetches): guards the whole
-  // resolve→setVideo flow so a slow first URL can't overwrite a newer one the
-  // user submitted after it.
   const videoReqRef = useRef(0);
+  const reqIdRef = useRef(0);
+  const secondaryReqRef = useRef(0);
+
+  function resetPendingTracks() {
+    ++reqIdRef.current;
+    ++secondaryReqRef.current;
+    setLoadingSecondary(false);
+    setLoadingTranscript(false);
+    setSecondaryLanguage("");
+    setSecondaryCues([]);
+    setTranslatedTo(null);
+  }
 
   async function loadVideoTranscript(targetUrl: string) {
     const cleanUrl = targetUrl.trim();
@@ -81,14 +162,19 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
     const currentReq = ++videoReqRef.current;
     setError(null);
     setLoading(true);
+    resetPendingTracks();
     try {
       const resolved = await resolveVideo({ data: withMetadataCookies(signedIn, { url: cleanUrl }) });
       if (currentReq !== videoReqRef.current) return;
+      resetPendingTracks();
       setVideo(resolved);
+      setOriginalCues([]);
+      setUndoStack([]);
 
       if (!resolved.captions || resolved.captions.length === 0) {
         setError("No subtitle or transcript tracks found for this video.");
-        setCues([]);
+        setBaseCues([]);
+        setUndoStack([]);
         return;
       }
 
@@ -105,7 +191,8 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
       if (currentReq !== videoReqRef.current) return;
       setError(err instanceof Error ? err.message : "Failed to load video transcripts.");
       setVideo(null);
-      setCues([]);
+      setBaseCues([]);
+      setUndoStack([]);
     } finally {
       if (currentReq === videoReqRef.current) setLoading(false);
     }
@@ -118,10 +205,7 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
     void loadVideoTranscript(initialUrl);
   }, [initialUrl]);
 
-  const reqIdRef = useRef(0);
 
-  // Stable identity (setters + DOM only): CueRows is memoized on these, which is
-  // what lets a search keystroke skip re-rendering thousands of rows.
   const seekTo = useCallback((time: number) => {
     setPlayingTime(time);
     const iframe = document.getElementById("transcript-studio-iframe") as HTMLIFrameElement | null;
@@ -139,11 +223,10 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
 
   async function loadCaptionContent(target: ResolvedVideo, vssId: string, tlang: string) {
     const currentReq = ++reqIdRef.current;
+    setError(null);
     setLoadingTranscript(true);
     setDeletedCueIds(new Set());
     try {
-      // Both ids: the server only trusts the pair, and by vssId alone it used
-      // to fall back to the first manual track (English picked, Arabic shown).
       const track = target.captions.find((c) => c.vssId === vssId);
       const wantTlang = tlang && track?.translatable ? tlang : undefined;
       const fetchCues = (translate: string | undefined) =>
@@ -154,8 +237,6 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
       try {
         res = await fetchCues(wantTlang);
       } catch (err) {
-        // YouTube sometimes refuses the translated track (429) while the
-        // original still serves — show the original rather than nothing.
         if (!wantTlang) throw err;
         res = await fetchCues(undefined);
         if (currentReq === reqIdRef.current) {
@@ -163,12 +244,15 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
         }
       }
       if (currentReq !== reqIdRef.current) return;
-      setCues(res.cues);
+      setOriginalCues(res.cues);
+      setBaseCues(res.cues);
+      setUndoStack([]);
       setTranslatedTo(res.translatedTo);
     } catch (err) {
       if (currentReq !== reqIdRef.current) return;
-      toast.error(err instanceof Error ? err.message : "Could not fetch transcript text.");
-      setCues([]);
+      setError(err instanceof Error ? err.message : "Could not fetch transcript text.");
+      setTranslatedTo(null);
+      setBaseCues([]);
     } finally {
       if (currentReq === reqIdRef.current) {
         setLoadingTranscript(false);
@@ -176,8 +260,36 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
     }
   }
 
+  async function handleSecondaryLanguageChange(vssId: string) {
+    const request = ++secondaryReqRef.current;
+    setLoadingSecondary(false);
+    setSecondaryLanguage(vssId);
+    if (!vssId || !video) {
+      setSecondaryCues([]);
+      return;
+    }
+    const track = video.captions.find((c) => c.vssId === vssId);
+    if (!track) return;
+    setLoadingSecondary(true);
+    try {
+      const res = await fetchTranscript({
+        data: withMetadataCookies(signedIn, { id: video.id, vssId, languageCode: track.languageCode }),
+      });
+      if (request !== secondaryReqRef.current) return;
+      setSecondaryCues(res.cues);
+      toast.success(`Merged bilingual track: ${track.languageName}`);
+    } catch {
+      if (request !== secondaryReqRef.current) return;
+      toast.error("Couldn’t load the secondary caption track.");
+      setSecondaryLanguage("");
+      setSecondaryCues([]);
+    } finally {
+      if (request === secondaryReqRef.current) setLoadingSecondary(false);
+    }
+  }
+
   function handleLanguageChange(vssId: string) {
-    if (!video || vssId === selectedLanguage) return;
+    if (!video || (vssId === selectedLanguage && baseCues.length > 0)) return;
     setSelectedLanguage(vssId);
     void loadCaptionContent(video, vssId, translateTo);
   }
@@ -201,9 +313,169 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
     });
   }, []);
 
+  function excludeMatchingCues() {
+    if (!searchQuery.trim() || !filteredCues.length) return;
+    setDeletedCueIds((prev) => {
+      const next = new Set(prev);
+      for (const cue of filteredCues) next.add(cue.id);
+      return next;
+    });
+    toast.success(`Excluded ${filteredCues.length} matching cues.`);
+  }
+
+  function keepOnlyMatchingCues() {
+    if (!searchQuery.trim() || !filteredCues.length) return;
+    const matchIds = new Set(filteredCues.map((c) => c.id));
+    setDeletedCueIds(new Set(cues.filter((c) => !matchIds.has(c.id)).map((c) => c.id)));
+    toast.success(`Kept ${filteredCues.length} matching cues.`);
+  }
+
   function restoreAllCues() {
     setDeletedCueIds(new Set());
     toast.success("Restored all deleted segments.");
+  }
+
+  function pushEdit(nextCues: TranscriptCue[]) {
+    setUndoStack((prev) => [...prev.slice(-19), baseCues]);
+    setBaseCues(nextCues);
+  }
+
+  const editCueText = useCallback(
+    (id: number, nextText: string) => {
+      const clean = nextText.trim();
+      if (!clean) return;
+      setUndoStack((prev) => [...prev.slice(-19), baseCues]);
+      setBaseCues((prev) => prev.map((c) => (c.id === id ? { ...c, text: clean } : c)));
+    },
+    [baseCues],
+  );
+
+  function cleanFillers() {
+    const result = cleanTranscriptCues(baseCues);
+    if (result.changedCount === 0) {
+      toast.info("No filler words or [bracket] tags found.");
+      return;
+    }
+    pushEdit(result.cues);
+    toast.success(`Cleaned ${result.changedCount} cue${result.changedCount === 1 ? "" : "s"}.`);
+  }
+
+  function autoPunctuate() {
+    const result = autoPunctuateCues(baseCues);
+    if (result.changedCount === 0) {
+      toast.info("Transcript already looks punctuated.");
+      return;
+    }
+    pushEdit(result.cues);
+    toast.success(`Auto-punctuated ${result.changedCount} cue${result.changedCount === 1 ? "" : "s"}.`);
+  }
+
+  function formatSpeakers() {
+    const result = formatSpeakerTurns(baseCues);
+    if (result.speakerChanges === 0) {
+      toast.info("No speaker-change markers (>> or -) detected.");
+      return;
+    }
+    pushEdit(result.cues);
+    toast.success(`Labeled ${result.speakerChanges} speaker turns.`);
+  }
+
+  function autoWrapLines() {
+    const result = autoWrapSubtitleCues(baseCues, 42);
+    if (result.changedCount === 0) {
+      toast.info("All cues already satisfy 42-char broadcast wrapping.");
+      return;
+    }
+    pushEdit(result.cues);
+    toast.success(`Wrapped & normalized ${result.changedCount} subtitle cue${result.changedCount === 1 ? "" : "s"}.`);
+  }
+
+  function shiftTiming(offsetMs: number, rateScale = 1) {
+    if (offsetMs === 0 && rateScale === 1) return;
+    pushEdit(shiftCueTimings(baseCues, offsetMs, rateScale));
+    const parts: string[] = [];
+    if (offsetMs !== 0) parts.push(`${offsetMs > 0 ? "+" : ""}${offsetMs}ms`);
+    if (rateScale !== 1) parts.push(`×${rateScale.toFixed(4)}`);
+    toast.success(`Shifted subtitle timing (${parts.join(", ")}).`);
+  }
+
+  function applyRedaction(opts: RedactOptions): number {
+    const res = redactTranscriptCues(baseCues, opts);
+    if (res.redactionCount === 0) {
+      toast.info("No matching PII or terms found to redact.");
+      return 0;
+    }
+    pushEdit(res.cues);
+    toast.success(`Redacted ${res.redactionCount} match${res.redactionCount === 1 ? "" : "es"}.`);
+    return res.redactionCount;
+  }
+
+  function importLocalSubtitle(raw: string, filename: string) {
+    const parsed = parseLocalSubtitleFile(raw);
+    if (parsed.length === 0) {
+      toast.error("Could not parse cues from that subtitle file (.srt, .vtt, .sbv, .lrc).");
+      return;
+    }
+    ++videoReqRef.current;
+    resetPendingTracks();
+    setLoading(false);
+    const cleanName = filename.replace(/\.[^.]+$/, "") || "Local Subtitle";
+    if (!video || video.id === "local-sub") {
+      setUndoStack([]);
+      const lastEnd = parsed[parsed.length - 1]?.end ?? 0;
+      setVideo({
+        id: "local-sub",
+        title: cleanName,
+        author: "Local Subtitle Import",
+        authorUrl: null,
+        duration: Math.ceil(lastEnd),
+        thumbnail: "",
+        viewCount: null,
+        likeCount: null,
+        publishedAt: null,
+        url: "",
+        description: "",
+        isLive: false,
+        isUpcoming: false,
+        formats: [],
+        presets: [],
+        captions: [],
+        translationLanguages: [],
+      });
+    } else {
+      setUndoStack((prev) => [...prev.slice(-19), baseCues]);
+    }
+    setOriginalCues(parsed);
+    setBaseCues(parsed);
+    setDeletedCueIds(new Set());
+    setError(null);
+    toast.success(`Loaded ${parsed.length} cues from ${filename}.`);
+  }
+
+  function applyFindReplace(find: string, replace: string): number {
+    const result = findAndReplaceCues(baseCues, find, replace, {
+      regex: searchRegex,
+      caseSensitive: searchCaseSensitive,
+    });
+    if (result.error) {
+      toast.error(result.error);
+      return 0;
+    }
+    if (result.replacements === 0) {
+      toast.info("No matches to replace.");
+      return 0;
+    }
+    pushEdit(result.cues);
+    toast.success(`Replaced ${result.replacements} occurrence${result.replacements === 1 ? "" : "s"}.`);
+    return result.replacements;
+  }
+
+  function undoEdits() {
+    if (!undoStack.length) return;
+    const prev = undoStack[undoStack.length - 1];
+    setUndoStack((stack) => stack.slice(0, -1));
+    setBaseCues(prev);
+    toast.info("Undid last transcript edit.");
   }
 
   async function copyFormattedTranscript(format: "plain" | "timestamped" | "srt" | "vtt" | "json") {
@@ -213,8 +485,73 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
     });
   }
 
-  function downloadTranscriptFile(format: "txt" | "srt" | "vtt" | "json") {
-    if (video) downloadTranscriptExport(format, activeCues, video);
+  function downloadTranscriptFile(format: TranscriptDownloadFormat) {
+    if (!video) return;
+    if (format === "txt" || format === "srt" || format === "vtt" || format === "json") {
+      downloadTranscriptExport(format, activeCues, video);
+      return;
+    }
+    const stem = safeFilenameStem(video.title);
+    if (format === "md") {
+      const chapters = parseChapters(video.description, video.duration || undefined);
+      downloadTextFile(cuesToMarkdown(activeCues, video, chapters), `${stem}.md`, "text/markdown;charset=utf-8");
+      toast.success(`Saved ${stem}.md`);
+      return;
+    }
+    if (format === "csv") {
+      downloadTextFile(cuesToCsv(activeCues), `${stem}.csv`, "text/csv;charset=utf-8");
+      toast.success(`Saved ${stem}.csv`);
+      return;
+    }
+    if (format === "ass") {
+      downloadTextFile(cuesToAss(activeCues, video.title), `${stem}.ass`, "text/plain;charset=utf-8");
+      toast.success(`Saved ${stem}.ass`);
+      return;
+    }
+    if (format === "anki") {
+      downloadTextFile(cuesToAnkiTsv(activeCues, video), `${stem}.anki.tsv`, "text/tab-separated-values;charset=utf-8");
+      toast.success(`Saved ${stem}.anki.tsv`);
+      return;
+    }
+    if (format === "html") {
+      downloadTextFile(cuesToStandaloneHtml(activeCues, video), `${stem}.html`, "text/html;charset=utf-8");
+      toast.success(`Saved ${stem}.html`);
+      return;
+    }
+    if (format === "labels") {
+      downloadTextFile(cuesToAudacityLabels(activeCues), `${stem}.labels.txt`, "text/plain;charset=utf-8");
+      toast.success(`Saved ${stem}.labels.txt`);
+      return;
+    }
+    if (format === "zip") {
+      const chapters = parseChapters(video.description, video.duration || undefined);
+      const zipped = zipSync({
+        [`${stem}.srt`]: strToU8(cuesToSrt(activeCues)),
+        [`${stem}.vtt`]: strToU8(cuesToVtt(activeCues)),
+        [`${stem}.txt`]: strToU8(cuesToPlainText(activeCues)),
+        [`${stem}.md`]: strToU8(cuesToMarkdown(activeCues, video, chapters)),
+        [`${stem}.csv`]: strToU8(cuesToCsv(activeCues)),
+        [`${stem}.ass`]: strToU8(cuesToAss(activeCues, video.title)),
+        [`${stem}.lrc`]: strToU8(cuesToLrc(activeCues, video)),
+        [`${stem}.anki.tsv`]: strToU8(cuesToAnkiTsv(activeCues, video)),
+        [`${stem}.html`]: strToU8(cuesToStandaloneHtml(activeCues, video)),
+        [`${stem}.labels.txt`]: strToU8(cuesToAudacityLabels(activeCues)),
+        [`${stem}.json`]: strToU8(cuesToJson(activeCues)),
+      });
+      const blob = new Blob([new Uint8Array(zipped)], { type: "application/zip" });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = `${stem}-subtitles.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+      toast.success(`Saved ${stem}-subtitles.zip (11 formats).`);
+      return;
+    }
+    downloadTextFile(cuesToLrc(activeCues, video), `${stem}.lrc`, "text/plain;charset=utf-8");
+    toast.success(`Saved ${stem}.lrc`);
   }
 
   function handleNleExport(formatId: NLEExportFormat) {
@@ -252,13 +589,42 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
       selectedTrack={selectedTrack}
       searchQuery={searchQuery}
       setSearchQuery={setSearchQuery}
+      searchRegex={searchRegex}
+      setSearchRegex={setSearchRegex}
+      searchCaseSensitive={searchCaseSensitive}
+      setSearchCaseSensitive={setSearchCaseSensitive}
+      searchError={searchResult.error}
+      searchMatchCount={searchResult.matchCount}
+      readerMode={readerMode}
+      setReaderMode={setReaderMode}
       copyFormattedTranscript={copyFormattedTranscript}
       copiedFormat={copiedFormat}
       downloadTranscriptFile={downloadTranscriptFile}
       cues={cues}
       deletedCueIds={deletedCueIds}
       toggleDeleteCue={toggleDeleteCue}
+      excludeMatchingCues={excludeMatchingCues}
+      keepOnlyMatchingCues={keepOnlyMatchingCues}
       restoreAllCues={restoreAllCues}
+      editCueText={editCueText}
+      cleanFillers={cleanFillers}
+      autoPunctuate={autoPunctuate}
+      formatSpeakers={formatSpeakers}
+      autoWrapLines={autoWrapLines}
+      shiftTiming={shiftTiming}
+      lintReport={lintReport}
+      diffSummary={diffSummary}
+      readability={readability}
+      silenceGaps={silenceGaps}
+      entities={entities}
+      applyRedaction={applyRedaction}
+      importLocalSubtitle={importLocalSubtitle}
+      applyFindReplace={applyFindReplace}
+      canUndoEdits={undoStack.length > 0}
+      undoEdits={undoEdits}
+      secondaryLanguage={secondaryLanguage}
+      handleSecondaryLanguageChange={handleSecondaryLanguageChange}
+      loadingSecondary={loadingSecondary}
       seekTo={seekTo}
       handleNleExport={handleNleExport}
       copyAiPrompt={copyAiPrompt}

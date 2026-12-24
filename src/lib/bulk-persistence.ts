@@ -24,7 +24,7 @@ export type BulkQueueSnapshot = {
 export const BULK_QUEUE_MAX_ITEMS = 1000;
 const QUEUE_KEY_PREFIX = "velo-bulk-queue:";
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
-const VALID_PRESETS = new Set<BulkQualityPreset>(["1080p", "720p", "360p", "audio", "transcript"]);
+const VALID_PRESETS = new Set<BulkQualityPreset>(["4k", "1080p", "720p", "360p", "audio", "transcript"]);
 const VALID_STATUSES = new Set<BulkItemStatus>([
   "pending",
   "resolving",

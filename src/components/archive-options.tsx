@@ -97,6 +97,85 @@ export function ArchiveOptions({
           {availability.message ? (
             <p className="mx-2 mb-2 rounded-md bg-elevated/70 px-2 py-1.5 text-[11px] text-muted">{availability.message}</p>
           ) : null}
+          <div className="mx-2 mb-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-subtle">Quick presets:</span>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() =>
+                onChange({
+                  ...options,
+                  embedMetadata: true,
+                  embedChapters: availability.embedChapters,
+                  embedThumbnail: true,
+                  embedSubtitles: false,
+                  removeSponsorblock: false,
+                  splitChapters: false,
+                })
+              }
+              className="rounded-md border border-border bg-elevated/70 px-2 py-0.5 text-muted hover:border-accent/40 hover:text-fg disabled:opacity-40 cursor-pointer"
+            >
+              Plex / Jellyfin
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() =>
+                onChange({
+                  ...options,
+                  embedMetadata: true,
+                  embedChapters: availability.embedChapters,
+                  embedThumbnail: true,
+                  embedSubtitles: false,
+                  removeSponsorblock: true,
+                  splitChapters: false,
+                })
+              }
+              className="rounded-md border border-border bg-elevated/70 px-2 py-0.5 text-muted hover:border-accent/40 hover:text-fg disabled:opacity-40 cursor-pointer"
+            >
+              Ad-free Podcast
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() =>
+                onChange({
+                  ...options,
+                  embedMetadata: true,
+                  embedChapters: availability.embedChapters,
+                  embedThumbnail: true,
+                  embedSubtitles: availability.embedSubtitles,
+                  subtitleLang: options.subtitleLang ?? captions[0]?.languageCode ?? "en",
+                  subtitleAuto: options.subtitleLang ? options.subtitleAuto : captions[0]?.kind === "asr",
+                  removeSponsorblock: true,
+                  splitChapters: false,
+                })
+              }
+              className="rounded-md border border-border bg-elevated/70 px-2 py-0.5 text-muted hover:border-accent/40 hover:text-fg disabled:opacity-40 cursor-pointer"
+            >
+              Full Archive
+            </button>
+            {active > 0 ? (
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() =>
+                  onChange({
+                    ...options,
+                    embedMetadata: false,
+                    embedChapters: false,
+                    embedThumbnail: false,
+                    embedSubtitles: false,
+                    removeSponsorblock: false,
+                    splitChapters: false,
+                  })
+                }
+                className="rounded-md border border-border bg-surface px-2 py-0.5 text-subtle hover:text-danger disabled:opacity-40 cursor-pointer"
+              >
+                Reset
+              </button>
+            ) : null}
+          </div>
           <div className="grid gap-1 sm:grid-cols-2">
             <CheckRow
               name="embed-metadata"

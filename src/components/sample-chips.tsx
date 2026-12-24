@@ -26,7 +26,7 @@ export function SampleChipRow({ samples, onPick, className }: SampleChipRowProps
         className,
       )}
     >
-      <span className="mr-1 flex shrink-0 items-center gap-1.5 font-mono text-[11px] font-medium uppercase tracking-wider text-subtle/80">
+      <span className="mr-1 flex shrink-0 items-center gap-1.5 font-mono text-[11px] font-medium uppercase tracking-wider text-subtle">
         <span aria-hidden className="inline-block h-3 w-[3px] -skew-x-12 rounded-[1px] bg-accent" />
         Try
       </span>
@@ -37,7 +37,7 @@ export function SampleChipRow({ samples, onPick, className }: SampleChipRowProps
             key={sample.label}
             type="button"
             onClick={() => onPick(sample)}
-            className="group flex shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-border/80 bg-elevated/60 p-1 pr-3 text-left shadow-xs transition-all hover:border-accent/40 hover:bg-elevated active:scale-95"
+            className="group flex shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-border/80 bg-elevated/60 p-1 pr-3 text-left shadow-xs transition-interactive hover:border-accent/40 hover:bg-elevated active:scale-95"
           >
             {id ? (
               <span className="relative shrink-0">
@@ -52,13 +52,13 @@ export function SampleChipRow({ samples, onPick, className }: SampleChipRowProps
                 />
                 <span
                   aria-hidden
-                  className="absolute -left-0.5 bottom-1 h-3 w-[3px] -skew-x-12 translate-y-1 rounded-[1px] bg-accent opacity-0 transition-all duration-[var(--motion-quick)] group-hover:translate-y-0 group-hover:opacity-100"
+                  className="absolute -left-0.5 bottom-1 h-3 w-[3px] -skew-x-12 translate-y-1 rounded-[1px] bg-accent opacity-0 transition-interactive duration-[var(--motion-quick)] group-hover:translate-y-0 group-hover:opacity-100"
                 />
               </span>
             ) : (
               <span
                 aria-hidden
-                className="h-3 w-[3px] shrink-0 -skew-x-12 translate-y-1 rounded-[1px] bg-accent opacity-0 transition-all duration-[var(--motion-quick)] group-hover:translate-y-0 group-hover:opacity-100"
+                className="h-3 w-[3px] shrink-0 -skew-x-12 translate-y-1 rounded-[1px] bg-accent opacity-0 transition-interactive duration-[var(--motion-quick)] group-hover:translate-y-0 group-hover:opacity-100"
               />
             )}
             <span className="flex flex-col">

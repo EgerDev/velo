@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Velo - YouTube Downloader & AI Transcript Studio",
   "version": "1.0.0",
-  "description": "Download YouTube videos in 1080p/4K & high-bitrate audio, extract transcripts, generate AI summaries, and queue videos for later.",
+  "description": "Download YouTube videos in 1080p/4K & high-bitrate audio, extract transcripts, copy summary prompts, and queue videos for later.",
   "permissions": [
     "activeTab",
     "storage",

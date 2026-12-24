@@ -2,6 +2,9 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowLeft,
+  Bell,
+  Bookmark,
+  BookMarked,
   Check,
   ChevronDown,
   ChevronUp,
@@ -9,30 +12,53 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  FileDown,
   FileText,
   Film,
   Gauge,
+  Image as ImageIcon,
   Info,
   Layers,
+  ListPlus,
   Loader2,
-  BookMarked,
-  FileDown,
-  SkipForward,
   Music,
   Play,
   RotateCcw,
   Scissors,
+  Share2,
   ShieldCheck,
+  SkipForward,
   Sparkles,
   Subtitles,
+  Terminal,
   Zap,
-  Image as ImageIcon,
 } from "lucide-react";
 import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { chaptersToCues, parseChapters } from "@/lib/chapters";
 import { descriptionSidecar, chaptersVttSidecar, type Sidecar } from "@/lib/sidecars";
+import {
+  analyzeStreamDiagnostics,
+  buildMediaInfoReport,
+  buildPresetStorageMatrix,
+  estimateDownloadEta,
+} from "@/lib/media-intelligence";
+import { exportChaptersAs, type ChapterExportFormat } from "@/lib/chapter-exports";
+import {
+  cropSquareCoverBlob,
+  extractPaletteFromUrl,
+  generateContactSheetBlob,
+  type RgbSwatch,
+} from "@/lib/contact-sheet";
+import { downloadTextFile } from "@/lib/download-file";
+import { useCollectionsStore } from "@/lib/collections-store";
+import { usePreferencesStore } from "@/lib/preferences-store";
+import { buildEquivalentYtdlpCommand } from "@/lib/ytdlp-command-preview";
+import { VideoDescriptionPanel } from "@/components/video-description";
+import { VideoBookmarksPanel } from "@/components/video-bookmarks";
+import { ClipStudioExtras } from "@/components/clip-studio-panel";
+import { ShareCitationPanel } from "@/components/share-citation-panel";
 import type { NLEExportFormat } from "@/lib/nle-export";
 import {
   hashVideoIdPrefix,
@@ -131,6 +157,10 @@ type VideoPanelProps = {
   onDownloadClip: (range: { start: number; end: number }) => void;
   onDownloadFormat: (format: VideoFormat) => void;
   onReset: () => void;
+  initialClipStart?: number | null;
+  onQueueIds?: (videoIds: string[]) => void;
+  onOpenTranscript?: (videoUrl: string) => void;
+  onWatchChannel?: (channelUrl: string, author?: string) => void;
 };
 
 export type PresetAvailability = {
@@ -309,16 +339,70 @@ export function VideoPanel({
   onDownloadClip,
   onDownloadFormat,
   onReset,
+  initialClipStart = null,
+  onQueueIds,
+  onOpenTranscript,
+  onWatchChannel,
 }: VideoPanelProps) {
   const [playing, setPlaying] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const playerFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const [palette, setPalette] = useState<RgbSwatch[]>([]);
+  const [busyArtwork, setBusyArtwork] = useState<string | null>(null);
+  const [sheetLayout, setSheetLayout] = useState<"hero" | "grid-2x2">("hero");
+  const [sheetTheme, setSheetTheme] = useState<"dark" | "light">("dark");
+  const [sheetLabels, setSheetLabels] = useState(true);
+  const favoriteCollections = useCollectionsStore((s) => s.collections);
+  const toggleFavorite = useCollectionsStore((s) => s.toggleFavorite);
+  const isStarred = useMemo(
+    () => Boolean(favoriteCollections.find((c) => c.id === "favorites")?.items.some((v) => v.id === video.id)),
+    [favoriteCollections, video.id],
+  );
   const [seekTime, setSeekTime] = useState<number | null>(null);
   const [showDescription, setShowDescription] = useState(false);
   const [showTelemetry, setShowTelemetry] = useState(false);
   const [activeTab, setActiveTab] = useState<"video" | "audio" | "transcript">("video");
-  const [openSection, setOpenSection] = useState<"none" | "formats" | "captions" | "chapters" | "sponsor" | "compare" | "pipeline" | "trimmer" | "thumbnails">("none");
-  const [trimStart, setTrimStart] = useState("00:00");
+  const [openSection, setOpenSection] = useState<
+    | "none"
+    | "formats"
+    | "captions"
+    | "chapters"
+    | "sponsor"
+    | "compare"
+    | "pipeline"
+    | "trimmer"
+    | "thumbnails"
+    | "details"
+    | "bookmarks"
+    | "cli"
+    | "share"
+  >("none");
+  const [trimStart, setTrimStart] = useState(() =>
+    initialClipStart && initialClipStart > 0 ? formatTimecode(initialClipStart) : "00:00",
+  );
   const [trimEnd, setTrimEnd] = useState(() => formatTimecode(video.duration || 60));
   const [formatFilter, setFormatFilter] = useState<FormatFilter>("all");
+  const bandwidthMbps = usePreferencesStore((s) => s.bandwidthMbps);
+
+  useEffect(() => {
+    if (initialClipStart && initialClipStart > 0) {
+      setTrimStart(formatTimecode(initialClipStart));
+      setTrimEnd(formatTimecode(Math.min(video.duration || initialClipStart + 60, initialClipStart + 60)));
+    }
+  }, [initialClipStart, video.id, video.duration]);
+
+  const diagnostics = useMemo(
+    () => analyzeStreamDiagnostics(video.formats, selected, video.duration),
+    [video.formats, selected, video.duration],
+  );
+  const selectedAudioTrack = useMemo(
+    () => audioTracks.find((t) => t.key === audioTrackKey) ?? null,
+    [audioTracks, audioTrackKey],
+  );
+  const etaLabel = useMemo(
+    () => estimateDownloadEta(selected?.size, bandwidthMbps),
+    [selected?.size, bandwidthMbps],
+  );
 
   const chapters = useMemo(
     () => parseChapters(video.description, video.duration || undefined),
@@ -646,10 +730,95 @@ export function VideoPanel({
   }
 
   const toggleSection = (
-    section: "formats" | "captions" | "chapters" | "sponsor" | "compare" | "pipeline" | "trimmer" | "thumbnails",
+    section:
+      | "formats"
+      | "captions"
+      | "chapters"
+      | "sponsor"
+      | "compare"
+      | "pipeline"
+      | "trimmer"
+      | "thumbnails"
+      | "details"
+      | "bookmarks"
+      | "cli"
+      | "share",
   ) => {
     setOpenSection((current) => (current === section ? "none" : section));
   };
+
+  async function saveImageAsset(url: string, filename: string) {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      toast.success(`Saved ${filename}`);
+    } catch {
+      window.open(url, "_blank", "noopener,noreferrer");
+      toast.info("Opened artwork in a new tab to save.");
+    }
+  }
+
+  const storageMatrix = useMemo(
+    () => buildPresetStorageMatrix(video.presets, video.duration),
+    [video.presets, video.duration],
+  );
+
+  function sendPlayerCommand(func: string, args: unknown[] = []) {
+    playerFrameRef.current?.contentWindow?.postMessage(
+      JSON.stringify({ event: "command", func, args }),
+      "*",
+    );
+  }
+
+  function saveBlobFile(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function handleChapterExtraExport(fmt: ChapterExportFormat) {
+    const out = exportChaptersAs(chapters, fmt, {
+      title: video.title,
+      author: video.author,
+      videoId: video.id,
+    });
+    if (fmt === "comment") {
+      void navigator.clipboard.writeText(out.content);
+      toast.success("Copied YouTube chapters comment.");
+      return;
+    }
+    downloadTextFile(out.content, out.filename, out.mime);
+    toast.success(`Saved ${out.filename}`);
+  }
+
+  const equivalentCli = useMemo(
+    () =>
+      buildEquivalentYtdlpCommand({
+        video,
+        preset: selected,
+        audioTrack: selectedAudioTrack,
+        archiveOptions,
+        clipRange:
+          openSection === "trimmer" && trimValidation.valid
+            ? { start: trimValidation.start, end: trimValidation.end }
+            : null,
+      }),
+    [video, selected, selectedAudioTrack, archiveOptions, openSection, trimValidation.valid, trimValidation.start, trimValidation.end],
+  );
 
   const isShort = isShortVideo(video);
 
@@ -660,9 +829,10 @@ export function VideoPanel({
         <div className={cn("relative", isShort ? "w-full max-w-[300px] aspect-[9/16] rounded-2xl overflow-hidden shadow-2xl border border-border" : "size-full")}>
           {playing ? (
             <iframe
+              ref={playerFrameRef}
               key={`player-${seekTime}`}
               title={`Preview ${video.title}`}
-              src={`https://www.youtube-nocookie.com/embed/${video.id}?autoplay=1&rel=0${seekTime != null ? `&start=${Math.floor(seekTime)}` : ""}`}
+              src={`https://www.youtube-nocookie.com/embed/${video.id}?autoplay=1&rel=0&enablejsapi=1${seekTime != null ? `&start=${Math.floor(seekTime)}` : ""}`}
               className="size-full"
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
               allowFullScreen
@@ -678,7 +848,7 @@ export function VideoPanel({
               <button
                 type="button"
                 onClick={() => setPlaying(true)}
-                className="absolute inset-0 flex items-center justify-center bg-bg/20 transition-all duration-[var(--motion-quick)] hover:bg-bg/35 group cursor-pointer"
+                className="absolute inset-0 flex items-center justify-center bg-bg/20 transition-interactive duration-[var(--motion-quick)] hover:bg-bg/35 group cursor-pointer"
                 aria-label="Play preview"
               >
                 <span className="flex size-16 items-center justify-center rounded-full bg-accent text-accent-fg shadow-[var(--shadow-soft)] transition-transform duration-[var(--motion-quick)] group-hover:scale-105">
@@ -695,6 +865,68 @@ export function VideoPanel({
         </div>
       </div>
 
+      {/* Interactive Embed Controls Bar (when playing) */}
+      {playing ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-elevated/50 px-4 py-2 text-[11px]">
+          <div className="flex items-center gap-1.5">
+            <span className="font-mono uppercase tracking-wider text-subtle">Player</span>
+            <button
+              type="button"
+              onClick={() => setSeekTime((prev) => Math.max(0, (prev ?? 0) - 10))}
+              className="rounded border border-border bg-surface px-2 py-0.5 font-mono text-muted hover:text-fg cursor-pointer"
+            >
+              -10s
+            </button>
+            <button
+              type="button"
+              onClick={() => setSeekTime((prev) => Math.min(video.duration || 86400, (prev ?? 0) + 10))}
+              className="rounded border border-border bg-surface px-2 py-0.5 font-mono text-muted hover:text-fg cursor-pointer"
+            >
+              +10s
+            </button>
+            {chapters.length > 0 ? (
+              <select
+                aria-label="Jump to chapter"
+                defaultValue=""
+                onChange={(e) => {
+                  const sec = Number(e.target.value);
+                  if (Number.isFinite(sec)) setSeekTime(sec);
+                }}
+                className="h-6 max-w-[160px] rounded border border-border bg-surface px-1.5 text-[10px] text-fg"
+              >
+                <option value="" disabled>Jump to chapter…</option>
+                {chapters.map((c) => (
+                  <option key={c.index} value={c.start}>
+                    {c.startFormatted} {c.title}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-1">
+            <span className="font-mono text-subtle mr-1">Speed</span>
+            {[0.5, 1, 1.25, 1.5, 2].map((rate) => (
+              <button
+                key={rate}
+                type="button"
+                onClick={() => {
+                  setPlaybackRate(rate);
+                  sendPlayerCommand("setPlaybackRate", [rate]);
+                }}
+                className={cn(
+                  "rounded border px-1.5 py-0.5 font-mono text-[10px] cursor-pointer",
+                  playbackRate === rate
+                    ? "border-accent/50 bg-accent/15 text-accent font-semibold"
+                    : "border-border bg-surface text-muted hover:text-fg",
+                )}
+              >
+                {rate}×
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       <div className="p-4 sm:p-6">
         {/* Header Title & Actions */}
         <div className="flex items-start justify-between gap-4">
@@ -707,6 +939,34 @@ export function VideoPanel({
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-elevated text-muted border border-border">
                   <Zap className="size-3 fill-current" />
                   YouTube Short
+                </span>
+              ) : null}
+              {diagnostics.isHdr ? (
+                <span className="inline-flex items-center rounded-full border border-accent/40 bg-accent/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
+                  HDR
+                </span>
+              ) : null}
+              {diagnostics.isHighFps && diagnostics.maxFps ? (
+                <span className="inline-flex items-center rounded-full border border-border bg-elevated px-2 py-0.5 font-mono text-[10px] text-fg">
+                  {diagnostics.maxFps}fps
+                </span>
+              ) : null}
+              {diagnostics.aspectRatio ? (
+                <span className="inline-flex items-center rounded-full border border-border bg-elevated px-2 py-0.5 font-mono text-[10px] text-muted">
+                  {diagnostics.aspectRatio}
+                </span>
+              ) : null}
+              {diagnostics.estimatedMbPerMin ? (
+                <span className="inline-flex items-center rounded-full border border-border bg-elevated px-2 py-0.5 font-mono text-[10px] text-muted">
+                  ~{diagnostics.estimatedMbPerMin} MB/min
+                </span>
+              ) : null}
+              {etaLabel ? (
+                <span
+                  className="inline-flex items-center rounded-full border border-ok/30 bg-ok/10 px-2 py-0.5 font-mono text-[10px] text-ok"
+                  title={`Estimated download transfer time at ${bandwidthMbps} Mbps`}
+                >
+                  ETA {etaLabel}
                 </span>
               ) : null}
             </div>
@@ -725,11 +985,67 @@ export function VideoPanel({
               )}
               {meta.slice(1).map((item, idx) => (
                 <span key={idx} className="flex items-center gap-2">
-                  <span className="text-subtle/60">·</span>
+                  <span className="text-subtle">·</span>
                   <span>{item}</span>
                 </span>
               ))}
             </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const added = toggleFavorite({
+                    id: video.id,
+                    title: video.title,
+                    author: video.author,
+                    thumbnail: video.thumbnail,
+                    duration: video.duration,
+                    url: video.url,
+                  });
+                  toast.success(added ? "Saved to Favorites collection." : "Removed from Favorites.");
+                }}
+                aria-pressed={isStarred}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                  isStarred
+                    ? "border-accent/50 bg-accent/15 text-accent"
+                    : "border-border bg-elevated/60 text-muted hover:text-fg hover:border-accent/40",
+                )}
+              >
+                <Sparkles className={cn("size-3", isStarred ? "text-accent" : "text-accent")} />
+                {isStarred ? "Favorited" : "Save to Favorites"}
+              </button>
+              {onQueueIds ? (
+                <button
+                  type="button"
+                  onClick={() => onQueueIds([video.id])}
+                  className="inline-flex items-center gap-1 rounded-full border border-border bg-elevated/60 px-2.5 py-1 text-[11px] font-medium text-muted hover:text-fg hover:border-accent/40 transition-colors cursor-pointer"
+                >
+                  <ListPlus className="size-3 text-accent" />
+                  Queue in Bulk
+                </button>
+              ) : null}
+              {onOpenTranscript ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenTranscript(video.url)}
+                  className="inline-flex items-center gap-1 rounded-full border border-border bg-elevated/60 px-2.5 py-1 text-[11px] font-medium text-muted hover:text-fg hover:border-accent/40 transition-colors cursor-pointer"
+                >
+                  <FileText className="size-3 text-accent" />
+                  Transcript Studio
+                </button>
+              ) : null}
+              {onWatchChannel && video.authorUrl ? (
+                <button
+                  type="button"
+                  onClick={() => onWatchChannel(video.authorUrl!, video.author)}
+                  className="inline-flex items-center gap-1 rounded-full border border-border bg-elevated/60 px-2.5 py-1 text-[11px] font-medium text-muted hover:text-fg hover:border-accent/40 transition-colors cursor-pointer"
+                >
+                  <Bell className="size-3 text-accent" />
+                  Watch {video.author}
+                </button>
+              ) : null}
+            </div>
           </div>
           <div className="flex shrink-0 gap-1.5">
             <Button
@@ -767,7 +1083,7 @@ export function VideoPanel({
         {/* ========================================================================= */}
         <section
           aria-label="Source analysis"
-          className="mt-5 overflow-hidden rounded-xl border border-border bg-surface/70 shadow-[var(--shadow-glass)] transition-all"
+          className="mt-5 overflow-hidden rounded-xl border border-border bg-surface/70 shadow-[var(--shadow-glass)] transition-interactive"
         >
           {/* Top Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-elevated/50 px-3.5 py-2 sm:px-4">
@@ -923,7 +1239,7 @@ export function VideoPanel({
                 type="button"
                 onClick={() => setActiveTab("video")}
                 className={cn(
-                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all duration-[var(--motion-quick)] cursor-pointer",
+                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-interactive duration-[var(--motion-quick)] cursor-pointer",
                   activeTab === "video"
                     ? "bg-accent text-accent-fg shadow-sm"
                     : "text-muted hover:text-fg",
@@ -937,7 +1253,7 @@ export function VideoPanel({
                 type="button"
                 onClick={() => setActiveTab("audio")}
                 className={cn(
-                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all duration-[var(--motion-quick)] cursor-pointer",
+                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-interactive duration-[var(--motion-quick)] cursor-pointer",
                   activeTab === "audio"
                     ? "bg-accent text-accent-fg shadow-sm"
                     : "text-muted hover:text-fg",
@@ -951,7 +1267,7 @@ export function VideoPanel({
                 type="button"
                 onClick={() => setActiveTab("transcript")}
                 className={cn(
-                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all duration-[var(--motion-quick)] cursor-pointer",
+                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-interactive duration-[var(--motion-quick)] cursor-pointer",
                   activeTab === "transcript"
                     ? "bg-accent text-accent-fg shadow-sm"
                     : "text-muted hover:text-fg",
@@ -1008,7 +1324,7 @@ export function VideoPanel({
                   type="button"
                   onClick={() => onSelect(preset.id)}
                   className={cn(
-                    "relative flex flex-col justify-between rounded-xl p-3.5 sm:p-4 text-left transition-all duration-[var(--motion-quick)] ease-[var(--ease-out)] cursor-pointer group",
+                    "relative flex flex-col justify-between rounded-xl p-3.5 sm:p-4 text-left transition-interactive duration-[var(--motion-quick)] ease-[var(--ease-out)] cursor-pointer group",
                     active
                       ? "bg-accent/15 border-2 border-accent text-fg shadow-[var(--shadow-glass)] ring-1 ring-accent/30"
                       : "bg-surface border border-border text-fg hover:border-border-strong hover:bg-elevated/70 hover:shadow-sm",
@@ -1067,11 +1383,11 @@ export function VideoPanel({
                     {/* Middle Technical Specs: Size, Container, Codec Details */}
                     <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
                       <span className="font-mono font-medium text-fg">{formatBytes(preset.size)}</span>
-                      <span className="text-subtle/50">·</span>
+                      <span className="text-subtle">·</span>
                       <span className="uppercase text-[11px] font-mono font-semibold text-subtle">
                         {preset.ext}
                       </span>
-                      <span className="text-subtle/50">·</span>
+                      <span className="text-subtle">·</span>
                       <span className="text-[11px] text-muted font-medium">
                         {availability.codecDetail}
                       </span>
@@ -1087,7 +1403,7 @@ export function VideoPanel({
                   <div className="mt-3 pt-2 border-t border-border/50 flex items-center justify-between text-[11px] text-subtle">
                     <span className="truncate pr-2">{availability.pipelineDesc}</span>
                     {preset.height ? (
-                      <span className="shrink-0 font-mono text-[10px] text-subtle/90 bg-elevated px-1.5 py-0.5 rounded">
+                      <span className="shrink-0 font-mono text-[10px] text-subtle bg-elevated px-1.5 py-0.5 rounded">
                         {preset.height}p
                       </span>
                     ) : null}
@@ -1135,7 +1451,7 @@ export function VideoPanel({
         <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
           <Button
             size="lg"
-            className="h-13 flex-1 text-base font-semibold transition-all shadow-md active:scale-[0.99]"
+            className="h-13 flex-1 text-base font-semibold transition-interactive shadow-md active:scale-[0.99]"
             onClick={onDownload}
             disabled={!selected || downloading}
           >
@@ -1204,8 +1520,8 @@ export function VideoPanel({
             >
               {preparing ? null : (
                 <div
-                  className="h-full bg-accent transition-[width] duration-[var(--motion-quick)] rounded-full"
-                  style={{ width: `${Math.max(4, progress.percent)}%` }}
+                  className="h-full bg-accent origin-left transition-transform duration-[var(--motion-quick)] rounded-full"
+                  style={{ transform: `scaleX(${Math.max(4, progress.percent) / 100})` }}
                 />
               )}
             </div>
@@ -1292,6 +1608,7 @@ export function VideoPanel({
               title={video.title}
               author={video.author}
               duration={video.duration}
+              chapters={chapters}
               audioPreset={selected?.kind === "audio" ? selected : (audioPresets[0] ?? null)}
             />
           </Suspense>
@@ -1440,6 +1757,18 @@ export function VideoPanel({
                       </Button>
                       <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => void exportChapterMarkers("audacity")}>
                         Audacity labels
+                      </Button>
+                      <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => handleChapterExtraExport("comment")}>
+                        Copy YT Comment
+                      </Button>
+                      <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => handleChapterExtraExport("ffmetadata")}>
+                        FFmpeg FFMETA
+                      </Button>
+                      <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => handleChapterExtraExport("podlove")}>
+                        Podlove JSON
+                      </Button>
+                      <Button variant="secondary" size="sm" className="h-8 text-xs" onClick={() => handleChapterExtraExport("resolve-csv")}>
+                        Resolve CSV
                       </Button>
                       <Button variant="outline" size="sm" className="h-8 text-xs" onClick={saveSidecars}>
                         <FileDown className="size-3 mr-1" />
@@ -1617,7 +1946,7 @@ export function VideoPanel({
                             <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-elevated" aria-hidden="true">
                               <div
                                 className={cn(
-                                  "h-full rounded-full transition-all duration-[var(--motion-quick)]",
+                                  "h-full rounded-full transition-interactive duration-[var(--motion-quick)]",
                                   active ? "bg-accent" : "bg-fg/40",
                                 )}
                                 style={{ width: `${width}%` }}
@@ -1669,6 +1998,79 @@ export function VideoPanel({
 
             {openSection === "formats" ? (
               <div className="border-t border-border p-4 space-y-3">
+                {/* Preset Storage Budget Matrix & MediaInfo Dossier */}
+                {storageMatrix.length > 0 ? (
+                  <div className="rounded-lg border border-border/70 bg-elevated/40 p-3 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-subtle">
+                        Storage budget & MediaInfo dossier
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 font-mono text-[10px]"
+                          onClick={() => {
+                            downloadTextFile(
+                              buildMediaInfoReport(video, "text"),
+                              `${video.id}-mediainfo.txt`,
+                              "text/plain;charset=utf-8",
+                            );
+                            toast.success("Downloaded MediaInfo .txt report.");
+                          }}
+                        >
+                          MediaInfo .TXT
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 font-mono text-[10px]"
+                          onClick={() => {
+                            downloadTextFile(
+                              buildMediaInfoReport(video, "json"),
+                              `${video.id}-mediainfo.json`,
+                              "application/json;charset=utf-8",
+                            );
+                            toast.success("Downloaded MediaInfo .json report.");
+                          }}
+                        >
+                          MediaInfo .JSON
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-[11px] font-mono">
+                        <thead>
+                          <tr className="border-b border-border/60 text-left text-subtle">
+                            <th className="py-1 pr-2">Preset</th>
+                            <th className="py-1 pr-2">Codec</th>
+                            <th className="py-1 pr-2">MB/min</th>
+                            <th className="py-1 pr-2">GB/hr</th>
+                            <th className="py-1">Savings</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border/40">
+                          {storageMatrix.slice(0, 6).map((row) => (
+                            <tr key={row.id}>
+                              <td className="py-1 pr-2 text-fg">{row.label}</td>
+                              <td className="py-1 pr-2 text-muted">{row.codec}</td>
+                              <td className="py-1 pr-2 text-muted">{row.mbPerMin != null ? row.mbPerMin : "—"}</td>
+                              <td className="py-1 pr-2 text-muted">{row.gbPerHour != null ? row.gbPerHour : "—"}</td>
+                              <td className="py-1 text-accent">
+                                {row.savingsPercentVsLargest != null && row.savingsPercentVsLargest > 0
+                                  ? `-${row.savingsPercentVsLargest}%`
+                                  : "baseline"}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : null}
+
                 {/* Codec filter */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   {FORMAT_FILTERS.map((filter) => {
@@ -1715,7 +2117,7 @@ export function VideoPanel({
                         <tbody key={group.key}>
                           <tr>
                             <td colSpan={7} className="pt-3 pb-1">
-                              <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-subtle/80">
+                              <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-subtle">
                                 <span aria-hidden className="inline-block h-2.5 w-[2px] -skew-x-12 rounded-[1px] bg-accent" />
                                 {group.label}
                                 <span className="opacity-60">{items.length}</span>
@@ -1738,7 +2140,7 @@ export function VideoPanel({
                               <td className="py-2 pr-3 text-right font-mono tabular-nums text-muted whitespace-nowrap">
                                 {formatBytes(format.size)}
                               </td>
-                              <td className="py-2 pr-3 text-right font-mono tabular-nums text-subtle/70">
+                              <td className="py-2 pr-3 text-right font-mono tabular-nums text-subtle">
                                 {format.itag}
                               </td>
                               <td className="py-1 text-right">
@@ -1801,8 +2203,9 @@ export function VideoPanel({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="text-subtle font-medium block mb-1">Start Time (MM:SS)</label>
+                    <label htmlFor="video-panel-start" className="text-subtle font-medium block mb-1">Start Time (MM:SS)</label>
                     <input
+                      id="video-panel-start"
                       type="text"
                       aria-label="Start time (MM:SS)"
                       value={trimStart}
@@ -1812,8 +2215,9 @@ export function VideoPanel({
                     />
                   </div>
                   <div>
-                    <label className="text-subtle font-medium block mb-1">End Time (MM:SS)</label>
+                    <label htmlFor="video-panel-end" className="text-subtle font-medium block mb-1">End Time (MM:SS)</label>
                     <input
+                      id="video-panel-end"
                       type="text"
                       aria-label="End time (MM:SS)"
                       value={trimEnd}
@@ -1913,6 +2317,171 @@ export function VideoPanel({
                       : "Fix the range to copy the command"}
                   </Button>
                 </div>
+
+                <ClipStudioExtras
+                  video={video}
+                  selected={selected}
+                  chapters={chapters}
+                  segments={sponsor.segments}
+                  startSec={trimValidation.valid ? trimValidation.start : 0}
+                  endSec={trimValidation.valid ? trimValidation.end : video.duration || 60}
+                  downloading={downloading}
+                  onRangeChange={(start, end) => {
+                    setTrimStart(formatTimecode(start));
+                    setTrimEnd(formatTimecode(end));
+                  }}
+                  onDownloadClip={onDownloadClip}
+                />
+              </div>
+            ) : null}
+          </div>
+
+          {/* Description, Extracted Links & Archival Sidecars (.info.json, .nfo, Obsidian .md) */}
+          <div className="rounded-lg border border-border bg-surface overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection("details")}
+              className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-medium text-fg hover:bg-elevated/40 transition-colors cursor-pointer"
+              aria-expanded={openSection === "details"}
+            >
+              <span className="flex items-center gap-2">
+                <FileText className="size-4 text-accent" />
+                Description, Extracted Links & Archival Sidecars
+                <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] text-muted">
+                  .info.json · .nfo · .md
+                </span>
+              </span>
+              <ChevronDown
+                className={cn(
+                  "size-4 text-subtle transition-transform duration-[var(--motion-quick)]",
+                  openSection === "details" && "rotate-180",
+                )}
+              />
+            </button>
+            {openSection === "details" ? (
+              <div className="border-t border-border p-4">
+                <VideoDescriptionPanel
+                  video={video}
+                  chapters={chapters}
+                  onTimestampPick={(sec) => {
+                    setTrimStart(formatTimecode(sec));
+                    setTrimEnd(formatTimecode(Math.min(video.duration || sec + 60, sec + 60)));
+                    setOpenSection("trimmer");
+                    toast.message(`Trimmer start set to ${formatTimecode(sec)}`);
+                  }}
+                />
+              </div>
+            ) : null}
+          </div>
+
+          {/* Timestamped Bookmarks & Notes */}
+          <div className="rounded-lg border border-border bg-surface overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection("bookmarks")}
+              className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-medium text-fg hover:bg-elevated/40 transition-colors cursor-pointer"
+              aria-expanded={openSection === "bookmarks"}
+            >
+              <span className="flex items-center gap-2">
+                <Bookmark className="size-4 text-accent" />
+                Timestamped Bookmarks & Research Notes
+              </span>
+              <ChevronDown
+                className={cn(
+                  "size-4 text-subtle transition-transform duration-[var(--motion-quick)]",
+                  openSection === "bookmarks" && "rotate-180",
+                )}
+              />
+            </button>
+            {openSection === "bookmarks" ? (
+              <div className="border-t border-border p-4">
+                <VideoBookmarksPanel
+                  videoId={video.id}
+                  videoTitle={video.title}
+                  durationSec={video.duration}
+                  chapters={chapters}
+                  onClipAt={(sec, endSec) => {
+                    setTrimStart(formatTimecode(sec));
+                    const targetEnd = endSec && endSec > sec ? endSec : Math.min(video.duration || sec + 60, sec + 60);
+                    setTrimEnd(formatTimecode(targetEnd));
+                    setOpenSection("trimmer");
+                    toast.message(`Trimmer range set to ${formatTimecode(sec)} – ${formatTimecode(targetEnd)}`);
+                  }}
+                />
+              </div>
+            ) : null}
+          </div>
+
+          {/* Exact Equivalent yt-dlp Command Previewer */}
+          <div className="rounded-lg border border-border bg-surface overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection("cli")}
+              className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-medium text-fg hover:bg-elevated/40 transition-colors cursor-pointer"
+              aria-expanded={openSection === "cli"}
+            >
+              <span className="flex items-center gap-2">
+                <Terminal className="size-4 text-accent" />
+                Equivalent yt-dlp CLI Command
+              </span>
+              <ChevronDown
+                className={cn(
+                  "size-4 text-subtle transition-transform duration-[var(--motion-quick)]",
+                  openSection === "cli" && "rotate-180",
+                )}
+              />
+            </button>
+            {openSection === "cli" ? (
+              <div className="border-t border-border p-4 space-y-2.5 text-xs">
+                <p className="text-muted">
+                  Exact local CLI mirror of your current quality preset, selected audio track, and archival options:
+                </p>
+                <pre className="overflow-x-auto rounded-lg border border-border bg-bg/80 p-3 font-mono text-[11px] text-fg">
+                  {equivalentCli}
+                </pre>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="h-8 gap-1.5 text-xs"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(equivalentCli);
+                    toast.success("Equivalent yt-dlp command copied.");
+                  }}
+                >
+                  <Copy className="size-3.5" />
+                  Copy exact command
+                </Button>
+              </div>
+            ) : null}
+          </div>
+
+          {/* Share, Citations & Velo Deep Links */}
+          <div className="rounded-lg border border-border bg-surface overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection("share")}
+              className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-medium text-fg hover:bg-elevated/40 transition-colors cursor-pointer"
+              aria-expanded={openSection === "share"}
+            >
+              <span className="flex items-center gap-2">
+                <Share2 className="size-4 text-subtle" />
+                Share, Citations (APA / BibTeX / Markdown) & Velo Deep Links
+              </span>
+              <ChevronDown
+                className={cn(
+                  "size-4 text-subtle transition-transform duration-[var(--motion-quick)]",
+                  openSection === "share" && "rotate-180",
+                )}
+              />
+            </button>
+            {openSection === "share" ? (
+              <div className="border-t border-border p-4">
+                <ShareCitationPanel
+                  video={video}
+                  selected={selected}
+                  defaultTimestampSec={initialClipStart}
+                />
               </div>
             ) : null}
           </div>
@@ -1927,9 +2496,9 @@ export function VideoPanel({
             >
               <span className="flex items-center gap-2">
                 <ImageIcon className="size-4 text-subtle" />
-                High-Res Artwork & Thumbnails
+                High-Res Artwork, Thumbnails & Storyboard Frames
                 <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] text-muted">
-                  1080p Master
+                  1080p Master + Keyframes
                 </span>
               </span>
               <ChevronDown
@@ -1941,38 +2510,212 @@ export function VideoPanel({
             </button>
 
             {openSection === "thumbnails" ? (
-              <div className="border-t border-border p-4 space-y-3 text-xs">
+              <div className="border-t border-border p-4 space-y-4 text-xs">
                 <p className="text-muted leading-relaxed">
-                  Download uncompressed YouTube cover artwork and thumbnails directly:
+                  Save uncompressed YouTube cover artwork directly or open the master image URL:
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {thumbnailBundle.items.filter((item) => !missingThumbs.has(item.url)).map((item) => {
                     const drop = () => setMissingThumbs((prev) => new Set(prev).add(item.url));
                     return (
-                      <a
+                      <div
                         key={item.label}
-                        href={item.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center justify-between p-2.5 rounded-lg border border-border bg-elevated/40 hover:bg-elevated transition-colors text-xs text-fg group"
+                        className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-border bg-elevated/40 hover:bg-elevated transition-colors text-xs text-fg"
                       >
                         <img
                           src={item.url}
                           alt=""
-                          className="mr-2.5 h-9 w-16 shrink-0 rounded object-cover"
+                          className="h-9 w-16 shrink-0 rounded object-cover"
                           onLoad={(e) => {
                             if (e.currentTarget.naturalWidth <= 120) drop();
                           }}
                           onError={drop}
                         />
-                        <div className="mr-auto">
-                          <p className="font-medium text-fg">{item.label}</p>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-medium text-fg">{item.label}</p>
                           <p className="text-[11px] text-muted font-mono">{item.resolution} · .{item.ext}</p>
                         </div>
-                        <ExternalLink className="size-3.5 text-subtle group-hover:text-fg transition-colors" />
-                      </a>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            className="h-7 px-2 text-[11px]"
+                            aria-label={`Download ${item.label} (${item.resolution})`}
+                            onClick={() => void saveImageAsset(item.url, `${video.id}-${item.resolution}.${item.ext}`)}
+                          >
+                            <Download className="size-3" />
+                          </Button>
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Open ${item.label}`}
+                            className="p-1 text-subtle hover:text-fg"
+                          >
+                            <ExternalLink className="size-3.5" />
+                          </a>
+                        </div>
+                      </div>
                     );
                   })}
+                </div>
+
+                <div className="space-y-2 border-t border-border/60 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-mono text-[10px] uppercase tracking-wider text-subtle">
+                      Artwork Studio — Contact Sheet, 1:1 Cover & Palette
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <select
+                        aria-label="Contact sheet layout"
+                        value={sheetLayout}
+                        onChange={(e) => setSheetLayout(e.target.value as "hero" | "grid-2x2")}
+                        className="h-7 rounded-md border border-border bg-elevated px-1.5 font-mono text-[10px] text-fg"
+                      >
+                        <option value="hero">Hero + Palette</option>
+                        <option value="grid-2x2">2×2 Grid</option>
+                      </select>
+                      <select
+                        aria-label="Contact sheet theme"
+                        value={sheetTheme}
+                        onChange={(e) => setSheetTheme(e.target.value as "dark" | "light")}
+                        className="h-7 rounded-md border border-border bg-elevated px-1.5 font-mono text-[10px] text-fg"
+                      >
+                        <option value="dark">Dark card</option>
+                        <option value="light">Light card</option>
+                      </select>
+                      <label className="inline-flex items-center gap-1 text-muted cursor-pointer px-1">
+                        <input
+                          type="checkbox"
+                          checked={sheetLabels}
+                          onChange={(e) => setSheetLabels(e.target.checked)}
+                          className="accent-[var(--accent)]"
+                        />
+                        Labels
+                      </label>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-subtle">Export print-ready contact sheets, square artwork & HEX palettes.</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="h-7 text-[11px]"
+                        disabled={busyArtwork !== null}
+                        onClick={async () => {
+                          setBusyArtwork("sheet");
+                          try {
+                            const blob = await generateContactSheetBlob({
+                              title: video.title,
+                              author: video.author,
+                              videoId: video.id,
+                              durationLabel: video.duration ? formatDuration(video.duration) : "Live",
+                              coverUrl: video.thumbnail,
+                              frameUrls: thumbnailBundle.storyboardFrames,
+                              layout: sheetLayout,
+                              theme: sheetTheme,
+                              showLabels: sheetLabels,
+                            });
+                            saveBlobFile(blob, `${video.id}-contact-sheet.png`);
+                            toast.success("Generated contact sheet PNG.");
+                          } catch {
+                            toast.error("Could not generate contact sheet.");
+                          } finally {
+                            setBusyArtwork(null);
+                          }
+                        }}
+                      >
+                        {busyArtwork === "sheet" ? "Rendering…" : "Contact Sheet .PNG"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[11px]"
+                        disabled={busyArtwork !== null}
+                        onClick={async () => {
+                          setBusyArtwork("square");
+                          try {
+                            const blob = await cropSquareCoverBlob(video.thumbnail, 1080);
+                            saveBlobFile(blob, `${video.id}-cover-1080x1080.png`);
+                            toast.success("Saved 1:1 square cover art (1080×1080).");
+                          } catch {
+                            toast.error("Could not crop square cover art.");
+                          } finally {
+                            setBusyArtwork(null);
+                          }
+                        }}
+                      >
+                        {busyArtwork === "square" ? "Cropping…" : "1:1 Square Cover"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[11px]"
+                        disabled={busyArtwork !== null}
+                        onClick={async () => {
+                          setBusyArtwork("palette");
+                          try {
+                            const swatches = await extractPaletteFromUrl(video.thumbnail, 5);
+                            setPalette(swatches);
+                            toast.success(`Extracted ${swatches.length} dominant colors.`);
+                          } catch {
+                            toast.error("Could not extract thumbnail colors.");
+                          } finally {
+                            setBusyArtwork(null);
+                          }
+                        }}
+                      >
+                        {busyArtwork === "palette" ? "Sampling…" : "Extract Palette"}
+                      </Button>
+                    </div>
+                  </div>
+                  {palette.length > 0 ? (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {palette.map((sw) => (
+                        <button
+                          key={sw.hex}
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(sw.hex);
+                            toast.success(`Copied ${sw.hex}`);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated/60 px-2 py-1 font-mono text-[11px] text-fg hover:border-accent/50 cursor-pointer"
+                        >
+                          <span className="size-3.5 rounded-sm border border-fg/20" style={{ backgroundColor: sw.hex }} />
+                          <span>{sw.hex}</span>
+                          <span className="text-[10px] text-subtle">{sw.share}%</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="space-y-2 border-t border-border/60 pt-3">
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-subtle">
+                    Video storyboard preview keyframes
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    {thumbnailBundle.storyboardFrames.map((frame) => (
+                      <div key={frame.label} className="overflow-hidden rounded-lg border border-border bg-elevated/40">
+                        <img src={frame.url} alt={frame.label} loading="lazy" className="aspect-video w-full object-cover" />
+                        <div className="flex items-center justify-between px-2 py-1 text-[10px]">
+                          <span className="font-mono text-muted">{frame.label}</span>
+                          <button
+                            type="button"
+                            onClick={() => void saveImageAsset(frame.url, `${video.id}-${frame.label.toLowerCase().replace(/\W+/g, "")}.jpg`)}
+                            className="text-accent hover:underline cursor-pointer"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             ) : null}

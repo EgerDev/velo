@@ -1,9 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  AUDIO_MASTERING_PRESETS,
   AUDIO_PROFILES,
   buildAudioArgs,
   estimateOutputBytes,
+  formatAudioCliPreview,
   getAudioProfile,
   isLoudnessTarget,
   LOUDNESS_TARGETS,
@@ -126,6 +128,86 @@ describe("buildAudioArgs", () => {
 
   it("requires input and output names", () => {
     assert.throws(() => buildAudioArgs({ profileId: "flac", inputName: "", outputName: "o.flac" }), TypeError);
+  });
+
+  it("supports trim, fades, tempo, voice clarity, silence trim, mono, sample rate, and full ID3 tags", () => {
+    const args = buildAudioArgs({
+      profileId: "mp3_192",
+      inputName: "in.m4a",
+      outputName: "out.mp3",
+      loudnessLufs: -16,
+      metadata: {
+        title: "Episode 1",
+        artist: "Host",
+        album: "Season 2",
+        date: "2026",
+        track: "1",
+        genre: "Podcast",
+        comment: "https://youtu.be/abc",
+      },
+      processing: {
+        trimStartSec: 10,
+        trimEndSec: 130,
+        fadeInSec: 2,
+        fadeOutSec: 3,
+        tempo: 1.25,
+        voiceClarity: true,
+        trimSilence: true,
+        mono: true,
+        sampleRate: 44100,
+      },
+    });
+    assert.equal(argAfter(args, "-ss"), "10");
+    assert.equal(argAfter(args, "-to"), "130");
+    assert.equal(argAfter(args, "-ac"), "1");
+    assert.equal(argAfter(args, "-ar"), "44100");
+    const af = argAfter(args, "-af") ?? "";
+    assert.ok(af.includes("silenceremove"));
+    assert.ok(af.includes("highpass=f=80"));
+    assert.ok(af.includes("atempo=1.25"));
+    assert.ok(af.includes("afade=t=in:st=0:d=2"));
+    assert.ok(af.includes("afade=t=out:st=93:d=3"));
+    assert.ok(af.includes("loudnorm=I=-16"));
+    assert.ok(args.includes("album=Season 2"));
+    assert.ok(args.includes("genre=Podcast"));
+  });
+
+  it("offers ALAC, OGG Vorbis, and MP3 192 profiles", () => {
+    assert.equal(getAudioProfile("alac").lossless, true);
+    assert.equal(getAudioProfile("alac").ext, "m4a");
+    assert.equal(getAudioProfile("ogg_q6").ext, "ogg");
+    assert.equal(getAudioProfile("mp3_192").ext, "mp3");
+  });
+
+  it("supports pitch shift, bass/treble EQ, night compressor, peak limiter, composer tag, and CLI preview", () => {
+    const args = buildAudioArgs({
+      profileId: "mp3_320",
+      inputName: "in.m4a",
+      outputName: "out.mp3",
+      metadata: { composer: "Composer X" },
+      processing: {
+        pitchSemitones: 2,
+        bassDb: 4,
+        trebleDb: -2,
+        nightCompressor: true,
+        peakNormalize: true,
+      },
+    });
+    const af = argAfter(args, "-af") ?? "";
+    assert.ok(af.includes("bass=g=4"));
+    assert.ok(af.includes("treble=g=-2"));
+    assert.ok(af.includes("asetrate="));
+    assert.ok(af.includes("alimiter=limit=0.891"));
+    assert.ok(args.includes("composer=Composer X"));
+    assert.ok(AUDIO_MASTERING_PRESETS.length >= 5);
+
+    const cli = formatAudioCliPreview({
+      profileId: "mp3_320",
+      inputName: "input.m4a",
+      outputName: "my song.mp3",
+    });
+    assert.ok(cli.startsWith("ffmpeg "));
+    assert.ok(cli.includes('"my song.mp3"'));
   });
 });
 

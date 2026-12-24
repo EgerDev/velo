@@ -3,7 +3,7 @@ import { useEffect } from "react";
 export type ShortcutHandlers = {
   onFocusSearch?: () => void;
   onDownload?: () => void;
-  onSwitchMode?: (mode: "single" | "bulk" | "transcript") => void;
+  onSwitchMode?: (mode: "single" | "bulk" | "transcript" | "watch") => void;
   onSelectTab?: (tab: "video" | "audio" | "transcript") => void;
   onToggleHelp?: () => void;
   onClear?: () => void;
@@ -75,6 +75,11 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers, enabled = true)
       if (e.key === "3") {
         e.preventDefault();
         handlers.onSwitchMode?.("transcript");
+        return;
+      }
+      if (e.key === "4") {
+        e.preventDefault();
+        handlers.onSwitchMode?.("watch");
         return;
       }
 

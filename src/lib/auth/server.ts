@@ -14,13 +14,13 @@
  * Tri-mode:
  *   - Deployed: the deployer injects a per-app `GROK_AUTH_*` + `BETTER_AUTH_URL`
  *     + `DATABASE_URL`, so real federated auth is persisted in Postgres.
- *   - Sandbox live preview: no injection -> falls back to the shared **preview
- *     client** (`./preview`) and derives the preview's `https://*.grok-sandbox.com`
+ *   - Sandbox live preview: inject the shared **preview
+ *     client** (`./preview`) and derive the preview's `https://*.grok-sandbox.com`
  *     origin from the request, so real sign-in works (no demo users). Sessions
  *     and identities persist in the embedded PGLite DB (same DB as app data);
  *     the process restart wipes both. Live-preview iframe clients use a bearer
  *     token (partitioned cookies) — see `client.ts`.
- *   - Off (`VITE_AUTH_ENABLED=false`, the shipped default): no providers;
+ *   - Off (`VITE_AUTH_ENABLED=false`): no providers;
  *     `requireUserId` resolves a dev user with no database configured, and
  *     throws fail-closed once `DATABASE_URL` is set (see `verify.server.ts`).
  *
@@ -89,7 +89,7 @@ const grokIssuer = env("GROK_AUTH_ISSUER") ?? GROK_ISSUER_DEFAULT;
 const grokClientId = injectedClientId ?? (usePreviewClient ? PREVIEW_CLIENT_ID : undefined);
 const grokClientSecret = injectedClientSecret ?? (usePreviewClient ? PREVIEW_CLIENT_SECRET : undefined);
 
-const federatedAuthConfigured = federatedOAuthConfigured({ grokClientId, grokClientSecret });
+export const federatedAuthConfigured = !authDisabled && federatedOAuthConfigured({ grokClientId, grokClientSecret });
 
 /** True when any real sign-in method (federated or local password) is active. */
 export const authConfigured = appAuthConfigured({
@@ -174,7 +174,7 @@ export const SESSION_TOKEN_COOKIE = "__Host-grok-auth.session_token";
 
 // Built separately so the `betterAuth({...})` call stays easy to edit without
 // breaking brackets (models often trip on the conditional plugin spread).
-const grokOAuthPlugin = !authDisabled && federatedAuthConfigured
+const grokOAuthPlugin = federatedAuthConfigured
   ? genericOAuth({
       config: GROK_PROVIDERS.map(({ providerId, idp }) => ({
         providerId,

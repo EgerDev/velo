@@ -12,8 +12,11 @@ import { fileBasename } from "./safe-filename.ts";
 export type AudioProfileId =
   | "mp3_320"
   | "mp3_v0"
+  | "mp3_192"
   | "m4a_256"
   | "opus_192"
+  | "ogg_q6"
+  | "alac"
   | "flac"
   | "wav24"
   | "copy";
@@ -62,6 +65,18 @@ export const AUDIO_PROFILES: AudioProfile[] = [
     approxBytesPerSec: 30_600,
   },
   {
+    id: "mp3_192",
+    label: "MP3 192",
+    description: "192 kbps MP3 — lean size for podcasts & lectures",
+    ext: "mp3",
+    mime: "audio/mpeg",
+    codecArgs: ["-c:a", "libmp3lame", "-b:a", "192k"],
+    lossless: false,
+    canFilter: true,
+    supportsCoverArt: true,
+    approxBytesPerSec: 24_000,
+  },
+  {
     id: "m4a_256",
     label: "AAC 256",
     description: "256 kbps M4A — Apple and mobile native",
@@ -84,6 +99,30 @@ export const AUDIO_PROFILES: AudioProfile[] = [
     canFilter: true,
     supportsCoverArt: false,
     approxBytesPerSec: 24_000,
+  },
+  {
+    id: "ogg_q6",
+    label: "OGG Vorbis",
+    description: "Q6 ~192 kbps OGG — open format for games & Linux",
+    ext: "ogg",
+    mime: "audio/ogg",
+    codecArgs: ["-c:a", "libvorbis", "-q:a", "6"],
+    lossless: false,
+    canFilter: true,
+    supportsCoverArt: false,
+    approxBytesPerSec: 24_000,
+  },
+  {
+    id: "alac",
+    label: "ALAC (Apple)",
+    description: "Apple Lossless M4A — lossless for Apple Music & iOS",
+    ext: "m4a",
+    mime: "audio/mp4",
+    codecArgs: ["-c:a", "alac"],
+    lossless: true,
+    canFilter: true,
+    supportsCoverArt: true,
+    approxBytesPerSec: 96_000,
   },
   {
     id: "flac",
@@ -178,9 +217,101 @@ export function outputFilename(title: string, profile: AudioProfile, sourceExt: 
 export type AudioMetadata = {
   title?: string | null;
   artist?: string | null;
+  album?: string | null;
+  date?: string | null;
+  track?: string | null;
+  genre?: string | null;
+  composer?: string | null;
   /** Free-form; lands in the comment tag. */
   comment?: string | null;
 };
+
+export type AudioSampleRate = 44100 | 48000 | null;
+
+export type AudioProcessingOptions = {
+  /** Optional local trim start in seconds. */
+  trimStartSec?: number | null;
+  /** Optional local trim end in seconds. */
+  trimEndSec?: number | null;
+  /** Fade-in duration in seconds (0 = off). */
+  fadeInSec?: number | null;
+  /** Fade-out duration in seconds (0 = off). Requires durationSec or trimEndSec. */
+  fadeOutSec?: number | null;
+  /** Source duration in seconds (used to position fade-out accurately). */
+  durationSec?: number | null;
+  /** Playback tempo multiplier between 0.5 and 2.0 (1 = normal). */
+  tempo?: number | null;
+  /** Independent pitch shift in semitones (-6 to +6, 0 = off). */
+  pitchSemitones?: number | null;
+  /** Low-shelf bass boost/cut in dB (-12 to +12, 0 = off). */
+  bassDb?: number | null;
+  /** High-shelf treble boost/cut in dB (-12 to +12, 0 = off). */
+  trebleDb?: number | null;
+  /** Dynamic range compressor for late-night listening. */
+  nightCompressor?: boolean;
+  /** True-peak limiter at -1 dBTP. */
+  peakNormalize?: boolean;
+  /** Podcast/voice enhancer: highpass 80 Hz + lowpass 12 kHz + gentle compression. */
+  voiceClarity?: boolean;
+  /** Trim leading silence below -45 dB. */
+  trimSilence?: boolean;
+  /** Downmix to mono (1 channel) — cuts spoken-word size roughly in half. */
+  mono?: boolean;
+  /** Optional output sample rate (44100 or 48000 Hz). */
+  sampleRate?: AudioSampleRate;
+};
+
+export type AudioMasteringPreset = {
+  id: string;
+  label: string;
+  description: string;
+  profileId: AudioProfileId;
+  loudnessLufs: number | null;
+  processing: Partial<AudioProcessingOptions>;
+};
+
+export const AUDIO_MASTERING_PRESETS: AudioMasteringPreset[] = [
+  {
+    id: "podcast",
+    label: "Podcast Ready",
+    description: "-16 LUFS, voice clarity, mono & trim silence",
+    profileId: "mp3_192",
+    loudnessLufs: -16,
+    processing: { voiceClarity: true, trimSilence: true, mono: true, tempo: 1, pitchSemitones: 0, bassDb: 0, trebleDb: 2 },
+  },
+  {
+    id: "music",
+    label: "Music Master",
+    description: "MP3 320, -14 LUFS & -1 dBTP limiter",
+    profileId: "mp3_320",
+    loudnessLufs: -14,
+    processing: { voiceClarity: false, mono: false, peakNormalize: true, bassDb: 1, trebleDb: 1, tempo: 1, pitchSemitones: 0 },
+  },
+  {
+    id: "night",
+    label: "Night Listening",
+    description: "Warmth + dynamic compressor to tame loud spikes",
+    profileId: "m4a_256",
+    loudnessLufs: -16,
+    processing: { nightCompressor: true, bassDb: 2, trebleDb: -2, voiceClarity: false, mono: false },
+  },
+  {
+    id: "study",
+    label: "Study 1.25×",
+    description: "1.25× speed + voice clarity for lectures",
+    profileId: "opus_192",
+    loudnessLufs: -16,
+    processing: { tempo: 1.25, voiceClarity: true, mono: true, trimSilence: true },
+  },
+  {
+    id: "ringtone",
+    label: "30s Ringtone",
+    description: "First 30s AAC with 1s fade in/out",
+    profileId: "m4a_256",
+    loudnessLufs: -14,
+    processing: { trimStartSec: 0, trimEndSec: 30, fadeInSec: 1, fadeOutSec: 1, peakNormalize: true },
+  },
+];
 
 export type BuildAudioArgsOptions = {
   profileId: AudioProfileId;
@@ -191,14 +322,15 @@ export type BuildAudioArgsOptions = {
   /** Filename of a cover image already written into the ffmpeg FS. */
   coverName?: string | null;
   metadata?: AudioMetadata;
+  processing?: AudioProcessingOptions;
 };
 
 /**
  * Build the ffmpeg argv for one audio conversion.
  *
  * Two rules are load-bearing and enforced here rather than at the call site:
- * a stream copy cannot be filtered (so a loudness target is dropped for
- * `copy`), and cover art is only mapped for containers that carry it.
+ * a stream copy cannot be filtered (so loudness/EQ/tempo/fade/mono/sample-rate
+ * are dropped for `copy`), and cover art is only mapped for containers that carry it.
  */
 export function buildAudioArgs(options: BuildAudioArgsOptions): string[] {
   const profile = getAudioProfile(options.profileId);
@@ -209,11 +341,22 @@ export function buildAudioArgs(options: BuildAudioArgsOptions): string[] {
   if (lufs != null && !isLoudnessTarget(lufs)) {
     throw new TypeError(`Unsupported loudness target: ${lufs}`);
   }
-  // A filter graph forces a decode/encode; `-c:a copy` cannot honour one.
-  const applyLoudness = lufs != null && profile.canFilter;
+  const proc = options.processing ?? {};
+  const trimStart =
+    typeof proc.trimStartSec === "number" && Number.isFinite(proc.trimStartSec) && proc.trimStartSec > 0
+      ? Math.floor(proc.trimStartSec)
+      : null;
+  const trimEnd =
+    typeof proc.trimEndSec === "number" && Number.isFinite(proc.trimEndSec) && proc.trimEndSec > (trimStart ?? 0)
+      ? Math.floor(proc.trimEndSec)
+      : null;
+
   const withCover = Boolean(options.coverName) && profile.supportsCoverArt;
 
-  const args = ["-i", inputName];
+  const args: string[] = [];
+  if (trimStart != null) args.push("-ss", String(trimStart));
+  if (trimEnd != null) args.push("-to", String(trimEnd));
+  args.push("-i", inputName);
   if (withCover) args.push("-i", options.coverName as string);
 
   if (withCover) {
@@ -223,13 +366,86 @@ export function buildAudioArgs(options: BuildAudioArgsOptions): string[] {
     args.push("-map", "0:a", "-vn");
   }
 
-  if (applyLoudness) args.push("-af", loudnormFilter(lufs as number));
+  // A filter graph forces a decode/encode; `-c:a copy` cannot honour one.
+  if (profile.canFilter) {
+    const filters: string[] = [];
+    if (proc.trimSilence) {
+      filters.push("silenceremove=start_periods=1:start_threshold=-45dB:detection=peak");
+    }
+    if (proc.voiceClarity) {
+      filters.push("highpass=f=80", "lowpass=f=12000", "acompressor=threshold=-18dB:ratio=3:attack=5:release=100");
+    }
+    const bassDb = typeof proc.bassDb === "number" && Number.isFinite(proc.bassDb) ? Math.max(-12, Math.min(12, Math.round(proc.bassDb))) : 0;
+    if (bassDb !== 0) {
+      filters.push(`bass=g=${bassDb}:f=100:w=0.6`);
+    }
+    const trebleDb = typeof proc.trebleDb === "number" && Number.isFinite(proc.trebleDb) ? Math.max(-12, Math.min(12, Math.round(proc.trebleDb))) : 0;
+    if (trebleDb !== 0) {
+      filters.push(`treble=g=${trebleDb}:f=4000:w=0.6`);
+    }
+    if (proc.nightCompressor) {
+      filters.push("acompressor=threshold=-22dB:ratio=4:attack=10:release=180:makeup=3");
+    }
+    const pitch = typeof proc.pitchSemitones === "number" && Number.isFinite(proc.pitchSemitones)
+      ? Math.max(-6, Math.min(6, Math.round(proc.pitchSemitones)))
+      : 0;
+    const tempo = typeof proc.tempo === "number" && Number.isFinite(proc.tempo) ? proc.tempo : 1;
+    if (pitch !== 0) {
+      const pitchFactor = Math.pow(2, pitch / 12);
+      const baseRate = proc.sampleRate ?? 48000;
+      const shiftedRate = Math.round(baseRate * pitchFactor);
+      const compensatedTempo = Math.max(0.5, Math.min(2, Math.round((tempo / pitchFactor) * 1000) / 1000));
+      filters.push(`asetrate=${shiftedRate}`, `aresample=${baseRate}`);
+      if (Math.abs(compensatedTempo - 1) >= 0.01) {
+        filters.push(`atempo=${compensatedTempo}`);
+      }
+    } else if (Math.abs(tempo - 1) >= 0.01) {
+      const clamped = Math.max(0.5, Math.min(2, Math.round(tempo * 100) / 100));
+      filters.push(`atempo=${clamped}`);
+    }
+    const fadeIn = typeof proc.fadeInSec === "number" && Number.isFinite(proc.fadeInSec) && proc.fadeInSec > 0 ? proc.fadeInSec : 0;
+    if (fadeIn > 0) {
+      filters.push(`afade=t=in:st=0:d=${Math.min(30, fadeIn)}`);
+    }
+    const fadeOut = typeof proc.fadeOutSec === "number" && Number.isFinite(proc.fadeOutSec) && proc.fadeOutSec > 0 ? proc.fadeOutSec : 0;
+    if (fadeOut > 0) {
+      const span =
+        trimEnd != null
+          ? trimEnd - (trimStart ?? 0)
+          : typeof proc.durationSec === "number" && proc.durationSec > 0
+            ? Math.max(0, proc.durationSec - (trimStart ?? 0))
+            : null;
+      if (span != null && span > fadeOut) {
+        const effTempo = Math.abs(tempo - 1) >= 0.01 ? Math.max(0.5, Math.min(2, tempo)) : 1;
+        const scaledSpan = span / effTempo;
+        const st = Math.max(0, Math.round((scaledSpan - fadeOut) * 100) / 100);
+        filters.push(`afade=t=out:st=${st}:d=${Math.min(30, fadeOut)}`);
+      }
+    }
+    if (lufs != null) {
+      filters.push(loudnormFilter(lufs));
+    }
+    if (proc.peakNormalize) {
+      filters.push("alimiter=limit=0.891:attack=5:release=50");
+    }
+    if (filters.length > 0) args.push("-af", filters.join(","));
+    if (proc.mono) args.push("-ac", "1");
+    if (proc.sampleRate === 44100 || proc.sampleRate === 48000) {
+      args.push("-ar", String(proc.sampleRate));
+    }
+  }
+
   args.push(...profile.codecArgs);
 
   const meta = options.metadata ?? {};
   for (const [key, value] of [
     ["title", meta.title],
     ["artist", meta.artist],
+    ["album", meta.album],
+    ["date", meta.date],
+    ["track", meta.track],
+    ["genre", meta.genre],
+    ["composer", meta.composer],
     ["comment", meta.comment],
   ] as const) {
     if (value) args.push("-metadata", `${key}=${value}`);
@@ -256,6 +472,14 @@ export function estimateOutputBytes(
   if (profile.approxBytesPerSec == null) return sourceBytes ?? null;
   if (durationSec == null || !Number.isFinite(durationSec) || durationSec <= 0) return null;
   return Math.round(durationSec * profile.approxBytesPerSec);
+}
+
+/** Format a copy-ready local CLI ffmpeg command preview for Audio Studio. */
+export function formatAudioCliPreview(options: BuildAudioArgsOptions): string {
+  const args = buildAudioArgs(options).map((a) =>
+    /[\s"'$`\\]/.test(a) ? `"${a.replace(/(["\\$`])/g, "\\$1")}"` : a,
+  );
+  return `ffmpeg ${args.join(" ")}`;
 }
 
 /** Profiles whose output would exceed this are worth a heads-up in the UI. */

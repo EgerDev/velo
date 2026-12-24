@@ -62,3 +62,36 @@ test("collection downloads use numbered default names unless the user customized
   assert.equal(effectiveOutputTemplate(DEFAULT_OUTPUT_TEMPLATE, null), DEFAULT_OUTPUT_TEMPLATE);
   assert.equal(effectiveOutputTemplate("{author} - {title}.{ext}", 7), "{author} - {title}.{ext}");
 });
+
+test("date and year tokens render cleanly and validate", () => {
+  assert.equal(validateOutputTemplate("{date} - {year} - {month} - {channel_id} - {title}.{ext}"), null);
+  assert.equal(
+    renderOutputTemplate("{date} - {year} - {month} - {channel_id} - {title}.{ext}", {
+      ...context,
+      date: "2026-04-15",
+      channelId: "UC12345",
+    }),
+    "2026-04-15 - 2026 - 2026-04 - UC12345 - AB Test.mp4",
+  );
+});
+
+test("ascii-slug and windows-strict sanitization modes normalize filenames safely", () => {
+  assert.equal(
+    renderOutputTemplate("{title}.{ext}", {
+      ...context,
+      index: null,
+      title: "Café & Résumé: Part 1!",
+      sanitizationMode: "ascii-slug",
+    }),
+    "Cafe-Resume-Part-1.mp4",
+  );
+  assert.equal(
+    renderOutputTemplate("{title}.{ext}", {
+      ...context,
+      index: null,
+      title: "CON",
+      sanitizationMode: "windows-strict",
+    }),
+    "CON_file.mp4",
+  );
+});

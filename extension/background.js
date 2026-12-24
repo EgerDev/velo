@@ -8,8 +8,6 @@ const DEFAULT_SETTINGS = {
 
 // 1. Initialize on Install / Startup
 chrome.runtime.onInstalled.addListener(async () => {
-  console.log("[Velo] Service Worker installed.");
-  
   // Set default settings if not present
   const stored = await chrome.storage.sync.get(["settings"]);
   if (!stored.settings) {
@@ -356,6 +354,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 });
 
 function notifyUser(title, message) {
-  // Try notification or fallback to console
-  console.log(`[Velo Notification] ${title}: ${message}`);
+  // Surface feedback without requesting notification permissions.
+  void chrome.action.setTitle({ title: `${title} — ${message}` });
 }

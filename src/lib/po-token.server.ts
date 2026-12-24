@@ -24,6 +24,7 @@ export type PoTokenInfo = {
   error: string | null;
 };
 
+// Public web client constant, also in github.com/LuanRT/BgUtils/blob/main/examples/index.ts.
 const REQUEST_KEY = "O43z0dpjhgX20SCx4KAo";
 const TOKEN_TTL_MS = 6 * 60 * 60 * 1000;
 // Cold-start fallbacks are the weaker degraded token, so they only get a

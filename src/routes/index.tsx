@@ -23,6 +23,7 @@ import {
   type ArchivePostprocessOptions,
 } from "@/lib/archive-postprocess";
 import { audioTracksFromFormats, trackSelectionForDownload } from "@/lib/audio-tracks";
+import { pickSmartPreset, usePreferencesStore } from "@/lib/preferences-store";
 
 export const Route = createFileRoute("/")({ component: Home });
 
@@ -45,6 +46,7 @@ function Home() {
   const modeTabs = signedIn ? MODE_TABS : MODE_TABS.filter((tab) => tab.mode !== "tools");
   const activeMode: ViewMode = viewMode === "tools" && !signedIn ? "single" : viewMode;
   const [sessionReveal, setSessionReveal] = useState(0);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [batchIds, setBatchIds] = useState<string[]>([]);
   const wantedPresetRef = useRef<string | null>(null);
   const autoDownloadRef = useRef(false);
@@ -141,7 +143,12 @@ function Home() {
       }
     },
     onSwitchMode: (mode) => setViewMode(mode),
+    onToggleHelp: () => setShortcutsOpen((open) => !open),
     onClear: () => {
+      if (shortcutsOpen) {
+        setShortcutsOpen(false);
+        return;
+      }
       if (video || results) {
         setVideo(null);
         setResults(null);
@@ -155,7 +162,15 @@ function Home() {
 
   function applyVideo(result: ResolvedVideo, preferredItag?: number) {
     setVideo(result);
-    setArchiveOptions(defaultArchivePostprocessOptions(result.captions));
+    const prefs = usePreferencesStore.getState();
+    const baseArchive = defaultArchivePostprocessOptions(result.captions);
+    setArchiveOptions({
+      ...baseArchive,
+      embedMetadata: prefs.defaultEmbedMetadata || baseArchive.embedMetadata,
+      embedChapters: prefs.defaultEmbedChapters || baseArchive.embedChapters,
+      embedThumbnail: prefs.defaultEmbedThumbnail || baseArchive.embedThumbnail,
+      removeSponsorblock: prefs.defaultRemoveSponsorblock || baseArchive.removeSponsorblock,
+    });
     setAudioTrackKey(null);
     const wanted = wantedPresetRef.current;
     const preferred =
@@ -165,6 +180,7 @@ function Home() {
         : undefined) ??
       (wanted === "audio" ? result.presets.find((p) => p.kind === "audio") : undefined) ??
       (wanted ? result.presets.find((p) => p.id === wanted) : undefined) ??
+      pickSmartPreset(result.presets, prefs) ??
       pickBestPreset(result.presets);
     setPresetId(preferred?.id ?? null);
     setOffer(null);
@@ -245,6 +261,18 @@ function Home() {
     document.getElementById("session")?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
 
+  const queueIdsIntoBulk = (videoIds: string[]) => {
+    const clean = videoIds.filter(Boolean);
+    if (!clean.length) return;
+    setBatchIds(clean);
+    setViewMode("bulk");
+  };
+
+  const openInTranscript = (videoUrl: string) => {
+    updateUrl(videoUrl);
+    setViewMode("transcript");
+  };
+
   return (
     <HomeLayout
       downloading={downloading}
@@ -255,9 +283,18 @@ function Home() {
       modeTabs={modeTabs}
       toolsBehind={toolsBehind}
       sessionReveal={sessionReveal}
+      shortcutsOpen={shortcutsOpen}
+      onOpenShortcuts={() => setShortcutsOpen(true)}
+      onCloseShortcuts={() => setShortcutsOpen(false)}
       searchInputRef={searchInputRef}
       onOpenHistory={(item) => void openHistory(item)}
       onRedownloadHistory={(item) => void redownloadHistory(item)}
+      onQueueIds={queueIdsIntoBulk}
+      onDropSingleUrl={(droppedUrl) => {
+        updateUrl(droppedUrl);
+        setViewMode("single");
+        void lookup(droppedUrl);
+      }}
       onMode={setViewMode}
       onReviewSession={reviewSession}
     >
@@ -275,6 +312,7 @@ function Home() {
             setViewMode("single");
             void lookup(singleUrl);
           }}
+          onQueueIds={queueIdsIntoBulk}
           onToolsStatus={(check) => setToolsBehind(anyBehind(check.rows))}
         />
       ) : (
@@ -315,6 +353,8 @@ function Home() {
           }}
           onCloseOffer={() => setOffer(null)}
           onFallback={setFallbackPrompt}
+          onQueueIds={queueIdsIntoBulk}
+          onOpenTranscript={openInTranscript}
         />
       )}
     </HomeLayout>

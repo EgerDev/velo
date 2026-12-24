@@ -48,19 +48,26 @@ export async function processBulkItem(opts: {
       title = v.title;
       author = v.author ?? author;
       const targetPreset =
-        v.presets.find((p) => p.id === item.preset || (item.preset === "audio" && p.kind === "audio")) ??
-        pickBestPreset(v.presets);
+        v.presets.find(
+          (p) =>
+            p.id === item.preset ||
+            (item.preset === "4k" && (p.id === "2160p" || (p.height != null && p.height >= 2160))) ||
+            (item.preset === "audio" && p.kind === "audio"),
+        ) ?? pickBestPreset(v.presets);
       targetPresetItag = targetPreset?.itag ?? 137;
       targetAudioItag = targetPreset?.audioItag;
       ext = targetPreset?.ext ?? "mp4";
       isAudio = targetPreset?.kind === "audio";
     }
-    const filename = renderOutputTemplate(opts.outputTemplate ?? DEFAULT_OUTPUT_TEMPLATE, {
-      title: title || `video-${item.id}`,
-      id: item.id,
-      author,
-      ext,
-      preset: item.preset,
+    const custom = item.customFilename?.trim();
+    const filename = custom
+      ? `${custom.replace(/[/\\?%*:|"<>]/g, "_").replace(/\.[a-z0-9]{1,5}$/i, "")}.${ext}`
+      : renderOutputTemplate(opts.outputTemplate ?? DEFAULT_OUTPUT_TEMPLATE, {
+          title: title || `video-${item.id}`,
+          id: item.id,
+          author,
+          ext,
+          preset: item.preset,
       index: item.collectionIndex ?? null,
       playlist: item.collectionTitle ?? null,
     });

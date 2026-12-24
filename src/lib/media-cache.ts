@@ -256,6 +256,59 @@ export async function listCachedKeys(): Promise<string[]> {
   }
 }
 
+export type CachedMediaSummary = {
+  key: string;
+  videoId: string;
+  itag: number;
+  filename: string;
+  size: number;
+  savedAt: number;
+};
+
+export async function listCachedMediaSummaries(): Promise<CachedMediaSummary[]> {
+  if (typeof indexedDB === "undefined") return [];
+  const scope = mediaCacheScope();
+  try {
+    const db = await openDb();
+    try {
+      const all = await tx<CachedMedia[]>(db, "readonly", (store) => store.getAll());
+      const rows: CachedMediaSummary[] = [];
+      for (const row of all) {
+        if (scope !== mediaCacheScope()) return [];
+        if (!row?.key || !ownsRow(row, scope.owner)) continue;
+        if (!isUsableCachedBlob(row.blob)) continue;
+        rows.push({
+          key: String(row.key),
+          videoId: row.videoId,
+          itag: row.itag,
+          filename: row.filename || `${row.videoId}.${row.itag}`,
+          size: row.blob.size,
+          savedAt: row.savedAt,
+        });
+      }
+      return rows.sort((a, b) => b.savedAt - a.savedAt);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+}
+
+export async function removeCachedKey(key: string): Promise<void> {
+  if (typeof indexedDB === "undefined" || !key) return;
+  try {
+    const db = await openDb();
+    try {
+      await tx(db, "readwrite", (store) => store.delete(key));
+    } finally {
+      db.close();
+    }
+  } catch {
+    return;
+  }
+}
+
 export async function removeCachedMedia(videoId: string, itag?: number): Promise<void> {
   if (typeof indexedDB === "undefined") return;
   const owner = mediaCacheOwner();

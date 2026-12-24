@@ -4,9 +4,15 @@ import {
   addDownloadArchiveEntry,
   createEmptyDownloadArchive,
   downloadArchiveKey,
+  exportArchiveAsCsv,
+  exportArchiveAsJson,
+  exportArchiveAsYtdlpText,
   hasDownloadArchiveEntry,
+  importUrlsIntoArchive,
+  importYtdlpArchiveText,
   parseDownloadArchive,
   readDownloadArchive,
+  removeDownloadArchiveEntry,
   serializeDownloadArchive,
   writeDownloadArchive,
 } from "./download-archive.ts";
@@ -81,4 +87,35 @@ test("archive storage is isolated per owner", () => {
   assert.equal(hasDownloadArchiveEntry(readDownloadArchive("u:alice", storage), "jNQXAC9IVRw", "1080p"), true);
   assert.equal(hasDownloadArchiveEntry(readDownloadArchive("u:bob", storage), "jNQXAC9IVRw", "1080p"), false);
   assert.equal(hasDownloadArchiveEntry(readDownloadArchive("guest", storage), "jNQXAC9IVRw", "1080p"), false);
+});
+
+test("archive entries can be removed and round-tripped through yt-dlp archive text", () => {
+  let archive = createEmptyDownloadArchive();
+  const imp = importYtdlpArchiveText(archive, "# comment\nyoutube jNQXAC9IVRw\naqz-KE-bpKQ\ninvalid");
+  assert.equal(imp.added, 2);
+  archive = imp.archive;
+  const exported = exportArchiveAsYtdlpText(archive);
+  assert.ok(exported.includes("youtube jNQXAC9IVRw"));
+  assert.ok(exported.includes("youtube aqz-KE-bpKQ"));
+
+  const removed = removeDownloadArchiveEntry(archive, "jNQXAC9IVRw:1080p");
+  assert.equal(hasDownloadArchiveEntry(removed, "jNQXAC9IVRw", "1080p"), false);
+  assert.equal(hasDownloadArchiveEntry(removed, "aqz-KE-bpKQ", "1080p"), true);
+});
+
+test("importUrlsIntoArchive pre-seeds URLs and exports CSV & JSON cleanly", () => {
+  const seeded = importUrlsIntoArchive(
+    createEmptyDownloadArchive(),
+    "Watch https://youtu.be/jNQXAC9IVRw and https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+    "audio",
+  );
+  assert.equal(seeded.added, 2);
+  assert.equal(hasDownloadArchiveEntry(seeded.archive, "jNQXAC9IVRw", "audio"), true);
+
+  const csv = exportArchiveAsCsv(seeded.archive);
+  assert.ok(csv.startsWith("video_id,preset,title,filename,downloaded_at\n"));
+  assert.ok(csv.includes("jNQXAC9IVRw,audio"));
+
+  const json = JSON.parse(exportArchiveAsJson(seeded.archive));
+  assert.equal(json.count, 2);
 });

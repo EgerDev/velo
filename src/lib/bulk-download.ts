@@ -9,7 +9,7 @@
 import { parseVideoId, parsePlaylistId, youtubeWatchUrl } from "./youtube.ts";
 import { channelRefKey, channelRefUrl, parseChannelInput } from "./youtube-channel.ts";
 
-export type BulkQualityPreset = "1080p" | "720p" | "360p" | "audio" | "transcript";
+export type BulkQualityPreset = "4k" | "1080p" | "720p" | "360p" | "audio" | "transcript";
 
 export type BulkItemStatus =
   | "pending"
@@ -45,6 +45,8 @@ export type BulkItem = {
   selected?: boolean;
   /** Explicit user override for one archived copy; archive skips still win without it. */
   forceRedownload?: boolean;
+  /** Optional per-item custom filename stem override (replaces template when set). */
+  customFilename?: string | null;
   skipReason?: "manual" | "archive" | "picker" | null;
 };
 
@@ -163,7 +165,7 @@ export function createBulkItems(
   }));
 }
 
-const VALID_PRESETS: BulkQualityPreset[] = ["1080p", "720p", "360p", "audio", "transcript"];
+const VALID_PRESETS: BulkQualityPreset[] = ["4k", "1080p", "720p", "360p", "audio", "transcript"];
 
 function coercePreset(value: unknown, fallback: BulkQualityPreset): BulkQualityPreset {
   return typeof value === "string" && (VALID_PRESETS as string[]).includes(value)
@@ -254,15 +256,17 @@ export function exportYtdlpBatchScript(items: BulkItem[]): string {
   for (let i = 0; i < activeItems.length; i++) {
     const item = activeItems[i];
     const formatFlag =
-      item.preset === "1080p"
-        ? '-f "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best" --merge-output-format mp4'
-        : item.preset === "720p"
-          ? '-f "bestvideo[height<=720]+bestaudio/best[height<=720]/best" --merge-output-format mp4'
-          : item.preset === "audio"
-            ? '-f "bestaudio/best" -x --audio-format m4a'
-            : item.preset === "transcript"
-              ? "--write-subs --write-auto-subs --sub-lang en --skip-download"
-              : "-f best";
+      item.preset === "4k"
+        ? '-f "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best" --merge-output-format mp4'
+        : item.preset === "1080p"
+          ? '-f "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best" --merge-output-format mp4'
+          : item.preset === "720p"
+            ? '-f "bestvideo[height<=720]+bestaudio/best[height<=720]/best" --merge-output-format mp4'
+            : item.preset === "audio"
+              ? '-f "bestaudio/best" -x --audio-format m4a'
+              : item.preset === "transcript"
+                ? "--write-subs --write-auto-subs --sub-lang en --skip-download"
+                : "-f best";
 
     lines.push(`echo "[${i + 1}/${activeItems.length}] Processing ${item.id}..."`);
     lines.push(

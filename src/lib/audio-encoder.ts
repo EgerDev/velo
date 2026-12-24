@@ -3,6 +3,7 @@ import {
   getAudioProfile,
   outputFilename,
   type AudioMetadata,
+  type AudioProcessingOptions,
   type AudioProfileId,
 } from "@/lib/audio-profiles";
 
@@ -34,6 +35,7 @@ export type EncodeAudioOptions = {
   loudnessLufs?: number | null;
   title: string;
   metadata?: AudioMetadata;
+  processing?: AudioProcessingOptions;
   /** Optional cover image; ignored for containers that can't carry one. */
   cover?: Blob | null;
   onProgress?: (progress: EncodeProgress) => void;
@@ -153,6 +155,7 @@ export async function encodeAudio(options: EncodeAudioOptions): Promise<EncodedA
         loudnessLufs: options.loudnessLufs ?? null,
         coverName,
         metadata: options.metadata,
+        processing: options.processing,
       });
 
       lastLog = "";

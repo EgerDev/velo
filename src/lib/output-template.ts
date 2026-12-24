@@ -3,17 +3,50 @@ import { fileBasename, stripUnsafeFilenameChars } from "./safe-filename.ts";
 export const DEFAULT_OUTPUT_TEMPLATE = "{title}.{ext}";
 export const OUTPUT_TEMPLATE_MAX_LENGTH = 160;
 
+export type OutputTemplatePreset = {
+  id: string;
+  label: string;
+  template: string;
+};
+
+export const OUTPUT_TEMPLATE_PRESETS: OutputTemplatePreset[] = [
+  { id: "default", label: "Title", template: "{title}.{ext}" },
+  { id: "indexed", label: "01 - Title", template: "{index} - {title}.{ext}" },
+  { id: "author", label: "Channel - Title", template: "{author} - {title}.{ext}" },
+  { id: "dated", label: "Date - Title [ID]", template: "{date} - {title} [{id}].{ext}" },
+  { id: "archive", label: "Playlist - 01 - Title [ID]", template: "{playlist} - {index} - {title} [{id}].{ext}" },
+];
+
+export type FilenameSanitizationMode = "standard" | "ascii-slug" | "windows-strict";
+
 export type OutputTemplateContext = {
   title?: string | null;
   id: string;
   author?: string | null;
+  channelId?: string | null;
   ext: string;
   preset?: string | null;
   index?: number | null;
   playlist?: string | null;
+  /** Optional ISO YYYY-MM-DD date override (defaults to today's UTC date). */
+  date?: string | null;
+  sanitizationMode?: FilenameSanitizationMode;
 };
 
-const TOKENS = new Set(["title", "id", "author", "uploader", "preset", "index", "playlist", "ext"]);
+const TOKENS = new Set([
+  "title",
+  "id",
+  "author",
+  "uploader",
+  "channel_id",
+  "preset",
+  "index",
+  "playlist",
+  "date",
+  "year",
+  "month",
+  "ext",
+]);
 const TOKEN_RE = /\{([a-z][a-z0-9_]*)\}/g;
 const VALIDATION_TOKEN_RE = /\{([A-Za-z][A-Za-z0-9_]*)\}/g;
 
@@ -34,6 +67,8 @@ function tokenValue(name: string, context: OutputTemplateContext): string {
     case "author":
     case "uploader":
       return context.author?.trim() || "";
+    case "channel_id":
+      return context.channelId?.trim() || "";
     case "preset":
       return context.preset?.trim() || "";
     case "index":
@@ -42,6 +77,12 @@ function tokenValue(name: string, context: OutputTemplateContext): string {
         : "";
     case "playlist":
       return context.playlist?.trim() || "";
+    case "date":
+      return (context.date?.trim() || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    case "year":
+      return (context.date?.trim() || new Date().toISOString().slice(0, 10)).slice(0, 4);
+    case "month":
+      return (context.date?.trim() || new Date().toISOString().slice(0, 10)).slice(0, 7);
     case "ext":
       return context.ext;
     default:
@@ -88,6 +129,32 @@ export function effectiveOutputTemplate(template: string, collectionIndex?: numb
   return requested;
 }
 
+const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+function applySanitizationMode(filename: string, ext: string, mode: FilenameSanitizationMode | undefined): string {
+  if (!mode || mode === "standard") return filename;
+  const suffix = `.${ext}`;
+  const hasSuffix = filename.toLowerCase().endsWith(suffix);
+  const rawBase = hasSuffix ? filename.slice(0, -suffix.length) : filename;
+  let base = rawBase;
+  if (mode === "ascii-slug") {
+    base = rawBase
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^A-Za-z0-9._-]+/g, "-")
+      .replace(/-{2,}/g, "-")
+      .replace(/^[-._]+|[-._]+$/g, "") || "video";
+  } else if (mode === "windows-strict") {
+    base = rawBase
+      .replace(/[<>:"/\\|?*]/g, "_")
+      .replace(/\p{Cc}/gu, "_")
+      .replace(/[\s.]+$/g, "")
+      .trim() || "video";
+    if (WINDOWS_RESERVED_RE.test(base)) base = `${base}_file`;
+  }
+  return hasSuffix ? `${base}${suffix}` : base;
+}
+
 export function renderOutputTemplate(template: string, context: OutputTemplateContext): string {
   const requested = effectiveOutputTemplate(template, context.index);
   const usable = validateOutputTemplate(requested) ? DEFAULT_OUTPUT_TEMPLATE : requested;
@@ -99,5 +166,6 @@ export function renderOutputTemplate(template: string, context: OutputTemplateCo
     filename = `${filename}${suffix}`;
   }
   filename = fileBasename(filename, `${context.id}.${ext}`, 1000);
+  filename = applySanitizationMode(filename, ext, context.sanitizationMode);
   return truncatePreservingExtension(filename, ext);
 }
