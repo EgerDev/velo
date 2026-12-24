@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { PGlite } from "@electric-sql/pglite";
+import { freshTestDatabase } from "../../scripts/pglite-test-db.mjs";
 import { test, type TestContext } from "node:test";
 import { PrioritySchema, ProxyIdSchema, type SafeProxyView } from "./proxy-operations.ts";
 import { abortProxyValidationRun, createDatabaseRunStore, runAllProxyChecks, type ProxyRunStore } from "./proxy-run-service.server.ts";
@@ -86,16 +85,13 @@ const validate = async () => healthy;
 async function databaseFixture(context: TestContext, names = ["a", "b", "c"]) {
   const key = process.env.VELO_VAULT_KEY;
   process.env.VELO_VAULT_KEY = "proxy-run-test-key";
-  const database = new PGlite();
-  context.after(async () => {
+  context.after(() => {
     if (key === undefined) delete process.env.VELO_VAULT_KEY;
     else process.env.VELO_VAULT_KEY = key;
-    await database.close();
   });
-  for (const file of ["0004_user_proxies.sql", "0005_proxy_operations.sql"]) {
-    await database.exec(await readFile(new URL(`../../migrations/${file}`, import.meta.url), "utf8"));
-  }
+  const database = await freshTestDatabase(["0004_user_proxies.sql", "0005_proxy_operations.sql"]);
   const repository = createUserProxyRepository(database);
+  repository.invalidateListCache(); // keyed by handle, and the handle is shared between tests
   for (const name of names) await repository.add(`http://${name}.example:80`);
   return { database, repository, routes: await repository.list(), runs: createDatabaseRunStore(database, repository) };
 }
