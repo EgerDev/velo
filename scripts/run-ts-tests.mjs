@@ -38,8 +38,9 @@ export async function discoverTypeScriptTests(root = process.cwd()) {
   return collected.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
 }
 
-export async function runTypeScriptTests(root = process.cwd()) {
-  const tests = await discoverTypeScriptTests(root);
+/** Runs `files` when given, otherwise every test under src/. */
+export async function runTypeScriptTests(root = process.cwd(), files = []) {
+  const tests = files.length > 0 ? files : await discoverTypeScriptTests(root);
   if (tests.length === 0) throw new TypeScriptTestDiscoveryError(root);
 
   return new Promise((resolve, reject) => {
@@ -61,7 +62,7 @@ export async function runTypeScriptTests(root = process.cwd()) {
 
 async function main() {
   try {
-    process.exitCode = await runTypeScriptTests();
+    process.exitCode = await runTypeScriptTests(process.cwd(), process.argv.slice(2));
   } catch (error) {
     if (error instanceof Error) console.error(error.message);
     else console.error("TypeScript test runner failed with a non-Error value");

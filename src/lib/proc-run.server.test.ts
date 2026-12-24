@@ -22,11 +22,13 @@ test("a silent process still dies at idleMs (a stalled transfer)", async () => {
 
 test("a stall kill takes the whole process group, not just the parent", { skip: process.platform === "win32" && "process groups are POSIX" }, async () => {
   // The parent spawns a long-lived grandchild (like yt-dlp forking ffmpeg) and goes silent.
-  const script = "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:'ignore'}).unref();console.log(process.pid);setTimeout(()=>{},30000)";
+  // It reports the grandchild's pid: scanning `ps` for a matching command line
+  // also finds other checkouts running this same test.
+  const script = "const c=require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:'ignore'});c.unref();console.error(c.pid);setTimeout(()=>{},30000)";
   const result = await run(node, ["-e", script], 500);
   assert.equal(result.timedOut, true);
   await new Promise((r) => setTimeout(r, 300));
-  const { execSync } = await import("node:child_process");
-  const survivors = execSync("ps -eo args").toString().split("\n").filter((l) => l.includes("setTimeout(()=>{},30000)") && !l.includes("spawn(")).length;
-  assert.equal(survivors, 0);
+  const grandchild = Number(result.stderr.trim());
+  assert.ok(grandchild > 0, `no pid reported: ${result.stderr}`);
+  assert.throws(() => process.kill(grandchild, 0), { code: "ESRCH" });
 });
