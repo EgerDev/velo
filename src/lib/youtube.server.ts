@@ -1,5 +1,4 @@
 import type {
-  CaptionTrack,
   ResolvedVideo,
   SearchHit,
   PlaylistResult,
@@ -10,9 +9,17 @@ import {
   detectShort,
   parsePlaylistId,
   parseVideoId,
+  publishedAtFromInfo,
   youtubeWatchUrl,
 } from "@/lib/youtube";
-import { getClient, getPlayableInfo, type PlayableInfo } from "@/lib/youtube-client.server";
+import { getClient, getPlayableInfo, type InnertubeClient, type PlayableInfo } from "@/lib/youtube-client.server";
+import type { MetadataSessionOptions } from "@/lib/ytdlp-auth";
+import { channelRefUrl, parseChannelInput, type ChannelRef } from "@/lib/youtube-channel";
+import {
+  collectContinuationItems,
+  normalizeCollectionLimit,
+  parseTotalItems,
+} from "@/lib/playlist-pagination";
 import { collectCaptions, collectTranslationLanguages } from "@/lib/youtube-captions.server";
 import { toFormat, uniqueFormats, toSearchHit, uniqueHits, pickThumbnail, type RawFormat } from "@/lib/youtube-map.server";
 
@@ -26,16 +33,19 @@ export {
 } from "@/lib/youtube-stream.server";
 export type { PlaybackFile } from "@/lib/youtube-stream.server";
 
-export async function resolveYoutubeVideo(input: string): Promise<ResolvedVideo> {
+export async function resolveYoutubeVideo(
+  input: string,
+  options?: { enrich?: boolean; session?: MetadataSessionOptions },
+): Promise<ResolvedVideo> {
   const id = parseVideoId(input);
   if (!id) {
     throw new Error("Paste a valid YouTube link or 11-character video ID.");
   }
 
-  const yt = await getClient();
+  const yt = await getClient(options?.session);
   let info: PlayableInfo;
   try {
-    info = await getPlayableInfo(yt, id);
+    info = await getPlayableInfo(yt, id, options?.session);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Could not reach YouTube.";
     throw new Error(message.replace(/^InnertubeError:\s*/i, ""));
@@ -62,11 +72,24 @@ export async function resolveYoutubeVideo(input: string): Promise<ResolvedVideo>
     raw.map((f) => toFormat(f as unknown as RawFormat)).filter((f): f is VideoFormat => f !== null),
   );
   const has1080 = formats.some((item) => (item.height ?? 0) >= 1080);
-  if (!has1080) {
+  const { hasMultipleAudioTracks, mergeTrackFormatIds } = await import("@/lib/audio-tracks");
+  const multiTrack = hasMultipleAudioTracks(formats);
+  // A bulk lookup is one metadata token for many ids. Starting yt-dlp per id
+  // would turn that token into a process fan-out. Single resolve still enriches.
+  // Multi-track videos always enrich: the exact yt-dlp format ids are the only
+  // way to download the audio track the user picks, and they are enumeration
+  // metadata that does not depend on the caller's session.
+  if (options?.enrich !== false && (multiTrack || (!has1080 && !options?.session))) {
     try {
       const { listYtdlpFormats } = await import("@/lib/ytdlp.server");
       const extra = await listYtdlpFormats(id);
-      if (extra.length) formats.push(...extra);
+      if (extra.length) {
+        if (multiTrack) {
+          const withIds = mergeTrackFormatIds(formats, extra);
+          formats.splice(0, formats.length, ...withIds);
+        }
+        if (!has1080 && !options?.session) formats.push(...extra);
+      }
     } catch {
       /* keep Innertube list */
     }
@@ -80,10 +103,7 @@ export async function resolveYoutubeVideo(input: string): Promise<ResolvedVideo>
 
   const title = basic.title?.trim() || "YouTube video";
   const author = basic.author?.trim() || basic.channel?.name?.trim() || "Unknown channel";
-  const publishedAt =
-    basic.start_timestamp instanceof Date && !Number.isNaN(basic.start_timestamp.getTime())
-      ? basic.start_timestamp.toISOString()
-      : null;
+  const publishedAt = publishedAtFromInfo(basic);
 
   const flags = basic as Record<string, unknown>;
   const isShort =
@@ -115,6 +135,7 @@ export async function resolveYoutubeVideo(input: string): Promise<ResolvedVideo>
 
 export async function resolveBulkMetadata(
   ids: string[],
+  session?: MetadataSessionOptions,
 ): Promise<Array<{ id: string; ok: boolean; video?: ResolvedVideo; error?: string }>> {
   const results: Array<{ id: string; ok: boolean; video?: ResolvedVideo; error?: string }> = [];
   const chunkSize = 3;
@@ -122,7 +143,7 @@ export async function resolveBulkMetadata(
     const chunk = ids.slice(i, i + chunkSize);
     const chunkPromises = chunk.map(async (id) => {
       try {
-        const video = await resolveYoutubeVideo(id);
+        const video = await resolveYoutubeVideo(id, { enrich: false, session });
         return { id, ok: true, video };
       } catch (err) {
         return {
@@ -141,11 +162,14 @@ export async function resolveBulkMetadata(
   return results;
 }
 
-export async function searchYoutubeVideos(query: string): Promise<SearchHit[]> {
+export async function searchYoutubeVideos(
+  query: string,
+  session?: MetadataSessionOptions,
+): Promise<SearchHit[]> {
   const trimmed = query.trim();
   if (!trimmed) throw new Error("Type something to search.");
   try {
-    const yt = await getClient();
+    const yt = await getClient(session);
     const results = await yt.search(trimmed, { type: "video" });
     const hits = uniqueHits(
       [...(results?.videos || [])]
@@ -159,31 +183,129 @@ export async function searchYoutubeVideos(query: string): Promise<SearchHit[]> {
   }
 }
 
-export async function resolveYoutubePlaylist(input: string): Promise<PlaylistResult> {
+type ContinuationPage = {
+  items?: readonly unknown[];
+  videos?: readonly unknown[];
+  has_continuation: boolean;
+  getContinuation: () => Promise<ContinuationPage>;
+};
+
+function searchHitsOn(page: ContinuationPage): SearchHit[] {
+  const source = page.items ?? page.videos ?? [];
+  return [...source]
+    .map((item) => toSearchHit(item))
+    .filter((item): item is SearchHit => item !== null);
+}
+
+async function collectCollectionItems(firstPage: ContinuationPage, limit: number) {
+  return collectContinuationItems<ContinuationPage, SearchHit>({
+    firstPage,
+    limit,
+    readItems: searchHitsOn,
+    keyOf: (item) => item.id,
+    hasContinuation: (page) => page.has_continuation,
+    getContinuation: (page) => page.getContinuation(),
+    stopOnContinuationError: true,
+  });
+}
+
+function totalText(raw: string | null | undefined): string | null {
+  const text = raw?.trim();
+  return text && text !== "N/A" ? text : null;
+}
+
+export async function resolveYoutubePlaylist(
+  input: string,
+  session?: MetadataSessionOptions,
+  limitInput?: number,
+): Promise<PlaylistResult> {
   const id = parsePlaylistId(input);
   if (!id) throw new Error("That doesn’t look like a playlist link.");
+  if ((id === "WL" || id === "LL") && !session?.cookie) {
+    throw new Error("Import your YouTube session cookies to open Watch Later or Liked videos.");
+  }
+  const limit = normalizeCollectionLimit(limitInput);
   try {
-    const yt = await getClient();
+    const yt = await getClient(session);
     const playlist = await yt.getPlaylist(id);
-    const items = uniqueHits(
-      [...(playlist?.items || [])]
-        .map((item) => toSearchHit(item))
-        .filter((item): item is SearchHit => item !== null),
-    );
-    if (!items.length) {
+    const collected = await collectCollectionItems(playlist, limit);
+    if (!collected.items.length) {
       throw new Error("This playlist is empty or isn’t available.");
     }
     const info = playlist.info;
+    const total = totalText(info?.total_items);
     return {
       id,
-      title: info?.title?.trim() || "Playlist",
+      title: info?.title?.trim() || (id === "WL" ? "Watch Later" : id === "LL" ? "Liked videos" : "Playlist"),
       author: info?.author?.name?.trim() || "YouTube",
-      thumbnail: info?.thumbnails?.[0]?.url ?? items[0]?.thumbnail ?? null,
-      total: info?.total_items || null,
-      items: items.slice(0, 50),
+      thumbnail: info?.thumbnails?.[0]?.url ?? collected.items[0]?.thumbnail ?? null,
+      total,
+      totalItems: parseTotalItems(total),
+      truncated: collected.truncated,
+      items: collected.items,
     };
   } catch (err) {
     const msg = (err instanceof Error ? err.message : String(err)).replace(/^InnertubeError:\s*/i, "");
     throw new Error(msg || "Could not load playlist information.");
+  }
+}
+
+async function resolveChannelBrowseId(yt: InnertubeClient, ref: Exclude<ChannelRef, { channelId: string }>): Promise<string> {
+  const endpoint = await yt.resolveURL(channelRefUrl(ref));
+  const browseId = (endpoint.payload as { browseId?: unknown } | undefined)?.browseId;
+  if (typeof browseId !== "string" || !browseId.trim()) {
+    throw new Error("Could not resolve that channel URL.");
+  }
+  return browseId;
+}
+
+function channelThumbnail(channel: {
+  metadata?: {
+    avatar?: { url: string; width?: number }[];
+    thumbnail?: { url: string; width?: number }[];
+  };
+}, fallback: string | undefined): string | null {
+  const thumbs = channel.metadata?.avatar ?? channel.metadata?.thumbnail;
+  if (thumbs?.length) return pickThumbnail(thumbs, "channel");
+  return fallback ?? null;
+}
+
+export async function resolveYoutubeChannel(
+  input: string,
+  session?: MetadataSessionOptions,
+  limitInput?: number,
+): Promise<PlaylistResult> {
+  const ref = parseChannelInput(input);
+  if (!ref) throw new Error("That doesn’t look like a channel link.");
+  const limit = normalizeCollectionLimit(limitInput);
+  try {
+    const yt = await getClient(session);
+    const browseId = "channelId" in ref ? ref.channelId : await resolveChannelBrowseId(yt, ref);
+    let channel = await yt.getChannel(browseId);
+    // Tab navigation responses can omit the channel header/metadata even though
+    // they contain the video grid, so capture identity before opening Videos.
+    const rootTitle = channel.metadata.title?.trim() || null;
+    const rootThumbnail = channelThumbnail(channel, undefined);
+    if (channel.has_videos) {
+      channel = await channel.getVideos();
+    }
+    const collected = await collectCollectionItems(channel, limit);
+    if (!collected.items.length) {
+      throw new Error("This channel has no public uploads to queue.");
+    }
+    const title = channel.metadata.title?.trim() || rootTitle || "Channel uploads";
+    return {
+      id: browseId,
+      title,
+      author: "Channel uploads",
+      thumbnail: channelThumbnail(channel, rootThumbnail ?? collected.items[0]?.thumbnail),
+      total: null,
+      totalItems: null,
+      truncated: collected.truncated,
+      items: collected.items,
+    };
+  } catch (err) {
+    const msg = (err instanceof Error ? err.message : String(err)).replace(/^InnertubeError:\s*/i, "");
+    throw new Error(msg || "Could not load channel uploads.");
   }
 }

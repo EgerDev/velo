@@ -7,7 +7,7 @@ import { HomeModes } from "@/components/home-modes";
 import { HomeSingle, type FallbackPrompt } from "@/components/home-single";
 import { parseVideoId, pickBestPreset, type ResolvedVideo, type VideoPreset } from "@/lib/youtube";
 import { type DownloadProgress, type OfferedFile } from "@/lib/download-client";
-import { useHistoryHydrated, useHistoryStore, type HistoryItem } from "@/lib/history-store";
+import { accountOwnerId, useHistoryHydrated, useHistoryStore, type HistoryItem } from "@/lib/history-store";
 import { useAccountScope } from "@/lib/use-account-scope";
 import { MODE_TABS } from "@/components/mode-tabs";
 import { anyBehind } from "@/lib/tool-versions";
@@ -15,6 +15,15 @@ import { useToolsBadge } from "@/lib/use-tools-badge";
 import { useKeyboardShortcuts } from "@/lib/use-keyboard-shortcuts";
 import { mapExtensionPreset, readDraftUrl, useDraftUrl, writeDraftUrl, type ResultsView } from "@/lib/home-draft";
 import { lookupVideo, redownloadHistoryItem, runHomeDownload } from "@/lib/home-actions";
+import { deepLinkFromSearchParams } from "@/lib/share-target";
+import {
+  archiveOptionsForPresetKind,
+  defaultArchivePostprocessOptions,
+  normalizeArchivePostprocess,
+  type ArchivePostprocessOptions,
+} from "@/lib/archive-postprocess";
+import { audioTracksFromFormats, trackSelectionForDownload } from "@/lib/audio-tracks";
+import { pickSmartPreset, usePreferencesStore } from "@/lib/preferences-store";
 
 export const Route = createFileRoute("/")({ component: Home });
 
@@ -25,6 +34,8 @@ function Home() {
   const [video, setVideo] = useState<ResolvedVideo | null>(null);
   const [results, setResults] = useState<ResultsView | null>(null);
   const [presetId, setPresetId] = useState<string | null>(null);
+  const [archiveOptions, setArchiveOptions] = useState<ArchivePostprocessOptions>(() => defaultArchivePostprocessOptions());
+  const [audioTrackKey, setAudioTrackKey] = useState<string | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
@@ -35,6 +46,7 @@ function Home() {
   const modeTabs = signedIn ? MODE_TABS : MODE_TABS.filter((tab) => tab.mode !== "tools");
   const activeMode: ViewMode = viewMode === "tools" && !signedIn ? "single" : viewMode;
   const [sessionReveal, setSessionReveal] = useState(0);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [batchIds, setBatchIds] = useState<string[]>([]);
   const wantedPresetRef = useRef<string | null>(null);
   const autoDownloadRef = useRef(false);
@@ -71,7 +83,7 @@ function Home() {
       if (params.get("lang")) preferredLangRef.current = params.get("lang");
       if (params.get("auto") === "1") autoDownloadRef.current = true;
 
-      const deepLink = params.get("v") || params.get("url") || params.get("q");
+      const deepLink = deepLinkFromSearchParams(params);
       if (deepLink && !urlRef.current) {
         updateUrl(deepLink);
         void lookup(deepLink);
@@ -98,6 +110,22 @@ function Home() {
     return video.presets.find((p) => p.id === presetId) ?? pickBestPreset(video.presets) ?? video.presets[0] ?? null;
   }, [video, presetId]);
 
+  const effectiveArchiveOptions = useMemo(() => {
+    const normalized = normalizeArchivePostprocess(archiveOptions);
+    return archiveOptionsForPresetKind(normalized, selected?.kind ?? "av");
+  }, [archiveOptions, selected?.kind]);
+
+  const audioTracks = useMemo(() => audioTracksFromFormats(video?.formats ?? []), [video]);
+  const selectedAudioTrack = useMemo(() => {
+    if (!audioTracks.length) return null;
+    return (
+      audioTracks.find((track) => track.key === audioTrackKey) ??
+      audioTracks.find((track) => track.role === "original") ??
+      audioTracks[0] ??
+      null
+    );
+  }, [audioTracks, audioTrackKey]);
+
   useEffect(() => {
     if (!autoDownloadRef.current || !video || !selected || downloading) return;
     autoDownloadRef.current = false;
@@ -115,7 +143,12 @@ function Home() {
       }
     },
     onSwitchMode: (mode) => setViewMode(mode),
+    onToggleHelp: () => setShortcutsOpen((open) => !open),
     onClear: () => {
+      if (shortcutsOpen) {
+        setShortcutsOpen(false);
+        return;
+      }
       if (video || results) {
         setVideo(null);
         setResults(null);
@@ -129,6 +162,16 @@ function Home() {
 
   function applyVideo(result: ResolvedVideo, preferredItag?: number) {
     setVideo(result);
+    const prefs = usePreferencesStore.getState();
+    const baseArchive = defaultArchivePostprocessOptions(result.captions);
+    setArchiveOptions({
+      ...baseArchive,
+      embedMetadata: prefs.defaultEmbedMetadata || baseArchive.embedMetadata,
+      embedChapters: prefs.defaultEmbedChapters || baseArchive.embedChapters,
+      embedThumbnail: prefs.defaultEmbedThumbnail || baseArchive.embedThumbnail,
+      removeSponsorblock: prefs.defaultRemoveSponsorblock || baseArchive.removeSponsorblock,
+    });
+    setAudioTrackKey(null);
     const wanted = wantedPresetRef.current;
     const preferred =
       (preferredItag != null
@@ -137,6 +180,7 @@ function Home() {
         : undefined) ??
       (wanted === "audio" ? result.presets.find((p) => p.kind === "audio") : undefined) ??
       (wanted ? result.presets.find((p) => p.id === wanted) : undefined) ??
+      pickSmartPreset(result.presets, prefs) ??
       pickBestPreset(result.presets);
     setPresetId(preferred?.id ?? null);
     setOffer(null);
@@ -146,6 +190,7 @@ function Home() {
   async function lookup(raw?: string) {
     await lookupVideo({
       raw,
+      signedIn,
       urlRef,
       statusRef,
       requestRef,
@@ -162,12 +207,25 @@ function Home() {
   }
 
   const [fallbackPrompt, setFallbackPrompt] = useState<FallbackPrompt | null>(null);
+  const visibleFallback = !isPending && fallbackPrompt?.scope.owner === accountOwnerId(user?.id)
+    && !fallbackPrompt.scope.signal.aborted ? fallbackPrompt : null;
 
-  async function runDownload(target: ResolvedVideo, preset: VideoPreset, usedFallback = false, pending?: Parameters<typeof runHomeDownload>[0]["pending"]) {
+  async function runDownload(
+    target: ResolvedVideo,
+    preset: VideoPreset,
+    usedFallback = false,
+    pending?: Parameters<typeof runHomeDownload>[0]["pending"],
+    clip?: Parameters<typeof runHomeDownload>[0]["clip"],
+    postprocess: ArchivePostprocessOptions = effectiveArchiveOptions,
+    audioTrack = selectedAudioTrack ? trackSelectionForDownload(selectedAudioTrack) : null,
+  ) {
     await runHomeDownload({
       target,
       preset,
       usedFallback,
+      clip,
+      postprocess,
+      audioTrack,
       pending,
       isPending,
       signedIn,
@@ -188,6 +246,7 @@ function Home() {
   async function redownloadHistory(item: HistoryItem) {
     await redownloadHistoryItem({
       item,
+      signedIn,
       abortRef,
       updateUrl,
       applyVideo,
@@ -202,6 +261,18 @@ function Home() {
     document.getElementById("session")?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
 
+  const queueIdsIntoBulk = (videoIds: string[]) => {
+    const clean = videoIds.filter(Boolean);
+    if (!clean.length) return;
+    setBatchIds(clean);
+    setViewMode("bulk");
+  };
+
+  const openInTranscript = (videoUrl: string) => {
+    updateUrl(videoUrl);
+    setViewMode("transcript");
+  };
+
   return (
     <HomeLayout
       downloading={downloading}
@@ -212,9 +283,18 @@ function Home() {
       modeTabs={modeTabs}
       toolsBehind={toolsBehind}
       sessionReveal={sessionReveal}
+      shortcutsOpen={shortcutsOpen}
+      onOpenShortcuts={() => setShortcutsOpen(true)}
+      onCloseShortcuts={() => setShortcutsOpen(false)}
       searchInputRef={searchInputRef}
       onOpenHistory={(item) => void openHistory(item)}
       onRedownloadHistory={(item) => void redownloadHistory(item)}
+      onQueueIds={queueIdsIntoBulk}
+      onDropSingleUrl={(droppedUrl) => {
+        updateUrl(droppedUrl);
+        setViewMode("single");
+        void lookup(droppedUrl);
+      }}
       onMode={setViewMode}
       onReviewSession={reviewSession}
     >
@@ -225,11 +305,14 @@ function Home() {
           preferredLang={preferredLangRef.current}
           batchIds={batchIds}
           signedIn={signedIn}
+          accountScopeReady={!isPending}
+          expectedOwnerId={accountOwnerId(user?.id)}
           onOpenVideo={(singleUrl) => {
             updateUrl(singleUrl);
             setViewMode("single");
             void lookup(singleUrl);
           }}
+          onQueueIds={queueIdsIntoBulk}
           onToolsStatus={(check) => setToolsBehind(anyBehind(check.rows))}
         />
       ) : (
@@ -239,13 +322,19 @@ function Home() {
           status={status}
           error={error}
           isPending={isPending}
+          signedIn={signedIn}
           video={video}
           selected={selected}
           downloading={downloading}
           progress={progress}
           offer={offer}
           results={results}
-          fallbackPrompt={fallbackPrompt}
+          fallbackPrompt={visibleFallback}
+          archiveOptions={archiveOptions}
+          onArchiveOptions={setArchiveOptions}
+          audioTracks={audioTracks}
+          audioTrackKey={audioTrackKey ?? selectedAudioTrack?.key ?? null}
+          onAudioTrackKey={setAudioTrackKey}
           onUrl={updateUrl}
           onLookup={(raw) => void lookup(raw)}
           onClearError={() => {
@@ -253,7 +342,9 @@ function Home() {
             setStatus("idle");
             updateUrl("");
           }}
-          onDownload={(target, preset, usedFallback) => void runDownload(target, preset, usedFallback)}
+          onDownload={(target, preset, usedFallback, postprocess) =>
+            void runDownload(target, preset, usedFallback, undefined, undefined, postprocess)}
+          onDownloadClip={(target, preset, range) => void runDownload(target, preset, false, undefined, range)}
           onSelectPreset={setPresetId}
           onResetVideo={() => {
             setVideo(null);
@@ -262,6 +353,8 @@ function Home() {
           }}
           onCloseOffer={() => setOffer(null)}
           onFallback={setFallbackPrompt}
+          onQueueIds={queueIdsIntoBulk}
+          onOpenTranscript={openInTranscript}
         />
       )}
     </HomeLayout>

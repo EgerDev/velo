@@ -105,8 +105,27 @@ type CacheRow = FileHit & { key: string; at: number };
 const cacheIndex: CacheRow[] = [];
 const coalesced = new Map<string, Promise<FileHit>>();
 
-function cacheKey(id: string, itag: number): string {
-  return `${id}.${itag}`;
+function cacheKey(id: string, itag: number, variant = ""): string {
+  return variant ? `${id}.${itag}.${variant}` : `${id}.${itag}`;
+}
+
+async function peekZip(path: string): Promise<boolean> {
+  try {
+    const fh = await open(path, "r");
+    try {
+      const buf = Buffer.alloc(4);
+      const { bytesRead } = await fh.read(buf, 0, 4, 0);
+      return bytesRead === 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+function isZipName(name: string): boolean {
+  return name.toLowerCase().endsWith(".zip");
 }
 
 async function peekMedia(path: string): Promise<boolean> {
@@ -160,8 +179,8 @@ function dropCacheRow(row: CacheRow): CacheRow | null {
   return cacheIndex.splice(idx, 1)[0] ?? null;
 }
 
-export async function muxCacheGet(id: string, itag: number): Promise<FileHit | null> {
-  const key = cacheKey(id, itag);
+export async function muxCacheGet(id: string, itag: number, variant = ""): Promise<FileHit | null> {
+  const key = cacheKey(id, itag, variant);
   const row = cacheIndex.find((item) => item.key === key);
   if (!row) return null;
   if (Date.now() - row.at > CACHE_TTL_MS) {
@@ -174,7 +193,7 @@ export async function muxCacheGet(id: string, itag: number): Promise<FileHit | n
     if (info.size < 2048) return null;
     row.size = info.size;
     row.at = Date.now();
-    if (!(await peekMedia(row.path))) return null;
+    if (!(isZipName(row.filename) ? await peekZip(row.path) : await peekMedia(row.path))) return null;
     return { path: row.path, filename: row.filename, size: info.size };
   } catch {
     const dropped = dropCacheRow(row);
@@ -198,13 +217,14 @@ export async function muxCachePut(
   itag: number,
   srcPath: string,
   filename: string,
+  variant = "",
 ): Promise<FileHit> {
   await ensureMuxCacheDir();
   const info = await stat(srcPath);
   // Drop our own previous row BEFORE evicting: re-saving an already-cached
   // video is a replacement, and counting it as an insert evicted an unrelated
   // video that then had to be re-muxed from scratch.
-  const key = cacheKey(id, itag);
+  const key = cacheKey(id, itag, variant);
   const prev = cacheIndex.find((item) => item.key === key);
   if (prev) {
     cacheIndex.splice(cacheIndex.indexOf(prev), 1);
@@ -237,7 +257,7 @@ export async function looksLikeMediaFile(path: string): Promise<boolean> {
   try {
     const info = await stat(path);
     if (info.size < 2048) return false;
-    return peekMedia(path);
+    return isZipName(path) ? peekZip(path) : peekMedia(path);
   } catch {
     return false;
   }
@@ -249,6 +269,7 @@ const MEDIA_MIME: Record<string, string> = {
   mkv: "video/x-matroska",
   m4a: "audio/mp4",
   mp3: "audio/mpeg",
+  zip: "application/zip",
 };
 
 export function mediaFileResponse(

@@ -8,16 +8,12 @@
  * they can name — creating the account if it doesn't exist — and redeeming it
  * deletes that account's other sessions on the way in.
  *
- * Nothing here can prove someone owns an address without sending mail to it, so
- * the flow is only open where it is both needed and contained:
- *
- *   VELO_SIGNIN_LINK=false        off everywhere, no exceptions.
- *   VELO_SIGNIN_LINK_EMAILS=a,b   only these addresses, in any environment.
- *   VELO_SIGNIN_LINK=true         any address — explicit operator opt-in.
- *   (unset)                       only when federated sign-in is unconfigured,
- *                                 i.e. local dev where the link is the only way
- *                                 in. Once OAuth works this side door adds
- *                                 nothing but risk, so it closes itself.
+ * Nothing here can prove someone owns an address without sending mail to it.
+ * The copy-paste flow stays off whenever a shared database, federated sign-in,
+ * or a production process is in play — `VELO_SIGNIN_LINK=true` and an allowlist
+ * do not reopen it, because the token still comes back to the caller.
+ * It stays available only for local development with no shared database and
+ * no federated sign-in, unless `VELO_SIGNIN_LINK=false`.
  *
  * Keep this module free of node/server imports: it is reached from the login
  * route, so it has to survive the client bundle.
@@ -30,10 +26,10 @@ export type SignInLinkConfig = {
   allowlist?: string | undefined;
   /** Whether federated (OAuth) sign-in is live — another way into the app. */
   authConfigured: boolean;
-  /** `NODE_ENV === "production"` on the server. Default-open only applies to
-   * non-production (local dev): a DEPLOYED app that never received the auth
-   * injections must not boot with the takeover primitive open. */
+  /** `NODE_ENV === "production"` on the server. */
   production?: boolean;
+  /** `DATABASE_URL` is set. A shared database must not accept copy-paste sessions. */
+  databaseConfigured?: boolean;
 };
 
 export type SignInLinkAvailability = {
@@ -63,12 +59,21 @@ export function parseEmailAllowlist(raw?: string): string[] {
 
 export function signInLinkAvailability(config: SignInLinkConfig): SignInLinkAvailability {
   const allowlist = parseEmailAllowlist(config.allowlist);
+  // Mail is never sent. A shared database, live OAuth, or production must not
+  // mint a session for an address the caller merely typed.
+  if (config.production || config.databaseConfigured || config.authConfigured) {
+    return { enabled: false, allowlist, reason: OFF_NO_EMAIL };
+  }
   const override = config.override?.trim().toLowerCase();
   if (override === "false") return { enabled: false, allowlist, reason: OFF_BY_OPERATOR };
-  if (allowlist.length > 0) return { enabled: true, allowlist, reason: "" };
-  if (override === "true") return { enabled: true, allowlist, reason: "" };
-  if (!config.authConfigured && !config.production) return { enabled: true, allowlist, reason: "" };
-  return { enabled: false, allowlist, reason: OFF_NO_EMAIL };
+  return { enabled: true, allowlist, reason: "" };
+}
+
+/** A verified account must not be replaced by a copy-paste token. */
+export function verifiedAccountLinkRefusal(emailVerified: boolean): string | null {
+  return emailVerified
+    ? "That account already has a verified sign-in. Use Google or a password."
+    : null;
 }
 
 /** The message to refuse this address with, or null when it may proceed. */

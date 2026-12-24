@@ -1,9 +1,6 @@
 {
-  "name": "app-builder-workspace",
+  "name": "velo",
   "private": true,
-  "sideEffects": [
-    "src/lib/ipv4-bind.server.ts"
-  ],
   "type": "module",
   "overrides": {
     "nf3": "0.3.17"
@@ -59,12 +56,13 @@
     "@tanstack/react-table": "^8.21.0",
     "@tanstack/react-virtual": "^3.14.13",
     "@tanstack/router-plugin": "^1.168.0",
-    "better-auth": "~1.6.30",
+    "better-auth": "~1.7.31",
     "bgutils-js": "^4.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
     "date-fns": "^4.0.0",
+    "fflate": "^0.8.4",
     "jose": "6.2.9",
     "jsdom": "^30.0.1",
     "kysely": "^0.28.5",
@@ -105,9 +103,9 @@
     "nitro": "3.0.260610-beta",
     "playwright": "^1.62.0",
     "prettier": "^3.4.0",
-    "react-scan": "^0.5.7",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.56.1",
     "vite": "^8.2.0"
-  }
+  },
+  "license": "MIT"
 }

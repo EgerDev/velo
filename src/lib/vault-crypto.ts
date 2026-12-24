@@ -105,8 +105,8 @@ const proxyKeyGlobal = globalThis as typeof globalThis & { __veloProxyKey__?: Bu
 export class ProxyVaultKeyError extends Error {
   readonly code = "stable_proxy_vault_key_required";
 
-  constructor() {
-    super("A stable proxy vault key is required in production.");
+  constructor(message = "A stable proxy vault key is required in production.") {
+    super(message);
     this.name = "ProxyVaultKeyError";
   }
 }
@@ -121,11 +121,21 @@ export class ProxySecretDecryptError extends Error {
 }
 
 function resolveProxyKey(): Buffer {
-  const secret = process.env.VELO_VAULT_KEY?.trim() || process.env.BETTER_AUTH_SECRET?.trim();
-  if (secret) return keyFromSecret(secret);
+  const vaultKey = process.env.VELO_VAULT_KEY?.trim();
+  if (vaultKey) return keyFromSecret(vaultKey);
+  // A shared database is read by other processes. BETTER_AUTH_SECRET and a
+  // process-local random key both make those rows unreadable after a restart
+  // or on the next worker, in every environment.
+  if (isSharedDatabase()) {
+    throw new ProxyVaultKeyError(
+      "VELO_VAULT_KEY is required whenever a shared database is configured. A stable proxy vault key must not be BETTER_AUTH_SECRET or a process-local secret.",
+    );
+  }
+  const authSecret = process.env.BETTER_AUTH_SECRET?.trim();
+  if (authSecret) return keyFromSecret(authSecret);
   if (process.env.NODE_ENV === "production") throw new ProxyVaultKeyError();
-  // The local database is process-scoped, so a process-scoped random key keeps
-  // preview credentials encrypted without introducing a workspace secret.
+  // The embedded database is process-scoped, so a process-scoped random key
+  // keeps preview credentials encrypted without introducing a workspace secret.
   proxyKeyGlobal.__veloProxyKey__ ??= randomBytes(32);
   return proxyKeyGlobal.__veloProxyKey__;
 }
@@ -173,18 +183,33 @@ export function encryptCookies(plaintext: string): string {
   return encryptWithKey(plaintext, resolveKey());
 }
 
+export type DecryptedCookies = {
+  plaintext: string;
+  /** `previous` means the caller should rewrite the row with the current key. */
+  key: "current" | "previous" | "legacy";
+};
+
 /**
- * Decrypt a stored vault value. Envelope rows are decrypted (throwing on a
- * wrong key or tampered data); legacy plaintext rows — anything without the
- * envelope prefix — are returned as-is. With no key configured a legacy row
- * still passes through, but an envelope throws.
+ * Decrypt a stored vault value. Envelope rows try the current key, then
+ * `VELO_VAULT_KEY_PREVIOUS` so a rotation can be rewritten on read. Legacy
+ * plaintext rows — anything without the envelope prefix — pass through.
+ * An envelope with neither key throws.
  */
+export function decryptCookiesDetailed(stored: string): DecryptedCookies {
+  if (!stored.startsWith(ENVELOPE_PREFIX)) return { plaintext: stored, key: "legacy" };
+  try {
+    return { plaintext: decryptWithKey(stored, resolveKey()), key: "current" };
+  } catch (error) {
+    if (error instanceof VaultKeyError) throw error;
+    const previous = process.env.VELO_VAULT_KEY_PREVIOUS?.trim();
+    if (!previous) throw error;
+    return { plaintext: decryptWithKey(stored, keyFromSecret(previous)), key: "previous" };
+  }
+}
+
+/** Decrypt a stored vault value. See `decryptCookiesDetailed` for rotation. */
 export function decryptCookies(stored: string): string {
-  if (!stored.startsWith(ENVELOPE_PREFIX)) return stored; // legacy plaintext row
-  // An envelope can never be a valid jar without its key: fail here instead of
-  // handing ciphertext to yt-dlp and surfacing an unrelated parse error. The
-  // key resolver's own fail-closed path also covers the embedded-store case.
-  return decryptWithKey(stored, resolveKey());
+  return decryptCookiesDetailed(stored).plaintext;
 }
 
 /**

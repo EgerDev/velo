@@ -1,4 +1,3 @@
-import "@/lib/ipv4-bind.server";
 import { createFileRoute } from "@tanstack/react-router";
 import { parseVideoId } from "@/lib/youtube";
 
@@ -6,6 +5,9 @@ export const Route = createFileRoute("/api/download")({
   server: {
     handlers: {
       GET: async ({ request }) => {
+        const { crossSiteResponse } = await import("@/lib/auth/isolation.server");
+        const crossSite = crossSiteResponse(request);
+        if (crossSite) return crossSite;
         const url = new URL(request.url);
         const idRaw = url.searchParams.get("id") ?? "";
         const itagRaw = url.searchParams.get("itag") ?? "";

@@ -456,7 +456,7 @@ export function CookieImport({
           {activeTab === "paste" && (
             <div className="space-y-3">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-muted">Paste your exported cookies</span>
+                <label htmlFor="exported-cookies" className="text-muted">Paste your exported cookies</label>
                 {detectedManualFormat ? (
                   <span className="rounded-full bg-accent/20 border border-accent/30 px-2 py-0.5 text-xs text-accent font-medium uppercase">
                     Format: {detectedManualFormat}
@@ -464,10 +464,11 @@ export function CookieImport({
                 ) : null}
               </div>
               <textarea
+                id="exported-cookies"
                 value={manualText}
                 onChange={(e) => setManualText(e.target.value)}
                 placeholder="Paste Netscape cookies.txt, Cookie-Editor JSON, DevTools table copy, or raw Cookie header here..."
-                className="w-full h-32 rounded-lg bg-surface border border-border p-3 text-xs font-mono text-fg placeholder:text-subtle/50 focus:outline-none focus:border-accent"
+                className="w-full h-32 rounded-lg bg-surface border border-border p-3 text-xs font-mono text-fg placeholder:text-subtle focus:outline-none focus:border-accent"
               />
               <Button
                 type="button"

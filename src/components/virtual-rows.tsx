@@ -15,7 +15,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 export function VirtualRows<T>(props: {
   items: readonly T[];
   className: string;
-  getKey: (item: T) => string | number;
+  getKey: (item: T, index: number) => string | number;
   estimateSize: number;
   gap: number;
   renderRow: (item: T, index: number) => ReactNode;
@@ -25,7 +25,7 @@ export function VirtualRows<T>(props: {
     count: props.items.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => props.estimateSize,
-    getItemKey: (index) => props.getKey(props.items[index]!),
+    getItemKey: (index) => props.getKey(props.items[index]!, index),
     gap: props.gap,
     overscan: 8,
   });

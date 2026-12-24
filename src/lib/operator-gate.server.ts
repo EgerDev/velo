@@ -48,9 +48,18 @@ export async function operatorGate(userId: string): Promise<OperatorGate> {
  */
 export async function proxyManagementGate(userId: string): Promise<OperatorGate> {
   const operator = await operatorGate(userId);
+  let clientIp: string | null = null;
+  if (!authConfigured) {
+    try {
+      clientIp = getRequestIP() ?? null;
+    } catch {
+      clientIp = null;
+    }
+  }
   const decision = proxyManagementDecision({
     authConfigured,
     databaseConfigured: Boolean(process.env.DATABASE_URL?.trim()),
+    clientIp,
     operator: operator.allowed
       ? { allowed: true }
       : { allowed: false, reason: operator.reason ?? "Not allowed." },

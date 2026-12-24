@@ -14,6 +14,7 @@ export type YtDlpJsonFormat = {
   protocol?: string;
   language?: string | null;
   format_note?: string;
+  language_preference?: number;
 };
 
 function ytdlpCodec(vcodec?: string, acodec?: string): string | null {
@@ -45,11 +46,21 @@ export function ytdlpJsonToFormats(formats: YtDlpJsonFormat[]): VideoFormat[] {
     // `matchAudioTrack`'s dub penalties inert, so a slightly higher-bitrate
     // auto-dub outranked the real audio.
     const note = (raw.format_note ?? "").toLowerCase();
+    const preference = raw.language_preference;
+    // Current yt-dlp marks roles in language_preference (10 original, -10
+    // descriptive) and notes like "English (US) original (default)"; older
+    // builds spelled out "Dubbed (auto)". A non-original spoken-language track
+    // is a dub even when nothing says so — that is what multi-track means.
+    const isDescriptive = note.includes("descriptive") || preference === -10;
+    const isOriginal =
+      note.includes("original") ||
+      preference === 10 ||
+      (!isDescriptive && !note.includes("dubbed") && preference !== -1 && preference !== 1);
     const isAutoDubbed = note.includes("dubbed (auto)");
-    const isDubbed = isAutoDubbed || note.includes("dubbed");
-    const isDescriptive = note.includes("descriptive");
+    const isDubbed = !isOriginal && !isDescriptive;
     out.push({
       itag,
+      formatId: String(raw.format_id ?? itag),
       kind,
       qualityLabel: height ? `${height}p` : hasAudio ? "Audio" : "Video",
       height,
@@ -69,7 +80,7 @@ export function ytdlpJsonToFormats(formats: YtDlpJsonFormat[]): VideoFormat[] {
       hasAudio,
       hasVideo,
       language: raw.language ?? null,
-      isOriginal: note.includes("original") || (!isDubbed && !isDescriptive),
+      isOriginal,
       isDubbed,
       isAutoDubbed,
       isDescriptive,
@@ -80,28 +91,28 @@ export function ytdlpJsonToFormats(formats: YtDlpJsonFormat[]): VideoFormat[] {
 }
 
 /**
- * Collapse multi-track variants that share one itag.
+ * Collapse exact duplicates of one track while keeping distinct tracks alive.
  *
- * yt-dlp distinguishes audio tracks as `140-0` / `140-1`, but the itag alone is
- * what ends up in a preset — so on a multi-language video two entries claimed
- * itag 140 and the one the download actually got was arbitrary. Keep the track
- * a bare itag will really resolve to: the original, then the highest bitrate.
+ * Multi-track videos enumerate variants as `140-0`, `140-1`, … — one per
+ * language/role — and those exact ids are the only way to download the track
+ * the user actually picked. The old itag-keyed dedupe kept one arbitrary
+ * variant; keying by format id preserves every track while still collapsing
+ * protocol duplicates (`140-12` vs `140-12-dashy`) of the same stream.
  */
 function dedupeByItag(formats: VideoFormat[]): VideoFormat[] {
   const best = new Map<string, VideoFormat>();
   for (const format of formats) {
-    const key = `${format.itag}:${format.kind}`;
+    const baseId = (format.formatId ?? String(format.itag)).replace(/-dashy$/, "");
+    const key = `${baseId}:${format.kind}`;
     const prev = best.get(key);
     if (!prev) {
       best.set(key, format);
       continue;
     }
-    const rank = (f: VideoFormat) =>
-      f.isAutoDubbed ? 0 : f.isDubbed ? 1 : f.isDescriptive ? 2 : 3;
-    if (
-      rank(format) > rank(prev) ||
-      (rank(format) === rank(prev) && format.bitrate > prev.bitrate)
-    ) {
+    // Prefer the plain-protocol entry and the better-documented bitrate.
+    const prevDashy = (prev.formatId ?? "").endsWith("-dashy") ? 1 : 0;
+    const nextDashy = (format.formatId ?? "").endsWith("-dashy") ? 1 : 0;
+    if (nextDashy < prevDashy || (nextDashy === prevDashy && format.bitrate > prev.bitrate)) {
       best.set(key, format);
     }
   }

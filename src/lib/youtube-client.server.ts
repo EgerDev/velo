@@ -1,9 +1,7 @@
 import { Innertube, Platform } from "youtubei.js";
-import "@/lib/ipv4-bind.server";
-import type { VideoFormat } from "@/lib/youtube";
-import { toFormat, uniqueFormats } from "@/lib/youtube-map.server";
 import { proxiedFetch } from "@/lib/user-proxy.server";
 import type { MetadataSessionOptions } from "@/lib/ytdlp-auth";
+import { sharedMetadataCacheKey } from "@/lib/metadata-cache-policy";
 
 Platform.shim.eval = (data) => new Function(data.output)();
 
@@ -40,8 +38,6 @@ export type PlayableInfo = Awaited<ReturnType<InnertubeClient["getBasicInfo"]>>;
 let clientPromise: Promise<InnertubeClient> | null = null;
 let clientCreatedAt = 0;
 const CLIENT_TTL_MS = 4 * 60 * 60 * 1000;
-const authenticatedClients = new WeakSet<InnertubeClient>();
-
 export async function getClient(
   session?: MetadataSessionOptions,
 ): Promise<InnertubeClient> {
@@ -55,7 +51,6 @@ export async function getClient(
       cookie: session.cookie,
       visitor_data: session.visitorData,
     });
-    authenticatedClients.add(client);
     return client;
   }
   if (!clientPromise || Date.now() - clientCreatedAt > CLIENT_TTL_MS) {
@@ -109,18 +104,21 @@ const WEBPO_INNERTUBE = new Set([
   "WEB",
 ]);
 
-export async function getPlayableInfo(yt: InnertubeClient, id: string): Promise<PlayableInfo> {
-  if (authenticatedClients.has(yt)) {
-    return getPlayableInfoUncached(yt, id, false);
-  }
-  const hit = playableCache.get(id);
+export async function getPlayableInfo(
+  yt: InnertubeClient,
+  id: string,
+  session?: MetadataSessionOptions,
+): Promise<PlayableInfo> {
+  const cacheKey = sharedMetadataCacheKey(["playable", id], session);
+  if (!cacheKey) return getPlayableInfoUncached(yt, id, null, session);
+  const hit = playableCache.get(cacheKey);
   if (hit && hit.expires > Date.now()) return hit.value;
-  let shared = playableInflight.get(id);
+  let shared = playableInflight.get(cacheKey);
   if (!shared) {
-    shared = getPlayableInfoUncached(yt, id, true).finally(() => {
-      if (playableInflight.get(id) === shared) playableInflight.delete(id);
+    shared = getPlayableInfoUncached(yt, id, cacheKey, session).finally(() => {
+      if (playableInflight.get(cacheKey) === shared) playableInflight.delete(cacheKey);
     });
-    playableInflight.set(id, shared);
+    playableInflight.set(cacheKey, shared);
   }
   return shared;
 }
@@ -128,7 +126,8 @@ export async function getPlayableInfo(yt: InnertubeClient, id: string): Promise<
 async function getPlayableInfoUncached(
   yt: InnertubeClient,
   id: string,
-  cacheResult: boolean,
+  cacheKey: string | null,
+  session?: MetadataSessionOptions,
 ): Promise<PlayableInfo> {
   let lastError: Error | null = null;
   let fallback: PlayableInfo | null = null;
@@ -140,7 +139,7 @@ async function getPlayableInfoUncached(
     /* BotGuard optional — Innertube still tries */
   }
 
-  const clients = authenticatedClients.has(yt) ? SESSION_CLIENTS : CLIENTS;
+  const clients = session ? SESSION_CLIENTS : CLIENTS;
   // Probe a few clients per round: fully serial cost one RTT per client on a
   // cold resolve, fully parallel would fire ~13 player calls at YouTube at
   // once. Evaluation stays in CLIENTS order, so the earliest OK still wins.
@@ -165,8 +164,8 @@ async function getPlayableInfoUncached(
         info.streaming_data?.formats?.length || info.streaming_data?.adaptive_formats?.length,
       );
       if ((!status || status === "OK") && hasFormats) {
-        if (cacheResult) {
-          playableCache.set(id, { value: info, expires: Date.now() + PLAYABLE_TTL_MS });
+        if (cacheKey) {
+          playableCache.set(cacheKey, { value: info, expires: Date.now() + PLAYABLE_TTL_MS });
           evictPlayableCache();
         }
         return info;
@@ -178,8 +177,8 @@ async function getPlayableInfoUncached(
     // Every client failed the OK+formats check, so this answer is degraded.
     // Cache it briefly to absorb request bursts without re-throwing a stale
     // bot check for the full success TTL after YouTube recovers.
-    if (cacheResult) {
-      playableCache.set(id, { value: fallback, expires: Date.now() + PLAYABLE_FAILURE_TTL_MS });
+    if (cacheKey) {
+      playableCache.set(cacheKey, { value: fallback, expires: Date.now() + PLAYABLE_FAILURE_TTL_MS });
       evictPlayableCache();
     }
     return fallback;

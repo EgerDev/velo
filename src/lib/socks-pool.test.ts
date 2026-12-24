@@ -15,18 +15,26 @@ import {
   takeSocks,
 } from "./socks-pool.server.ts";
 
-test("normalizeSocksUrl accepts host:port and socks5 URLs", () => {
-  assert.equal(normalizeSocksUrl("10.0.0.1:1080"), "socks5h://10.0.0.1:1080");
-  assert.equal(normalizeSocksUrl("socks5://10.0.0.1:1080"), "socks5h://10.0.0.1:1080");
-  assert.equal(normalizeSocksUrl("socks://10.0.0.1:1080"), "socks5h://10.0.0.1:1080");
+test("normalizeSocksUrl accepts public host:port and socks5 URLs", () => {
+  assert.equal(normalizeSocksUrl("8.8.8.8:1080"), "socks5h://8.8.8.8:1080");
+  assert.equal(normalizeSocksUrl("socks5://8.8.8.8:1080"), "socks5h://8.8.8.8:1080");
+  assert.equal(normalizeSocksUrl("socks://8.8.8.8:1080"), "socks5h://8.8.8.8:1080");
+  assert.equal(normalizeSocksUrl("socks5://proxy.example:1080"), "socks5h://proxy.example:1080");
   assert.equal(normalizeSocksUrl("not a proxy"), null);
   assert.equal(normalizeSocksUrl("socks5://host:99999"), null);
 });
 
+test("normalizeSocksUrl rejects private, loopback, and link-local addresses", () => {
+  assert.equal(normalizeSocksUrl("10.0.0.1:1080"), null);
+  assert.equal(normalizeSocksUrl("socks5://127.0.0.1:1080"), null);
+  assert.equal(normalizeSocksUrl("169.254.169.254:1080"), null);
+  assert.equal(normalizeSocksUrl("socks5h://[::1]:1080"), null);
+});
+
 test("credentialed SOCKS URLs are not written to tmpdir", () => {
-  assert.equal(socksUrlForDisk("user:pass@10.0.0.1:1080"), null);
-  assert.equal(socksUrlForDisk("socks5://user:secret@10.0.0.1:1080"), null);
-  assert.equal(socksUrlForDisk("10.0.0.1:1080"), "socks5h://10.0.0.1:1080");
+  assert.equal(socksUrlForDisk("user:pass@8.8.8.8:1080"), null);
+  assert.equal(socksUrlForDisk("socks5://user:secret@8.8.8.8:1080"), null);
+  assert.equal(socksUrlForDisk("8.8.8.8:1080"), "socks5h://8.8.8.8:1080");
 });
 
 const credentialed = "socks5h://user:secret@10.0.0.1:1080";
@@ -118,14 +126,14 @@ test("takeSocks keeps a credentialed cooldown across refresh and a rowless fallb
   const probed: string[] = [];
   try {
     resetSocksPoolForTest({
-      list: async () => ["user:secret@10.0.0.1:1080"],
+      list: async () => ["user:secret@8.8.8.8:1080"],
       probe: async (url) => {
         probed.push(url);
         return true;
       },
     });
     const first = await takeSocks(1);
-    assert.deepEqual(first, ["socks5h://user:secret@10.0.0.1:1080"]);
+    assert.deepEqual(first, ["socks5h://user:secret@8.8.8.8:1080"]);
     await markSocksDead(first[0]);
     probed.length = 0;
     ageSocksCacheForTest(31_000);
@@ -144,9 +152,9 @@ test("takeSocks keeps a credentialed cooldown across refresh and a rowless fallb
       },
     });
     probed.length = 0;
-    process.env.VELO_SOCKS_PROXY = "user:secret@10.9.8.7:1080";
+    process.env.VELO_SOCKS_PROXY = "user:secret@1.1.1.1:1080";
     const fallback = await takeSocks(1);
-    assert.deepEqual(fallback, ["socks5h://user:secret@10.9.8.7:1080"]);
+    assert.deepEqual(fallback, ["socks5h://user:secret@1.1.1.1:1080"]);
     await markSocksDead(fallback[0]);
     probed.length = 0;
     ageSocksCacheForTest(31_000);

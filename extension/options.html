@@ -142,12 +142,22 @@
         <option value="fr">French (fr)</option>
         <option value="de">German (de)</option>
         <option value="pt">Portuguese (pt)</option>
+        <option value="it">Italian (it)</option>
         <option value="ja">Japanese (ja)</option>
+        <option value="ko">Korean (ko)</option>
+        <option value="zh">Chinese (zh)</option>
+        <option value="ar">Arabic (ar)</option>
+        <option value="hi">Hindi (hi)</option>
       </select>
     </div>
 
-    <button type="submit" class="btn">Save Preferences</button>
+    <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+      <button type="submit" class="btn">Save Preferences</button>
+      <button type="button" id="btn-test-connection" class="btn" style="background: var(--elevated); border: 1px solid var(--border); color: var(--fg);">Test Connection</button>
+      <button type="button" id="btn-reset-defaults" class="btn" style="background: transparent; border: 1px solid var(--border); color: var(--muted);">Reset Defaults</button>
+    </div>
     <div id="status-alert" class="status-alert">✓ Preferences saved successfully!</div>
+    <div id="ping-alert" class="status-alert" style="background: var(--elevated); border-color: var(--border); color: var(--fg);"></div>
   </form>
 
   <script src="options.js"></script>

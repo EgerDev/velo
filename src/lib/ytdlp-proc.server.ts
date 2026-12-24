@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import "@/lib/ipv4-bind.server";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

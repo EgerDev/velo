@@ -1,5 +1,5 @@
 import { looksLikeMediaFile } from "./iso-bmff.ts";
-import { mediaCacheOwner } from "./media-cache-owner.ts";
+import { mediaCacheOwner, mediaCacheScope } from "./media-cache-owner.ts";
 
 export { mediaCacheOwner, setMediaCacheOwner } from "./media-cache-owner.ts";
 
@@ -26,8 +26,8 @@ export type StorageStatus = {
   percent: number;
 };
 
-export function cacheKey(videoId: string, itag: number, owner = mediaCacheOwner()): string {
-  return `${owner}:${videoId}:${itag}`;
+export function cacheKey(videoId: string, itag: number, owner = mediaCacheOwner(), cacheVariant = ""): string {
+  return `${owner}:${videoId}:${itag}${cacheVariant ? `:${cacheVariant}` : ""}`;
 }
 
 
@@ -124,15 +124,18 @@ export async function putCachedMedia(opts: {
   itag: number;
   filename: string;
   blob: Blob;
-}): Promise<void> {
-  if (typeof indexedDB === "undefined") return;
+  cacheVariant?: string;
+}, scope = mediaCacheScope()): Promise<void> {
+  if (typeof indexedDB === "undefined" || scope !== mediaCacheScope()) return;
+  const { owner } = scope;
   if (opts.blob.size > MAX_CACHE_BYTES) return;
   if (!(await blobIsMedia(opts.blob))) return;
   const db = await openDb();
   try {
     const all = await tx<CachedMedia[]>(db, "readonly", (store) => store.getAll());
-    const mine = all.filter((row) => ownsRow(row));
+    const mine = all.filter((row) => ownsRow(row, owner));
     const status = await storageStatus();
+    if (scope !== mediaCacheScope()) return;
     const ownBytes = mine.reduce((sum, row) => sum + (row.blob?.size ?? 0), 0);
     const budget = cacheBudget(status.quota, Math.max(0, status.usage - ownBytes), status.persisted);
     const maxBytes = Math.min(MAX_CACHE_BYTES, budget);
@@ -140,7 +143,7 @@ export async function putCachedMedia(opts: {
     // Exclude the row we are about to overwrite. `store.put` replaces it, so
     // counting it as an insert made a re-download silently drop a different
     // cached video.
-    const replacing = cacheKey(opts.videoId, opts.itag);
+    const replacing = cacheKey(opts.videoId, opts.itag, owner, opts.cacheVariant ?? "");
     const evict = pickEvictions(
       mine
         .filter((row) => row.key !== replacing)
@@ -150,8 +153,8 @@ export async function putCachedMedia(opts: {
       maxBytes,
     );
     const record: CachedMedia = {
-      key: cacheKey(opts.videoId, opts.itag),
-      owner: mediaCacheOwner(),
+      key: replacing,
+      owner,
       videoId: opts.videoId,
       itag: opts.itag,
       filename: opts.filename,
@@ -192,19 +195,23 @@ export async function blobIsMedia(blob: Blob): Promise<boolean> {
     const head = new Uint8Array(await blob.slice(0, 512).arrayBuffer());
     // Accepts converted audio (mp3/flac/wav/ogg) too, not just YouTube's own
     // fragment containers — an encoder output is still real media.
+    if (head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04) return true;
     return looksLikeMediaFile(head) !== null;
   } catch {
     return false;
   }
 }
 
-export async function getCachedMedia(videoId: string, itag: number): Promise<CachedMedia | null> {
-  if (typeof indexedDB === "undefined") return null;
+export async function getCachedMedia(videoId: string, itag: number, scope = mediaCacheScope(), cacheVariant = ""): Promise<CachedMedia | null> {
+  if (typeof indexedDB === "undefined" || scope !== mediaCacheScope()) return null;
+  const key = cacheKey(videoId, itag, scope.owner, cacheVariant);
   try {
     const db = await openDb();
     try {
-      const row = await tx<CachedMedia | undefined>(db, "readonly", (store) => store.get(cacheKey(videoId, itag)));
-      if (!row?.blob || !(await blobIsMedia(row.blob))) {
+      const row = await tx<CachedMedia | undefined>(db, "readonly", (store) => store.get(key));
+      const usable = row?.blob && ownsRow(row, scope.owner) && (await blobIsMedia(row.blob));
+      if (scope !== mediaCacheScope()) return null;
+      if (!usable) {
         if (row?.key) await tx(db, "readwrite", (store) => store.delete(row.key)).catch(() => undefined);
         return null;
       }
@@ -217,13 +224,14 @@ export async function getCachedMedia(videoId: string, itag: number): Promise<Cac
   }
 }
 
-function ownsRow(row: CachedMedia, owner = mediaCacheOwner()): boolean {
+function ownsRow(row: CachedMedia, owner: string): boolean {
   if (row.owner) return row.owner === owner;
   return row.key.startsWith(`${owner}:`);
 }
 
 export async function listCachedKeys(): Promise<string[]> {
   if (typeof indexedDB === "undefined") return [];
+  const scope = mediaCacheScope();
   // Open inside the try: a blocked IDB (third-party iframe, private mode)
   // throws on open and should read as an empty cache, not an unhandled rejection.
   try {
@@ -232,11 +240,14 @@ export async function listCachedKeys(): Promise<string[]> {
       const all = await tx<CachedMedia[]>(db, "readonly", (store) => store.getAll());
       const usable: string[] = [];
       for (const row of all) {
-        if (!row?.key || !ownsRow(row)) continue;
+        if (scope !== mediaCacheScope()) return [];
+        if (!row?.key || !ownsRow(row, scope.owner)) continue;
         if (await blobIsMedia(row.blob)) usable.push(String(row.key));
-        else await tx(db, "readwrite", (store) => store.delete(row.key)).catch(() => undefined);
+        else if (scope === mediaCacheScope()) {
+          await tx(db, "readwrite", (store) => store.delete(row.key)).catch(() => undefined);
+        }
       }
-      return usable;
+      return scope === mediaCacheScope() ? usable : [];
     } finally {
       db.close();
     }
@@ -245,18 +256,72 @@ export async function listCachedKeys(): Promise<string[]> {
   }
 }
 
+export type CachedMediaSummary = {
+  key: string;
+  videoId: string;
+  itag: number;
+  filename: string;
+  size: number;
+  savedAt: number;
+};
+
+export async function listCachedMediaSummaries(): Promise<CachedMediaSummary[]> {
+  if (typeof indexedDB === "undefined") return [];
+  const scope = mediaCacheScope();
+  try {
+    const db = await openDb();
+    try {
+      const all = await tx<CachedMedia[]>(db, "readonly", (store) => store.getAll());
+      const rows: CachedMediaSummary[] = [];
+      for (const row of all) {
+        if (scope !== mediaCacheScope()) return [];
+        if (!row?.key || !ownsRow(row, scope.owner)) continue;
+        if (!isUsableCachedBlob(row.blob)) continue;
+        rows.push({
+          key: String(row.key),
+          videoId: row.videoId,
+          itag: row.itag,
+          filename: row.filename || `${row.videoId}.${row.itag}`,
+          size: row.blob.size,
+          savedAt: row.savedAt,
+        });
+      }
+      return rows.sort((a, b) => b.savedAt - a.savedAt);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+}
+
+export async function removeCachedKey(key: string): Promise<void> {
+  if (typeof indexedDB === "undefined" || !key) return;
+  try {
+    const db = await openDb();
+    try {
+      await tx(db, "readwrite", (store) => store.delete(key));
+    } finally {
+      db.close();
+    }
+  } catch {
+    return;
+  }
+}
+
 export async function removeCachedMedia(videoId: string, itag?: number): Promise<void> {
   if (typeof indexedDB === "undefined") return;
+  const owner = mediaCacheOwner();
   const db = await openDb();
   try {
     if (itag != null) {
-      await tx(db, "readwrite", (store) => store.delete(cacheKey(videoId, itag)));
+      await tx(db, "readwrite", (store) => store.delete(cacheKey(videoId, itag, owner)));
       return;
     }
     const all = await tx<CachedMedia[]>(db, "readonly", (store) => store.getAll());
     await Promise.all(
       all
-        .filter((row) => row.videoId === videoId && ownsRow(row))
+        .filter((row) => row.videoId === videoId && ownsRow(row, owner))
         .map((row) => tx(db, "readwrite", (store) => store.delete(row.key))),
     );
   } finally {
@@ -266,12 +331,13 @@ export async function removeCachedMedia(videoId: string, itag?: number): Promise
 
 export async function clearCachedMedia(): Promise<void> {
   if (typeof indexedDB === "undefined") return;
+  const owner = mediaCacheOwner();
   try {
     const db = await openDb();
     try {
       const all = await tx<CachedMedia[]>(db, "readonly", (store) => store.getAll());
       await Promise.all(
-        all.filter((row) => ownsRow(row)).map((row) => tx(db, "readwrite", (store) => store.delete(row.key))),
+        all.filter((row) => ownsRow(row, owner)).map((row) => tx(db, "readwrite", (store) => store.delete(row.key))),
       );
     } finally {
       db.close();

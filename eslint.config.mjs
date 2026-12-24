@@ -178,8 +178,8 @@ export default tseslint.config(
   },
   // API routes run on the server but keep the *.server boundary: helpers are
   // reached via dynamic import() inside the HTTP handler (captions.ts,
-  // download.ts, relay.ts). Two static edges stay legal — ipv4-bind.server
-  // (binds the socket at import time) and auth/server (Better Auth handler).
+  // download.ts, relay.ts). Two static edges stay legal: ipv4-bind.server
+  // (the direct YouTube transport) and auth/server (Better Auth handler).
   {
     files: ["src/routes/api/**/*.ts"],
     rules: {

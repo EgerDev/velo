@@ -11,10 +11,10 @@ export function AccountChip() {
   return (
     <div className="flex min-w-0 items-center gap-3 text-fg">
       <SignedOut>
-        <span className="hidden text-xs text-subtle sm:inline">{GUEST.chip}</span>
+        <span className="hidden text-xs text-subtle lg:inline">{GUEST.chip}</span>
         <Link
           to="/login"
-          className="glass inline-flex h-11 items-center rounded-md px-4 text-sm font-medium text-fg transition-[transform,box-shadow] duration-[var(--motion-quick)] hover:shadow-[var(--shadow-border-hover)] active:scale-[0.96]"
+          className="glass inline-flex h-11 items-center rounded-md px-2 sm:px-4 text-sm font-medium text-fg transition-[transform,box-shadow] duration-[var(--motion-quick)] hover:shadow-[var(--shadow-border-hover)] active:scale-[0.96]"
         >
           Sign in
         </Link>

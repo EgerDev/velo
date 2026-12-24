@@ -11,6 +11,25 @@
  */
 import { parseCookieImport } from "./cookies.ts";
 import { THROTTLE_FLAGS } from "./throttle.ts";
+import { formatYtdlpSection } from "./time-trimmer.ts";
+import {
+  hasArchivePostprocess,
+  normalizeArchivePostprocess,
+  type ArchivePostprocessOptions,
+} from "./archive-postprocess.ts";
+
+export type MediaSections = {
+  start: number;
+  end: number;
+};
+
+export function validateMediaSections(sections: MediaSections): MediaSections {
+  const { start, end } = sections;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < 1) {
+    throw new Error("Invalid media section: use a finite start at or after 0 and an end at least one second later.");
+  }
+  return { start, end };
+}
 
 const SESSION_NAMES = /^(SID|HSID|SSID|SAPISID|LOGIN_INFO|__SECURE-1PSID|__SECURE-3PSID)$/i;
 
@@ -97,22 +116,97 @@ export function ytdlpRunTimeoutMs(opts: {
   itag: number;
   proxy?: string;
   cookiePath?: string;
+  postprocess?: Partial<ArchivePostprocessOptions>;
 }): number {
+  if (hasArchivePostprocess(opts.postprocess)) return 8 * 60_000;
   if (opts.proxy || opts.cookiePath || isVideoOnlyItag(opts.itag) || opts.itag === 96)
     return 180_000;
   return 45_000;
 }
 
-export function ytdlpFormatSelector(itag: number): string {
-  if (itag === 18 || itag === 22) return String(itag);
-  if (isAudioItag(itag)) return String(itag);
-  if (ITAG_1080.has(itag)) {
-    if (itag === 137 || itag === 96 || itag === 299) return WORKING_1080_SELECTOR;
-    return `${itag}+140/${WORKING_1080_SELECTOR}`;
+
+/**
+ * Availability widening for the "format not available" retry.
+ *
+ * Never guess enumeration ids (`140-0`, `140-7`): on multi-track videos those
+ * are arbitrary languages — `140-0` on a 24-dub video was Vietnamese. The
+ * bare `bestaudio` selectors sort by language preference, so the original
+ * track wins; the exact-track path skips this widening entirely.
+ */
+export function wideningAudioFallback(itag: number): string {
+  return `${itag}/bestaudio[ext=m4a]/bestaudio`;
+}
+
+export function wideningVideoFallback(itag: number): string {
+  return `${itag}+140/${itag}+ba[ext=m4a]/${itag}+ba/bv[height<=1080]+ba/96/${itag}`;
+}
+
+export type YtdlpAudioTrackSelection = {
+  language: string | null;
+  /** Audio itag family → exact yt-dlp format id (`140-12`). */
+  ids: Record<number, string>;
+};
+
+const EXACT_FORMAT_ID = /^\d{1,4}(-[a-z0-9]{1,8})?$/i;
+
+function exactAudioId(track: YtdlpAudioTrackSelection, itag: number): string {
+  const raw = track.ids[itag];
+  if (!raw) {
+    throw new Error(`That audio track is not available in this quality (itag ${itag}). Pick another quality or the original track.`);
   }
-  if (itag >= 91 && itag <= 95) return `${itag}/95`;
-  if (VIDEO_ONLY.has(itag)) return `${itag}+140/${itag}+251/96`;
-  return String(itag);
+  if (!EXACT_FORMAT_ID.test(raw)) throw new Error(`Malformed audio track id: ${raw.slice(0, 24)}`);
+  // The enumeration index after `-` is extraction-order dependent. Pinning the
+  // language turns a silent wrong-language download (if YouTube ever reorders)
+  // into an honest "format not available" failure instead.
+  const lang = track.language && /^[a-z0-9-]+$/i.test(track.language) ? track.language : null;
+  return lang ? `${raw}[language=${lang}]` : raw;
+}
+
+export function ytdlpFormatSelector(itag: number, audioTrack?: YtdlpAudioTrackSelection | null): string {
+  if (!audioTrack) {
+    if (itag === 18 || itag === 22) return String(itag);
+    if (isAudioItag(itag)) return String(itag);
+    if (ITAG_1080.has(itag)) {
+      if (itag === 137 || itag === 96 || itag === 299) return WORKING_1080_SELECTOR;
+      return `${itag}+140/${WORKING_1080_SELECTOR}`;
+    }
+    if (itag >= 91 && itag <= 95) return `${itag}/95`;
+    if (VIDEO_ONLY.has(itag)) return `${itag}+140/${itag}+251/96`;
+    return String(itag);
+  }
+
+  // Exact-track mode. Every fallback in these chains stays inside the chosen
+  // language: dropping to `/96` or a bare `+140` would silently mux the
+  // original audio, which is exactly the dishonesty exact ids exist to avoid.
+  if (isAudioItag(itag)) return exactAudioId(audioTrack, itag);
+
+  const tryExact = (family: number): string | null => {
+    try {
+      return exactAudioId(audioTrack, family);
+    } catch {
+      return null;
+    }
+  };
+  const aac = tryExact(140);
+  const opus = tryExact(251);
+  if (!aac && !opus) {
+    throw new Error("That audio track is not available in a muxable quality. Pick another quality or the original track.");
+  }
+  const pair = (video: string) => {
+    const chain = [aac, opus].filter((id): id is string => Boolean(id)).map((id) => `${video}+${id}`);
+    return chain.join("/");
+  };
+
+  if (itag === 22) return pair("bestvideo[height<=720]");
+  if (itag === 18) return pair("bestvideo[height<=360]");
+  if (itag >= 91 && itag <= 95) {
+    throw new Error("Audio track selection needs a splittable stream — pick a DASH quality instead of HLS.");
+  }
+  if (ITAG_1080.has(itag) || VIDEO_ONLY.has(itag)) {
+    const video = itag === 96 ? "bestvideo[height<=1080]" : String(itag);
+    return pair(video);
+  }
+  throw new Error(`Audio track selection is not supported for itag ${itag}.`);
 }
 
 export type CookieSession = {
@@ -310,6 +404,9 @@ export function ytdlpArgv(opts: {
   /** Set for a user-configured proxy: the operator's own hop MAY carry the session. */
   trustedProxy?: boolean;
   impersonate?: boolean;
+  sections?: MediaSections;
+  postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: YtdlpAudioTrackSelection | null;
 }): string[] {
   const client = resolvePlayerClient(opts.client);
   const args = [
@@ -354,11 +451,43 @@ export function ytdlpArgv(opts: {
     "--merge-output-format",
     "mp4/mkv",
     "-f",
-    ytdlpFormatSelector(opts.itag),
-    "-o",
-    `${opts.dir}/media.%(ext)s`,
-    `https://www.youtube.com/watch?v=${opts.id}`,
+    ytdlpFormatSelector(opts.itag, opts.audioTrack),
   );
+  if (opts.sections) {
+    const sections = validateMediaSections(opts.sections);
+    args.push(
+      "--download-sections",
+      formatYtdlpSection(sections.start, sections.end),
+      "--force-keyframes-at-cuts",
+    );
+  }
+  const postprocess = normalizeArchivePostprocess(opts.postprocess);
+  if (hasArchivePostprocess(postprocess)) {
+    if (postprocess.embedMetadata) args.push("--embed-metadata");
+    if (postprocess.embedChapters) args.push("--embed-chapters");
+    else if (postprocess.embedMetadata) args.push("--no-embed-chapters");
+    if (postprocess.embedThumbnail) args.push("--embed-thumbnail");
+    if (postprocess.embedSubtitles) {
+      args.push(
+        "--embed-subs",
+        "--compat-options",
+        "no-keep-subs",
+        postprocess.subtitleAuto ? "--write-auto-subs" : "--write-subs",
+        "--sub-langs",
+        postprocess.subtitleLang ?? "en",
+      );
+    }
+    if (postprocess.removeSponsorblock) args.push("--sponsorblock-remove", "default");
+    if (postprocess.splitChapters) args.push("--split-chapters");
+  }
+  args.push("-o", `${opts.dir}/media.%(ext)s`);
+  if (postprocess.splitChapters) {
+    args.push(
+      "-o",
+      `chapter:${opts.dir}/chapter-%(section_number)02d - %(title)s - %(section_title)s.%(ext)s`,
+    );
+  }
+  args.push(`https://www.youtube.com/watch?v=${opts.id}`);
   return args;
 }
 

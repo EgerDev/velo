@@ -14,6 +14,8 @@ import {
   parseClock,
   parsePlaylistId,
   parseVideoId,
+  formatPublished,
+  publishedAtFromInfo,
   isShortVideo,
   detectShort,
   type VideoFormat,
@@ -23,6 +25,31 @@ describe("cleanYoutubeInput", () => {
   it("strips wrapping quotes and brackets", () => {
     assert.equal(cleanYoutubeInput('"https://youtu.be/dQw4w9WgXcQ"'), "https://youtu.be/dQw4w9WgXcQ");
     assert.equal(cleanYoutubeInput("<https://youtu.be/dQw4w9WgXcQ>"), "https://youtu.be/dQw4w9WgXcQ");
+  });
+});
+
+describe("publishedAtFromInfo", () => {
+  it("prefers the microformat publish date over the premiere clock", () => {
+    assert.equal(
+      publishedAtFromInfo({
+        publish_date: "2024-03-02",
+        upload_date: "2024-03-01",
+        start_timestamp: new Date("2020-01-01T00:00:00.000Z"),
+      }),
+      "2024-03-02T00:00:00.000Z",
+    );
+  });
+
+  it("falls back to the upload date, then the premiere timestamp", () => {
+    assert.equal(
+      publishedAtFromInfo({ upload_date: "2024-03-01T15:04:05.000Z" }),
+      "2024-03-01T15:04:05.000Z",
+    );
+    assert.equal(
+      publishedAtFromInfo({ start_timestamp: new Date("2020-01-01T00:00:00.000Z") }),
+      "2020-01-01T00:00:00.000Z",
+    );
+    assert.equal(publishedAtFromInfo({ publish_date: "not-a-date" }), null);
   });
 });
 
@@ -74,9 +101,11 @@ describe("parsePlaylistId", () => {
     assert.equal(parsePlaylistId("PLrAXtmRdnEQy6nuLMOVkdYdXKdL3r0i"), "PLrAXtmRdnEQy6nuLMOVkdYdXKdL3r0i");
   });
 
-  it("rejects watch-later and liked lists", () => {
-    assert.equal(parsePlaylistId("https://www.youtube.com/playlist?list=WL"), null);
-    assert.equal(parsePlaylistId("https://www.youtube.com/playlist?list=LL"), null);
+  it("parses watch-later and liked lists so authenticated sessions can open them", () => {
+    assert.equal(parsePlaylistId("https://www.youtube.com/playlist?list=WL"), "WL");
+    assert.equal(parsePlaylistId("https://www.youtube.com/playlist?list=LL"), "LL");
+    assert.equal(parsePlaylistId("WL"), "WL");
+    assert.equal(parsePlaylistId("LL"), "LL");
   });
 });
 
@@ -723,5 +752,20 @@ describe("detectShort", () => {
     // No dimensions at all: fall back to the duration guess.
     assert.equal(detectShort({ duration: 30, formats: [{ width: null, height: null }] }), true);
     assert.equal(detectShort({ duration: 120, formats: [] }), false);
+  });
+});
+
+describe("formatPublished", () => {
+  it("renders a microformat calendar day on that day in negative UTC offsets", () => {
+    const previous = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
+      const formatted = formatPublished("2024-03-02T00:00:00.000Z");
+      assert.match(formatted, /(^|\D)2(\D|$)/);
+      assert.doesNotMatch(formatted, /(^|\D)1(\D|$)/);
+    } finally {
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+    }
   });
 });

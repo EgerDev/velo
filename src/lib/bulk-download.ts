@@ -7,8 +7,9 @@
  */
 
 import { parseVideoId, parsePlaylistId, youtubeWatchUrl } from "./youtube.ts";
+import { channelRefKey, channelRefUrl, parseChannelInput } from "./youtube-channel.ts";
 
-export type BulkQualityPreset = "1080p" | "720p" | "360p" | "audio" | "transcript";
+export type BulkQualityPreset = "4k" | "1080p" | "720p" | "360p" | "audio" | "transcript";
 
 export type BulkItemStatus =
   | "pending"
@@ -37,24 +38,46 @@ export type BulkItem = {
   retryCount: number;
   selectedItag: number | null;
   selectedAudioItag: number | null;
+  /** Ordering/source metadata retained so filename templates can number collection items. */
+  collectionTitle?: string | null;
+  collectionIndex?: number | null;
+  /** Whether the row is included in queue runs and bulk exports. Undefined means selected. */
+  selected?: boolean;
+  /** Explicit user override for one archived copy; archive skips still win without it. */
+  forceRedownload?: boolean;
+  /** Optional per-item custom filename stem override (replaces template when set). */
+  customFilename?: string | null;
+  skipReason?: "manual" | "archive" | "picker" | null;
 };
 
 export type BulkExtractionResult = {
   videoIds: string[];
   playlistIds: string[];
+  channelInputs: string[];
   totalUnique: number;
 };
+
+/** Status for a user-aborted bulk save. Picker cancellation must not be
+ * rediscovered as `ready` by the running queue, or the picker immediately
+ * reopens; a queue pause remains resumable. */
+export function bulkAbortStatus(opts: {
+  readonly pickerCancelled: boolean;
+  readonly signal?: AbortSignal;
+}): "ready" | "skipped" {
+  return opts.pickerCancelled && !opts.signal?.aborted ? "skipped" : "ready";
+}
 
 /**
  * Parses freeform text, multi-line pastes, CSVs, or JSON and extracts unique YouTube Video and Playlist IDs.
  */
 export function extractYoutubeLinks(rawText: string): BulkExtractionResult {
   if (!rawText || typeof rawText !== "string") {
-    return { videoIds: [], playlistIds: [], totalUnique: 0 };
+    return { videoIds: [], playlistIds: [], channelInputs: [], totalUnique: 0 };
   }
 
   const videoIdSet = new Set<string>();
   const playlistIdSet = new Set<string>();
+  const channelInputMap = new Map<string, string>();
 
   // Split by line breaks, commas, spaces, tabs, or quotes
   const tokens = rawText
@@ -69,7 +92,14 @@ export function extractYoutubeLinks(rawText: string): BulkExtractionResult {
       playlistIdSet.add(playlistId);
     }
 
-    // 2. Try video match
+    // 2. Try channel match. Keep the canonical URL so handle/user/vanity
+    // inputs remain resolvable after the freeform paste is discarded.
+    const channelRef = parseChannelInput(token);
+    if (channelRef) {
+      channelInputMap.set(channelRefKey(channelRef), channelRefUrl(channelRef));
+    }
+
+    // 3. Try video match
     const videoId = parseVideoId(token);
     if (videoId && !videoIdSet.has(videoId)) {
       videoIdSet.add(videoId);
@@ -101,6 +131,7 @@ export function extractYoutubeLinks(rawText: string): BulkExtractionResult {
   return {
     videoIds: Array.from(videoIdSet),
     playlistIds: Array.from(playlistIdSet),
+    channelInputs: Array.from(channelInputMap.values()),
     totalUnique: videoIdSet.size,
   };
 }
@@ -130,10 +161,11 @@ export function createBulkItems(
     retryCount: 0,
     selectedItag: null,
     selectedAudioItag: null,
+    selected: true,
   }));
 }
 
-const VALID_PRESETS: BulkQualityPreset[] = ["1080p", "720p", "360p", "audio", "transcript"];
+const VALID_PRESETS: BulkQualityPreset[] = ["4k", "1080p", "720p", "360p", "audio", "transcript"];
 
 function coercePreset(value: unknown, fallback: BulkQualityPreset): BulkQualityPreset {
   return typeof value === "string" && (VALID_PRESETS as string[]).includes(value)
@@ -179,6 +211,7 @@ export function importBatchJson(text: string, defaultPreset: BulkQualityPreset =
     const [item] = createBulkItems([id], coercePreset(record.preset, defaultPreset));
     if (typeof record.title === "string") item.title = record.title;
     if (typeof record.author === "string") item.author = record.author;
+    item.selected = record.selected !== false;
     byId.set(id, item);
   }
 
@@ -207,7 +240,7 @@ export const DEFAULT_BULK_OPTIONS: BulkQueueOptions = {
  * Exports batch items as an executable bash shell script using optimal yt-dlp commands
  */
 export function exportYtdlpBatchScript(items: BulkItem[]): string {
-  const activeItems = items.filter((item) => item.status !== "skipped");
+  const activeItems = items.filter((item) => item.status !== "skipped" && item.selected !== false);
   const lines: string[] = [
     "#!/usr/bin/env bash",
     "# Velo - Generated Bulk Media Ingest Script",
@@ -223,15 +256,17 @@ export function exportYtdlpBatchScript(items: BulkItem[]): string {
   for (let i = 0; i < activeItems.length; i++) {
     const item = activeItems[i];
     const formatFlag =
-      item.preset === "1080p"
-        ? '-f "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best" --merge-output-format mp4'
-        : item.preset === "720p"
-          ? '-f "bestvideo[height<=720]+bestaudio/best[height<=720]/best" --merge-output-format mp4'
-          : item.preset === "audio"
-            ? '-f "bestaudio/best" -x --audio-format m4a'
-            : item.preset === "transcript"
-              ? "--write-subs --write-auto-subs --sub-lang en --skip-download"
-              : "-f best";
+      item.preset === "4k"
+        ? '-f "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best" --merge-output-format mp4'
+        : item.preset === "1080p"
+          ? '-f "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best" --merge-output-format mp4'
+          : item.preset === "720p"
+            ? '-f "bestvideo[height<=720]+bestaudio/best[height<=720]/best" --merge-output-format mp4'
+            : item.preset === "audio"
+              ? '-f "bestaudio/best" -x --audio-format m4a'
+              : item.preset === "transcript"
+                ? "--write-subs --write-auto-subs --sub-lang en --skip-download"
+                : "-f best";
 
     lines.push(`echo "[${i + 1}/${activeItems.length}] Processing ${item.id}..."`);
     lines.push(
@@ -250,7 +285,7 @@ export function exportYtdlpBatchScript(items: BulkItem[]): string {
  */
 export function exportUrlList(items: BulkItem[]): string {
   return items
-    .filter((item) => item.status !== "skipped")
+    .filter((item) => item.status !== "skipped" && item.selected !== false)
     .map((item) => item.url)
     .join("\n");
 }
@@ -266,6 +301,7 @@ export function exportBatchJson(items: BulkItem[]): string {
     author: item.author,
     duration: item.duration,
     preset: item.preset,
+    selected: item.selected !== false,
     status: item.status,
     filename: item.filename,
     error: item.error,
@@ -283,6 +319,13 @@ export function calculateQueueStats(items: BulkItem[]) {
   const downloading = items.filter((i) => i.status === "downloading").length;
   const pending = items.filter((i) => i.status === "pending" || i.status === "resolving").length;
   const ready = items.filter((i) => i.status === "ready").length;
+  const skipped = items.filter((i) => i.status === "skipped").length;
+  const selectedItems = items.filter((i) => i.selected !== false);
+  const selected = selectedItems.length;
+  const hasSelectedWork = selectedItems.some(
+    (i) =>
+      i.status === "pending" || i.status === "resolving" || i.status === "ready" || i.status === "failed",
+  );
 
   const totalProgress =
     total > 0
@@ -302,7 +345,10 @@ export function calculateQueueStats(items: BulkItem[]) {
     downloading,
     pending,
     ready,
+    skipped,
+    selected,
+    hasSelectedWork,
     totalProgress,
-    isAllDone: total > 0 && completed + failed === total,
+    isAllDone: total > 0 && completed + failed + skipped === total,
   };
 }

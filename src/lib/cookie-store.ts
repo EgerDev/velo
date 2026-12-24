@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { parseCookieImport } from "@/lib/cookies";
+import { parseCookieImport } from "./cookies.ts";
 
 type CookieState = {
   raw: string;

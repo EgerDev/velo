@@ -17,6 +17,7 @@
  * - Redeeming is single-use and expiry-checked and returns the bound address.
  */
 import { randomBytes } from "node:crypto";
+import { verifiedAccountLinkRefusal } from "./sign-in-link-policy.ts";
 
 /**
  * The slice both executors satisfy — `Sql` (db.ts) resolves `.query<T>` to a
@@ -72,6 +73,53 @@ export async function spendLinkTokenByEmail(sql: LinkSql, tokenHash: string): Pr
   // Single-use: the token (and any sibling row with the same value) dies here.
   await q(sql, 'delete from "verification" where value = $1', [tokenHash]);
   return { email };
+}
+
+export type CopyPasteRedeem =
+  | { ok: true; token: string }
+  | { ok: false; reason: string };
+
+/**
+ * Spend a copy-paste link into a session.
+ * A verified account is refused before the token is spent and before any
+ * existing session is deleted.
+ */
+export async function redeemCopyPasteSession(
+  sql: LinkSql,
+  tokenHash: string,
+  allowEmail: (email: string) => string | null,
+): Promise<CopyPasteRedeem> {
+  const rows = await q<{ identifier: string }>(
+    sql,
+    'select identifier from "verification" where value = $1 and "expiresAt" > now() limit 1',
+    [tokenHash],
+  );
+  const row = rows[0];
+  if (!row?.identifier.startsWith(LINK_IDENTIFIER_PREFIX)) {
+    return { ok: false, reason: "That sign-in link is invalid or expired." };
+  }
+  const email = row.identifier.slice(LINK_IDENTIFIER_PREFIX.length);
+  const users = await q<{ id: string; emailVerified: boolean }>(
+    sql,
+    'select id, "emailVerified" from "user" where email = $1 limit 1',
+    [email],
+  );
+  const user = users[0];
+  const verified = verifiedAccountLinkRefusal(user?.emailVerified === true);
+  if (verified) return { ok: false, reason: verified };
+  const denial = allowEmail(email);
+  await q(sql, 'delete from "verification" where value = $1', [tokenHash]);
+  if (denial) return { ok: false, reason: denial };
+  if (!user) return { ok: false, reason: "No account for that sign-in link." };
+  const sessionId = randomBytes(16).toString("hex");
+  const sessionToken = randomBytes(32).toString("hex");
+  await q(sql, 'delete from "session" where "userId" = $1', [user.id]);
+  await q(
+    sql,
+    'insert into "session" (id, "expiresAt", token, "createdAt", "updatedAt", "userId") values ($1, now() + interval \'7 days\', $2, now(), now(), $3)',
+    [sessionId, sessionToken, user.id],
+  );
+  return { ok: true, token: sessionToken };
 }
 // NOTE: intentionally NO `emailVerified` writer lives in this module. See the
 // module security contract above — copy-paste links never verify an address.

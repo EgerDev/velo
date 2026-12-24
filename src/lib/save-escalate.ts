@@ -6,6 +6,7 @@ import { classifyDownloadError, isUserAbort, shouldEscalateSave } from "./downlo
  */
 export async function saveViaBuilderThenHybrid<T>(opts: {
   signal?: AbortSignal;
+  allowHybrid?: boolean;
   runBuilder: () => Promise<T>;
   runHybrid: (builderErr: unknown) => Promise<T>;
 }): Promise<T> {
@@ -14,7 +15,7 @@ export async function saveViaBuilderThenHybrid<T>(opts: {
     return await opts.runBuilder();
   } catch (err) {
     if (isUserAbort(err, opts.signal)) throw err;
-    if (!shouldEscalateSave(err)) throw classifyDownloadError(err);
+    if (!shouldEscalateSave(err) || opts.allowHybrid === false) throw classifyDownloadError(err);
     opts.signal?.throwIfAborted();
     return opts.runHybrid(err);
   }

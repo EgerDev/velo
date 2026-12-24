@@ -99,13 +99,10 @@ export async function requirePython(): Promise<void> {
 }
 
 /**
- * Probe for an optional Python package, installing it once if absent.
- *
- * Cached per process, but a failure is retried after a cooldown rather than
- * remembered forever — one transient pip failure otherwise disabled SOCKS (or
- * impersonation) for the life of the server.
+ * Probe for an optional Python package. A guest request must not run pip.
+ * Cached per process; a miss is retried after a cooldown.
  */
-function optionalModule(module: string, pipName: string): () => Promise<boolean> {
+function optionalModule(module: string): () => Promise<boolean> {
   let state: { at: number; result: Promise<boolean> } | null = null;
   return () => {
     if (state && Date.now() - state.at < PROBE_RETRY_MS) return state.result;
@@ -114,16 +111,10 @@ function optionalModule(module: string, pipName: string): () => Promise<boolean>
       const probe = await ensurePython();
       if (!probe.ok) return false;
       const check = await run(bin, ["-c", `import ${module}`], 8_000).catch(() => ({ code: 1 }));
-      if (check.code === 0) return true;
-      const install = await run(bin, ["-m", "pip", "install", "--quiet", pipName], 90_000).catch(
-        () => ({ code: 1 }),
-      );
-      return install.code === 0;
+      return check.code === 0;
     })();
     // Hold at a far-future stamp WHILE the probe is in flight so a second caller
-    // arriving mid-install (the pip step can run ~90s, longer than PROBE_RETRY_MS)
-    // gets this same promise instead of kicking off a concurrent pip install into
-    // the same site-packages. Mutate this entry directly (not the module-level
+    // gets this same promise. Mutate this entry directly (not the module-level
     // `state`, which a racing call may have replaced) so the settle pins the
     // right probe: forever on success, `now` on failure so the cooldown runs
     // from when it failed rather than caching `false` until restart.
@@ -141,5 +132,5 @@ function optionalModule(module: string, pipName: string): () => Promise<boolean>
   };
 }
 
-export const ensurePySocks = optionalModule("socks", "PySocks");
-export const ensureImpersonate = optionalModule("curl_cffi", "curl_cffi");
+export const ensurePySocks = optionalModule("socks");
+export const ensureImpersonate = optionalModule("curl_cffi");

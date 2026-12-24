@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createBulkItems, DEFAULT_BULK_OPTIONS } from "./bulk-download.ts";
+import {
+  parseBulkQueueSnapshot,
+  readPersistedBulkQueue,
+  serializeBulkQueueSnapshot,
+  writePersistedBulkQueue,
+} from "./bulk-persistence.ts";
+
+function memoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => void map.set(key, String(value)),
+    removeItem: (key) => void map.delete(key),
+    clear: () => map.clear(),
+    key: (index) => [...map.keys()][index] ?? null,
+    get length() { return map.size; },
+  };
+}
+
+test("queue snapshots round-trip settings and item metadata", () => {
+  const [item] = createBulkItems(["jNQXAC9IVRw"], "720p");
+  item.title = "Me at the zoo";
+  item.author = "jawed";
+  item.collectionTitle = "Favorites";
+  item.collectionIndex = 3;
+  const snapshot = {
+    version: 1 as const,
+    updatedAt: 123,
+    items: [item],
+    globalPreset: "720p" as const,
+    expandPlaylists: false,
+    playlistLimit: 200,
+    outputTemplate: "{index} - {title}.{ext}",
+    queueOptions: { ...DEFAULT_BULK_OPTIONS, maxConcurrency: 3 },
+  };
+  const restored = parseBulkQueueSnapshot(serializeBulkQueueSnapshot(snapshot));
+  assert.equal(restored?.items.length, 1);
+  assert.equal(restored?.items[0]?.title, "Me at the zoo");
+  assert.equal(restored?.items[0]?.collectionTitle, "Favorites");
+  assert.equal(restored?.items[0]?.collectionIndex, 3);
+  assert.equal(restored?.globalPreset, "720p");
+  assert.equal(restored?.expandPlaylists, false);
+  assert.equal(restored?.playlistLimit, 200);
+  assert.equal(restored?.outputTemplate, "{index} - {title}.{ext}");
+  assert.equal(restored?.queueOptions.maxConcurrency, 3);
+});
+
+test("interrupted active items restore as ready instead of pretending partial files resume", () => {
+  const downloading = createBulkItems(["jNQXAC9IVRw"], "1080p")[0];
+  downloading.status = "downloading";
+  downloading.progress = 73;
+  downloading.downloadUrl = "blob:stale";
+  const resolving = createBulkItems(["aqz-KE-bpKQ"], "audio")[0];
+  resolving.status = "resolving";
+  resolving.progress = 42;
+  const completed = createBulkItems(["5Eqb_-j3FDA"], "360p")[0];
+  completed.status = "completed";
+  completed.progress = 100;
+  const snapshot = {
+    version: 1 as const,
+    updatedAt: 1,
+    items: [downloading, resolving, completed],
+    globalPreset: "1080p" as const,
+    expandPlaylists: true,
+    playlistLimit: 100,
+    outputTemplate: "{title}.{ext}",
+    queueOptions: DEFAULT_BULK_OPTIONS,
+  };
+  const restored = parseBulkQueueSnapshot(serializeBulkQueueSnapshot(snapshot));
+  assert.equal(restored?.items[0]?.status, "ready");
+  assert.equal(restored?.items[0]?.progress, 0);
+  assert.equal(restored?.items[0]?.downloadUrl, null);
+  assert.equal(restored?.items[1]?.status, "ready");
+  assert.equal(restored?.items[1]?.progress, 0);
+  assert.equal(restored?.items[2]?.status, "completed");
+  assert.equal(restored?.items[2]?.progress, 100);
+});
+
+test("malformed snapshots and malformed items are discarded safely", () => {
+  assert.equal(parseBulkQueueSnapshot("not json"), null);
+  assert.equal(parseBulkQueueSnapshot('{"version":99}'), null);
+  const restored = parseBulkQueueSnapshot(JSON.stringify({
+    version: 1,
+    updatedAt: 1,
+    items: [
+      { id: "bad", preset: "1080p" },
+      { id: "jNQXAC9IVRw", preset: "1080p", status: "downloading", progress: 20 },
+    ],
+  }));
+  assert.equal(restored?.items.length, 1);
+  assert.equal(restored?.items[0]?.id, "jNQXAC9IVRw");
+  assert.equal(restored?.items[0]?.status, "ready");
+});
+
+test("queue storage is isolated per owner", () => {
+  const storage = memoryStorage();
+  const item = createBulkItems(["jNQXAC9IVRw"], "1080p")[0];
+  writePersistedBulkQueue("u:alice", {
+    version: 1,
+    updatedAt: 1,
+    items: [item],
+    globalPreset: "1080p",
+    expandPlaylists: true,
+    playlistLimit: 100,
+    outputTemplate: "{title}.{ext}",
+    queueOptions: DEFAULT_BULK_OPTIONS,
+  }, storage);
+  assert.equal(readPersistedBulkQueue("u:alice", storage)?.items.length, 1);
+  assert.equal(readPersistedBulkQueue("u:bob", storage), null);
+  assert.equal(readPersistedBulkQueue("guest", storage), null);
+});

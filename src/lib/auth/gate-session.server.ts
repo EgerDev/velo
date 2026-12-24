@@ -262,7 +262,7 @@ export function gateIdentitySessions() {
                   email: (
                     identity.email ?? `${identity.sub}@viewer.grok.invalid`
                   ).toLowerCase(),
-                  emailVerified: Boolean(identity.email),
+                  emailVerified: identity.emailVerified,
                   name: identity.name ?? "Grok user",
                 },
                 account: {

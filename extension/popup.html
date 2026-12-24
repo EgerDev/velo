@@ -14,7 +14,7 @@
         <div class="logo-icon">⚡</div>
         <div class="logo-text">
           <span class="logo-title">VELO</span>
-          <span class="logo-subtitle">YouTube & AI Studio</span>
+          <span class="logo-subtitle">YouTube Media Studio</span>
         </div>
       </div>
       <div class="header-actions">
@@ -120,6 +120,22 @@
             </svg>
             <span>Open in Velo Studio</span>
           </button>
+
+          <button id="btn-dl-4k" class="btn btn-ghost">
+            <span>4K UHD</span>
+          </button>
+
+          <button id="btn-open-transcript-direct" class="btn btn-ghost">
+            <span>Transcript Studio</span>
+          </button>
+
+          <button id="btn-copy-clean-url" class="btn btn-ghost">
+            <span>Copy Clean URL</span>
+          </button>
+
+          <button id="btn-copy-ts-url" class="btn btn-ghost">
+            <span>Copy Link @ Time</span>
+          </button>
         </div>
       </div>
 
@@ -128,7 +144,7 @@
         <h3>No YouTube Video Active</h3>
         <p>Navigate to any YouTube video or Short, or paste a link below:</p>
         <div class="quick-input-row">
-          <input type="text" id="manual-url-input" placeholder="Paste YouTube URL...">
+          <input type="text" id="manual-url-input" aria-label="YouTube URL" placeholder="Paste YouTube URL...">
           <button id="btn-manual-fetch" class="btn btn-primary">Go</button>
         </div>
       </div>
@@ -149,9 +165,9 @@
         </div>
       </div>
 
-      <!-- 1-Click AI Prompts -->
+      <!-- 1-Click External Chatbot Prompts -->
       <div class="ai-prompts-section">
-        <span class="section-label">⚡ 1-Click AI Prompt Library</span>
+        <span class="section-label">1-Click Prompt Prep (copy for ChatGPT / Claude / Grok)</span>
         <div class="ai-prompts-grid">
           <button class="ai-prompt-btn" data-prompt="summary">
             <span>📝 Summary</span>
@@ -170,7 +186,7 @@
 
       <!-- Cue Search & List -->
       <div class="transcript-search-bar">
-        <input type="text" id="transcript-search" placeholder="Search spoken words...">
+        <input type="text" id="transcript-search" aria-label="Search spoken words" placeholder="Search spoken words...">
       </div>
 
       <div id="transcript-cues-list" class="transcript-cues-list">
@@ -183,6 +199,7 @@
       <div class="queue-toolbar">
         <span id="queue-count-label" class="queue-count">0 items in queue</span>
         <div class="queue-toolbar-actions">
+          <button id="btn-copy-queue-urls" class="btn btn-sm btn-ghost">Copy URLs</button>
           <button id="btn-download-queue" class="btn btn-sm btn-primary">Download All</button>
           <button id="btn-clear-queue" class="btn btn-sm btn-ghost">Clear</button>
         </div>

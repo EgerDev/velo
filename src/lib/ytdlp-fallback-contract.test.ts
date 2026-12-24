@@ -16,6 +16,7 @@ test("Given failed saved yt-dlp routes, When the download caller continues, Then
   assert.match(meta, /markDead: markDirectYtdlpBlocked/);
   assert.equal(meta.match(/runHops\(null, tryHop\)/g)?.length, 2);
   assert.match(source, /allowDirectFallback: false/);
+  assert.match(source, /The YouTube session stays off a direct connection/);
   assert.equal(source.includes("savedRoutes.length === 0"), false);
 });
 

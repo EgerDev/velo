@@ -29,6 +29,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   const btnDlAudio = document.getElementById("btn-dl-audio");
   const btnAddQueue = document.getElementById("btn-add-queue");
   const btnOpenVelo = document.getElementById("btn-open-velo");
+  const btnDl4k = document.getElementById("btn-dl-4k");
+  const btnOpenTranscriptDirect = document.getElementById("btn-open-transcript-direct");
+  const btnCopyCleanUrl = document.getElementById("btn-copy-clean-url");
+  const btnCopyTsUrl = document.getElementById("btn-copy-ts-url");
   const manualUrlInput = document.getElementById("manual-url-input");
   const btnManualFetch = document.getElementById("btn-manual-fetch");
   const btnSyncSession = document.getElementById("btn-sync-session");
@@ -47,6 +51,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Queue Tab Elements
   const queueCountLabel = document.getElementById("queue-count-label");
   const queueItemsList = document.getElementById("queue-items-list");
+  const btnCopyQueueUrls = document.getElementById("btn-copy-queue-urls");
   const btnDownloadQueue = document.getElementById("btn-download-queue");
   const btnClearQueue = document.getElementById("btn-clear-queue");
 
@@ -231,6 +236,48 @@ document.addEventListener("DOMContentLoaded", async () => {
   btnOpenVelo?.addEventListener("click", () => {
     if (!activeVideo) return;
     void openVelo(videoQuery(activeVideo.id));
+  });
+
+  btnDl4k?.addEventListener("click", () => {
+    if (!activeVideo) return;
+    void openVelo(videoQuery(activeVideo.id, { preset: "uhd", auto: "1" }));
+  });
+
+  btnOpenTranscriptDirect?.addEventListener("click", () => {
+    if (!activeVideo) return;
+    void openVelo(videoQuery(activeVideo.id, { tab: "transcript" }));
+  });
+
+  btnCopyCleanUrl?.addEventListener("click", async () => {
+    if (!activeVideo) return;
+    const ok = await copyToClipboard(`https://youtu.be/${activeVideo.id}`);
+    if (ok && btnCopyCleanUrl) {
+      btnCopyCleanUrl.innerHTML = "<span>✓ Copied</span>";
+      setTimeout(() => (btnCopyCleanUrl.innerHTML = "<span>Copy Clean URL</span>"), 1400);
+    }
+  });
+
+  btnCopyTsUrl?.addEventListener("click", async () => {
+    if (!activeVideo) return;
+    let sec = 0;
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id != null && chrome.scripting?.executeScript) {
+        const [{ result }] = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: () => Math.floor(document.querySelector("video")?.currentTime || 0),
+        });
+        if (typeof result === "number" && result > 0) sec = result;
+      }
+    } catch {
+      // fallback to URL t param or 0
+    }
+    const url = sec > 0 ? `https://youtu.be/${activeVideo.id}?t=${sec}` : `https://youtu.be/${activeVideo.id}`;
+    const ok = await copyToClipboard(url);
+    if (ok && btnCopyTsUrl) {
+      btnCopyTsUrl.innerHTML = `<span>✓ Copied${sec > 0 ? ` @${sec}s` : ""}</span>`;
+      setTimeout(() => (btnCopyTsUrl.innerHTML = "<span>Copy Link @ Time</span>"), 1400);
+    }
   });
 
   btnAddQueue?.addEventListener("click", async () => {
@@ -527,6 +574,18 @@ document.addEventListener("DOMContentLoaded", async () => {
       });
     });
   }
+
+  btnCopyQueueUrls?.addEventListener("click", async () => {
+    const res = await chrome.runtime.sendMessage({ type: "QUEUE_GET" });
+    const queue = res?.queue || [];
+    if (!queue.length) return;
+    const text = queue.map((i) => `https://www.youtube.com/watch?v=${i.id}`).join("\n");
+    const ok = await copyToClipboard(text);
+    if (ok && btnCopyQueueUrls) {
+      btnCopyQueueUrls.textContent = "✓ Copied";
+      setTimeout(() => (btnCopyQueueUrls.textContent = "Copy URLs"), 1400);
+    }
+  });
 
   btnDownloadQueue?.addEventListener("click", async () => {
     const res = await chrome.runtime.sendMessage({ type: "QUEUE_GET" });

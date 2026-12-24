@@ -1,4 +1,3 @@
-import "@/lib/ipv4-bind.server";
 import { run } from "@/lib/ytdlp-proc.server";
 import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,6 +13,7 @@ import {
   formatYtdlpFailure,
   isAudioItag,
   pythonBin,
+  type MediaSections,
   type YtdlpFailure,
 } from "@/lib/ytdlp-auth";
 import { markSocksDead, markSocksGood, releaseSocks, takeSocks } from "@/lib/socks-pool.server";
@@ -25,6 +25,10 @@ import {
   markDirectYtdlpBlocked,
   TMP_PREFIX,
 } from "@/lib/ytdlp-python.server";
+import type { ArchivePostprocessOptions } from "@/lib/archive-postprocess";
+import { muxOutputFilename } from "@/lib/split-chapters.server";
+import { downloadCacheVariant, type AudioTrackSelection } from "@/lib/download-variant";
+import { selectDownloadedMedia } from "@/lib/media-output.server";
 import {
   acquireYtdlpSlot,
   coalesceFile,
@@ -52,25 +56,36 @@ async function runClient(opts: {
   /** Set for a user-configured proxy: it MAY carry the session (cookies). */
   trustedProxy?: boolean;
   impersonate?: boolean;
+  sections?: MediaSections;
+  postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
   signal?: AbortSignal;
 }): Promise<string> {
-  const args = ytdlpArgv(opts);
+  let processProxy = opts.proxy;
+  if (opts.proxy) {
+    const { resolvePinnedProxyUrl } = await import("@/lib/proxy-transport.server");
+    const resolved = await resolvePinnedProxyUrl(opts.proxy);
+    if (!resolved.ok) throw new Error(resolved.error.safeMessage);
+    processProxy = resolved.value;
+  }
+  const args = ytdlpArgv({ ...opts, proxy: processProxy });
   return withRetry(
     async () => {
-      const leftovers = (await readdir(opts.dir)).filter((name) => name.startsWith("media."));
+      const leftovers = (await readdir(opts.dir)).filter((name) =>
+        name.startsWith("media.") || name.startsWith("chapter-"),
+      );
       await Promise.all(leftovers.map((name) => rm(join(opts.dir, name), { force: true })));
       let result = await run(pythonBin(), args, ytdlpRunTimeoutMs(opts), opts.signal);
-      if (result.code !== 0 && /requested format is not available/i.test(result.stderr)) {
+      // The availability-widening fallback chain ends in bare `bestaudio` /
+      // `+ba` — the ORIGINAL language. For an exact-track download that is a
+      // silently-wrong file, so the honest "format not available" error stands.
+      if (result.code !== 0 && !opts.audioTrack && /requested format is not available/i.test(result.stderr)) {
         const altArgs = [...args];
         const fIdx = altArgs.indexOf("-f");
         if (fIdx >= 0) {
-          if (isAudioItag(opts.itag)) {
-            altArgs[fIdx + 1] =
-              `${altArgs[fIdx + 1]}/${opts.itag}-7/${opts.itag}-0/bestaudio[ext=m4a]/251-7/251-0/bestaudio`;
-          } else {
-            altArgs[fIdx + 1] =
-              `${altArgs[fIdx + 1]}/${opts.itag}+140-7/${opts.itag}+140-0/${opts.itag}+ba[ext=m4a]/${opts.itag}+251-7/${opts.itag}+ba/bv[height<=1080]+ba/270/614/96/${opts.itag}`;
-          }
+          const { wideningAudioFallback, wideningVideoFallback } = await import("@/lib/ytdlp-auth");
+          const widening = isAudioItag(opts.itag) ? wideningAudioFallback(opts.itag) : wideningVideoFallback(opts.itag);
+          altArgs[fIdx + 1] = `${altArgs[fIdx + 1]}/${widening}`;
           result = await run(pythonBin(), altArgs, ytdlpRunTimeoutMs(opts), opts.signal);
         }
       }
@@ -81,9 +96,10 @@ async function runClient(opts: {
         });
         throw Object.assign(new Error(formatYtdlpFailure(opts.client, fail)), { ytdlp: fail });
       }
-      const files = (await readdir(opts.dir)).filter((name) => name.startsWith("media."));
-      if (!files[0]) throw new Error(`${opts.client}: produced no file.`);
-      return files[0];
+      const files = await readdir(opts.dir);
+      const media = selectDownloadedMedia(files);
+      if (!media) throw new Error(`${opts.client}: produced no file.`);
+      return media;
     },
     {
       attempts: 2,
@@ -120,6 +136,9 @@ async function muxOne(opts: {
   itag: number;
   cookies?: string;
   pot?: string;
+  sections?: MediaSections;
+  postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
   signal?: AbortSignal;
 }): Promise<MuxResult> {
   // Before the tmpdir, the client ladder and the SOCKS hops: none of that can
@@ -168,7 +187,7 @@ async function muxOne(opts: {
 
     const attempt = async (client: string, proxy?: string, trustedProxy = false): Promise<MuxResult> => {
       checkLadder();
-      const filename = await runClient({
+      const mediaFilename = await runClient({
         dir,
         id: opts.id,
         itag: opts.itag,
@@ -183,8 +202,12 @@ async function muxOne(opts: {
         proxy,
         trustedProxy,
         impersonate,
+        sections: opts.sections,
+        postprocess: opts.postprocess,
+        audioTrack: opts.audioTrack,
         signal: opts.signal,
       });
+      const filename = await muxOutputFilename(dir, mediaFilename, opts.postprocess);
       const filePath = join(dir, filename);
       if (!(await looksLikeMediaFile(filePath))) throw new Error(`${client}: not a media file.`);
       const size = (await stat(filePath)).size;
@@ -203,10 +226,20 @@ async function muxOne(opts: {
     // healthy-proxy "stop" verdict (private video) must not poison it — same
     // rule as the pool loop below. Its own stage, outside `!loggedIn`, so a
     // logged-in session also gets the proxy hop.
-    const [{ userProxyLadderSafe }, { attemptSelectedRoutes }] = await Promise.all([
+    const [{ userProxyLadder }, { attemptSelectedRoutes }] = await Promise.all([
       import("@/lib/user-proxy.server"), import("@/lib/proxy-selector.server"),
     ]);
-    const userProxies = await userProxyLadderSafe("ytdlp");
+    let userProxies: Awaited<ReturnType<typeof userProxyLadder>> = [];
+    try {
+      userProxies = await userProxyLadder("ytdlp");
+    } catch (error) {
+      if (loggedIn) {
+        throw new Error(
+          "Saved proxies could not be loaded. The YouTube session stays off a direct connection.",
+        );
+      }
+      errors.push(error instanceof Error ? error.message : "proxy list unavailable");
+    }
     const savedRoutes = userProxies.map((route) => ({ kind: "proxy", id: route.id, protocol: route.protocol, trusted: true } as const));
     const savedOutcome = await attemptSelectedRoutes<MuxResult>(savedRoutes, async (selected) => {
       if (selected.kind !== "proxy") return { ok: false };
@@ -289,6 +322,14 @@ async function muxOne(opts: {
       }
     }
 
+    // A configured proxy that failed must not be replaced by this server's
+    // address while the YouTube session file is still on the command.
+    if (loggedIn && userProxies.length > 0) {
+      throw new Error(
+        "Saved proxies did not finish this save. The YouTube session stays off a direct connection.",
+      );
+    }
+
     // Direct is the final fallback, after every configured and free route.
     for (const client of clients) {
       checkLadder();
@@ -314,11 +355,16 @@ export async function downloadWithYtdlp(opts: {
   itag: number;
   cookies?: string;
   pot?: string;
+  sections?: MediaSections;
+  postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
   signal?: AbortSignal;
 }): Promise<Response> {
   const privateMux = Boolean(opts.cookies?.trim());
-  if (!privateMux) {
-    const cached = await muxCacheGet(opts.id, opts.itag);
+  const uncachedMux = privateMux || Boolean(opts.sections);
+  const postprocessVariant = downloadCacheVariant({ postprocess: opts.postprocess, audioTrack: opts.audioTrack });
+  if (!uncachedMux) {
+    const cached = await muxCacheGet(opts.id, opts.itag, postprocessVariant);
     if (cached) {
       if (opts.signal?.aborted) throw new Error("aborted");
       return mediaFileResponse(cached.path, cached.filename, "cache", "anon", cached.size);
@@ -326,15 +372,15 @@ export async function downloadWithYtdlp(opts: {
   }
 
   const runMux = async () => {
-    const release = await acquireYtdlpSlot(privateMux ? opts.signal : undefined);
+    const release = await acquireYtdlpSlot(uncachedMux ? opts.signal : undefined);
     try {
-      return await muxOne({ ...opts, signal: privateMux ? opts.signal : undefined });
+      return await muxOne({ ...opts, signal: uncachedMux ? opts.signal : undefined });
     } finally {
       release();
     }
   };
 
-  if (privateMux) {
+  if (uncachedMux) {
     const produced = await runMux();
     return mediaFileResponse(
       produced.path,
@@ -348,12 +394,12 @@ export async function downloadWithYtdlp(opts: {
     );
   }
 
-  const stored = await coalesceFile(`${opts.id}.${opts.itag}`, async () => {
-    const cached = await muxCacheGet(opts.id, opts.itag);
+  const stored = await coalesceFile(`${opts.id}.${opts.itag}${postprocessVariant ? `.${postprocessVariant}` : ""}`, async () => {
+    const cached = await muxCacheGet(opts.id, opts.itag, postprocessVariant);
     if (cached) return cached;
     const produced = await runMux();
     try {
-      return await muxCachePut(opts.id, opts.itag, produced.path, produced.filename);
+      return await muxCachePut(opts.id, opts.itag, produced.path, produced.filename, postprocessVariant);
     } finally {
       void rm(produced.tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }

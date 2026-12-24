@@ -12,6 +12,7 @@ export {
   formatBytes,
   formatViews,
   formatCompactCount,
+  publishedAtFromInfo,
   formatPublished,
   codecFromMime,
 } from "./youtube-parse.ts";

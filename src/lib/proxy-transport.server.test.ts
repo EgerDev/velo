@@ -7,6 +7,7 @@ import { createSocks5Proxy } from "./proxy-test-fixtures/socks5.ts";
 import { createRangeTarget, createStatusTarget } from "./proxy-test-fixtures/target.ts";
 import {
   fetchThroughExplicitProxy,
+  resolvePinnedProxyUrl,
   resolveProxyEndpoint,
   type ProxyOperationResult,
   type ProxyTransportError,
@@ -425,4 +426,24 @@ test("SOCKS explicit route turns Response construction failures into typed clean
   } finally {
     await Promise.all([proxy.close(), target.close()]);
   }
+});
+
+test("process proxy resolution pins the validated public address while preserving credentials", async () => {
+  const result = await resolvePinnedProxyUrl("http://user:pass@proxy.example:8443", {
+    lookup: async () => ["93.184.216.34"],
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const pinned = new URL(result.value);
+  assert.equal(pinned.hostname, "93.184.216.34");
+  assert.equal(pinned.port, "8443");
+  assert.equal(pinned.username, "user");
+  assert.equal(pinned.password, "pass");
+});
+
+test("process proxy resolution refuses a rebinding answer instead of passing the hostname through", async () => {
+  const result = await resolvePinnedProxyUrl("http://proxy.example:8080", {
+    lookup: async () => ["93.184.216.34", "127.0.0.1"],
+  });
+  expectFailure(result, "forbidden_proxy_address");
 });

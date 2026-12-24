@@ -1,3 +1,4 @@
+import { fetchDirectIpv4 } from "@/lib/ipv4-bind.server";
 import { createFileRoute } from "@tanstack/react-router";
 import { feedUrlForChannelId, parseChannelFeed, parseChannelInput } from "@/lib/watch-feed";
 
@@ -18,7 +19,7 @@ async function resolveChannelId(raw: string): Promise<string | null> {
       : "vanity" in ref
         ? `c/${ref.vanity}`
         : `user/${ref.user}`;
-  const page = await fetch(`https://www.youtube.com/${path}`, {
+  const page = await fetchDirectIpv4(`https://www.youtube.com/${path}`, {
     headers: { accept: "text/html", "accept-language": "en-US,en;q=0.9" },
     signal: AbortSignal.timeout(12_000),
   });
@@ -42,6 +43,9 @@ export const Route = createFileRoute("/api/feed")({
   server: {
     handlers: {
       GET: async ({ request }) => {
+        const { crossSiteResponse } = await import("@/lib/auth/isolation.server");
+        const crossSite = crossSiteResponse(request);
+        if (crossSite) return crossSite;
         const params = new URL(request.url).searchParams;
         const rawChannel = params.get("channel") ?? "";
         const directId = params.get("channelId") ?? "";
@@ -68,7 +72,7 @@ export const Route = createFileRoute("/api/feed")({
         }
 
         try {
-          const upstream = await fetch(feedUrlForChannelId(channelId), {
+          const upstream = await fetchDirectIpv4(feedUrlForChannelId(channelId), {
             headers: { accept: "application/atom+xml,text/xml" },
             signal: AbortSignal.timeout(12_000),
           });

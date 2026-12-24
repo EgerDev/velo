@@ -82,13 +82,14 @@ export function parseVideoId(input: string): string | null {
 export function parsePlaylistId(input: string): string | null {
   const raw = cleanYoutubeInput(input);
   if (!raw) return null;
+  if (raw === "WL" || raw === "LL") return raw;
   if (PLAYLIST_ID_RE.test(raw)) return raw;
 
   const url = asYoutubeUrl(raw);
   if (!url) return null;
   const list = url.searchParams.get("list");
   if (!list) return null;
-  if (list === "WL" || list === "LL") return null;
+  if (list === "WL" || list === "LL") return list;
   if (PLAYLIST_ID_RE.test(list) || /^[a-zA-Z0-9_-]{13,80}$/.test(list)) return list;
   return null;
 }
@@ -184,11 +185,42 @@ export function formatCompactCount(count: number | null | undefined, noun: strin
   return `${count} ${noun}`;
 }
 
+/**
+ * Publish time for a resolved video.
+ *
+ * youtubei.js 18.2 puts the microformat `publish_date` and `upload_date` on
+ * `basic_info`. `start_timestamp` is the premiere clock, so it is only a
+ * fallback when neither date is present.
+ */
+export function publishedAtFromInfo(basic: {
+  publish_date?: string | null;
+  upload_date?: string | null;
+  start_timestamp?: Date | string | null;
+}): string | null {
+  for (const raw of [basic.publish_date, basic.upload_date]) {
+    const iso = dateToIso(raw);
+    if (iso) return iso;
+  }
+  return dateToIso(basic.start_timestamp);
+}
+
+function dateToIso(value: string | Date | null | undefined): string | null {
+  if (!value) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  // Microformat dates are calendar days, not instants. Pin them to UTC midnight
+  // so a US-locale server does not shift the displayed day.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return `${trimmed}T00:00:00.000Z`;
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
 export function formatPublished(iso: string | null | undefined): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  return date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
 }
 
 export function codecFromMime(mime: string): string | null {

@@ -1,16 +1,47 @@
-import { downloadHeaders } from "@/lib/guest-id";
-import { mintPoToken } from "@/lib/resolve-video";
-import { classifyDownloadError, errorFromResponse } from "@/lib/download-error";
-import type { HybridStep } from "@/lib/hybrid-download";
-import type { PendingSave } from "@/lib/builder-save";
-import { saveMediaBlob } from "@/lib/builder-save";
-import { fileBasename, type VideoPreset } from "@/lib/youtube";
-import type { DownloadProgress } from "@/lib/download-client";
-import { createSpeedProbe, formatSpeed } from "@/lib/speed-probe";
-import { isVideoOnlyItag } from "@/lib/ytdlp-auth";
-import { linkAbort } from "@/lib/abort-link";
-import { nameForBlob } from "@/lib/media-name";
-import { readBlob } from "@/lib/hybrid-net";
+import { classifyDownloadError, errorFromResponse } from "./download-error.ts";
+import type { HybridStep } from "./hybrid-download.ts";
+import type { PendingSave } from "./builder-save.ts";
+import { saveMediaBlob } from "./builder-save.ts";
+import type { VideoPreset } from "./youtube-types.ts";
+import { fileBasename } from "./safe-filename.ts";
+import type { DownloadProgress } from "./download-client.ts";
+import { createSpeedProbe, formatSpeed } from "./speed-probe.ts";
+import { isVideoOnlyItag } from "./ytdlp-auth.ts";
+import { mediaCacheScope } from "./media-cache-owner.ts";
+import { linkAbort } from "./abort-link.ts";
+import { nameForBlob } from "./media-name.ts";
+import { readBodyToBlob } from "./read-body.ts";
+import {
+  hasArchivePostprocess,
+  normalizeArchivePostprocess,
+  type ArchivePostprocessOptions,
+} from "./archive-postprocess.ts";
+import { downloadCacheVariant, type AudioTrackSelection } from "./download-variant.ts";
+
+export type BuilderDownloadDeps = {
+  fetchImpl?: typeof fetch;
+  makeHeaders?: () => Headers | Promise<Headers>;
+  mintPoToken?: (videoId: string) => Promise<string>;
+  fetchSameHop?: (opts: {
+    videoId: string;
+    itag: number;
+    pot?: string | null;
+    signal?: AbortSignal;
+    onProgress?: (label: string, percent: number) => void;
+  }) => Promise<Blob>;
+  save?: typeof saveMediaBlob;
+};
+
+async function defaultHeaders(): Promise<Headers> {
+  const { downloadHeaders } = await import("@/lib/guest-id");
+  return downloadHeaders({ "content-type": "application/json" });
+}
+
+async function defaultMintPoToken(videoId: string): Promise<string> {
+  const { mintPoToken } = await import("@/lib/resolve-video");
+  const info = await mintPoToken({ data: { id: videoId } });
+  return info?.token ?? "";
+}
 
 function assertMedia(blob: Blob, type: string | null): Blob {
   const mime = type ?? blob.type;
@@ -28,9 +59,14 @@ async function fetchServerItag(opts: {
   pot?: string;
   signal?: AbortSignal;
   onBytes?: (loaded: number, total: number) => void;
-}): Promise<Blob> {
-  const headers = downloadHeaders({ "content-type": "application/json" });
-  const response = await fetch("/api/builder", {
+  postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
+}, deps: BuilderDownloadDeps = {}): Promise<Blob> {
+  const headers = await (deps.makeHeaders ?? defaultHeaders)();
+  const postprocess = hasArchivePostprocess(opts.postprocess)
+    ? normalizeArchivePostprocess(opts.postprocess)
+    : undefined;
+  const response = await (deps.fetchImpl ?? fetch)("/api/builder", {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -38,12 +74,15 @@ async function fetchServerItag(opts: {
       itag: opts.itag,
       cookies: opts.cookies || "",
       pot: opts.pot || "",
+      postprocess,
+      audioTrack: opts.audioTrack ?? undefined,
     }),
     signal: opts.signal,
     redirect: "error",
   });
   if (!response.ok) throw await errorFromResponse(response, "Builder");
-  return assertMedia(await readBlob(response, opts.onBytes), response.headers.get("content-type"));
+  const { blob } = await readBodyToBlob(response, opts.onBytes);
+  return assertMedia(blob, response.headers.get("content-type"));
 }
 
 function raceBlobs(
@@ -94,12 +133,14 @@ export async function fetchBuilderBlob(opts: {
   signal?: AbortSignal;
   onBytes?: (loaded: number, total: number) => void;
   onProgress?: (label: string, percent: number) => void;
-}): Promise<Blob> {
-  const { fetchSameHopBlob } = await import("@/lib/bypass");
-  const server = { run: (signal: AbortSignal) => fetchServerItag({ ...opts, signal }) };
-  if (isVideoOnlyItag(opts.itag)) {
+  postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
+}, deps: BuilderDownloadDeps = {}): Promise<Blob> {
+  const server = { run: (signal: AbortSignal) => fetchServerItag({ ...opts, signal }, deps) };
+  if (isVideoOnlyItag(opts.itag) || hasArchivePostprocess(opts.postprocess) || opts.audioTrack) {
     return server.run(opts.signal ?? new AbortController().signal);
   }
+  const fetchSameHopBlob = deps.fetchSameHop ?? (await import("@/lib/bypass")).fetchSameHopBlob;
   return raceBlobs(
     [
       server,
@@ -129,7 +170,11 @@ export async function downloadViaBuilder(opts: {
   pendingSave?: PendingSave;
   onProgress?: (progress: DownloadProgress) => void;
   onSteps?: (steps: HybridStep[]) => void;
-}): Promise<void> {
+  postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: AudioTrackSelection | null;
+}, deps: BuilderDownloadDeps = {}): Promise<void> {
+  const scope = opts.pendingSave?.scope ?? mediaCacheScope();
+  scope.signal.throwIfAborted();
   const itag = opts.itag ?? opts.preset?.itag;
   if (!itag) throw new Error("Missing quality.");
   const steps: HybridStep[] = [
@@ -140,8 +185,7 @@ export async function downloadViaBuilder(opts: {
 
   let pot = "";
   try {
-    const info = await mintPoToken({ data: { id: opts.videoId } });
-    pot = info?.token ?? "";
+    pot = await (deps.mintPoToken ?? defaultMintPoToken)(opts.videoId);
   } catch {
     /* guest still works */
   }
@@ -149,6 +193,7 @@ export async function downloadViaBuilder(opts: {
   try {
     // Server already muxes 137+140 (or HLS 96) on the matching hop.
     // A second /api/builder call for audio would double quota and race two SOCKS downloads.
+    scope.signal.throwIfAborted();
     const probe = createSpeedProbe();
     let lastEmit = 0;
     const blob = await fetchBuilderBlob({
@@ -156,6 +201,8 @@ export async function downloadViaBuilder(opts: {
       itag,
       cookies: opts.cookies,
       pot,
+      postprocess: opts.postprocess,
+      audioTrack: opts.audioTrack,
       signal: opts.signal,
       onProgress: (label, percent) => opts.onProgress?.({ label, percent, steps }),
       onBytes: (loaded, total) => {
@@ -179,7 +226,7 @@ export async function downloadViaBuilder(opts: {
           throttled: sample.throttled,
         });
       },
-    });
+    }, deps);
     steps[0] = {
       id: "builder",
       label: opts.preset?.audioItag
@@ -191,7 +238,13 @@ export async function downloadViaBuilder(opts: {
     opts.onProgress?.({ label: "Saving file", percent: 100, steps });
     if (opts.signal?.aborted) throw new Error("aborted");
     const name = nameForBlob(opts.filename || `${fileBasename(opts.title || "video")}.mp4`, blob);
-    await saveMediaBlob(blob, name, opts.pendingSave, { videoId: opts.videoId, itag }, opts.signal);
+    const save = deps.save ?? saveMediaBlob;
+    await save(blob, name, opts.pendingSave, {
+      videoId: opts.videoId,
+      itag,
+      scope,
+      cacheVariant: downloadCacheVariant({ postprocess: opts.postprocess, audioTrack: opts.audioTrack }),
+    }, opts.signal);
   } catch (err) {
     steps[0] = {
       id: "builder",

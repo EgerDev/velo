@@ -20,7 +20,10 @@ export function HomeModes(props: {
   preferredLang: string | null;
   batchIds: string[];
   signedIn: boolean;
+  accountScopeReady?: boolean;
+  expectedOwnerId?: string;
   onOpenVideo: (url: string) => void;
+  onQueueIds?: (videoIds: string[]) => void;
   onToolsStatus: (check: ToolCheck) => void;
 }) {
   const open = (singleUrl: string) => props.onOpenVideo(singleUrl);
@@ -30,6 +33,7 @@ export function HomeModes(props: {
         <div className="mt-8">
           <TranscriptStudio
             initialUrl={props.url}
+            signedIn={props.signedIn}
             preferredLang={props.preferredLang}
             onOpenInDownloader={open}
           />
@@ -39,6 +43,8 @@ export function HomeModes(props: {
           <BulkDownloader
             initialIds={props.batchIds}
             signedIn={props.signedIn}
+            accountScopeReady={props.accountScopeReady}
+            expectedOwnerId={props.expectedOwnerId}
             onSelectSingleVideo={open}
           />
         </div>
@@ -53,7 +59,7 @@ export function HomeModes(props: {
         </div>
       ) : (
         <div className="mt-8">
-          <WatchPanel onSelectVideo={open} />
+          <WatchPanel onSelectVideo={open} onQueueIds={props.onQueueIds} />
         </div>
       )}
     </Suspense>

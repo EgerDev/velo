@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import {
   createUserRowForLinkEmail,
+  redeemCopyPasteSession,
   spendLinkTokenByEmail,
   storeLinkToken,
 } from "./sign-in-link-store.server.ts";
@@ -114,4 +115,40 @@ test("a token is bound to its address and no redemption path verifies anyone", a
   const verified = Object.fromEntries(owners.rows.map((row) => [row.email, row["emailVerified"]]));
   assert.equal(verified[OTHER], false);
   assert.equal(verified[EMAIL], false, "mint/redeem never verifies either address");
+});
+
+test("a verified account keeps its sessions and the token is not spent", async () => {
+  const db = await fixture();
+  await db.query(
+    'insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values ($1, $2, $3, true, now(), now())',
+    ["u-verified", "Real Owner", EMAIL],
+  );
+  await db.query(
+    'insert into "session" (id, "expiresAt", token, "createdAt", "updatedAt", "userId") values ($1, now() + interval \'1 day\', $2, now(), now(), $3)',
+    ["sess-1", "existing-session-token", "u-verified"],
+  );
+  await storeLinkToken(db, EMAIL, hash("do-not-spend"));
+  const redeemed = await redeemCopyPasteSession(db, hash("do-not-spend"), () => null);
+  assert.equal(redeemed.ok, false);
+  if (!redeemed.ok) assert.match(redeemed.reason, /verified sign-in/);
+  const sessions = await db.query<{ token: string }>(
+    'select token from "session" where "userId" = $1',
+    ["u-verified"],
+  );
+  assert.deepEqual(sessions.rows.map((row) => row.token), ["existing-session-token"]);
+  const links = await db.query<{ value: string }>(
+    'select value from "verification" where identifier = $1',
+    [`velo-link:${EMAIL}`],
+  );
+  assert.equal(links.rows[0]?.value, hash("do-not-spend"));
+});
+
+test("an unverified local account can still redeem one session", async () => {
+  const db = await fixture();
+  await createUserRowForLinkEmail(db, EMAIL, "link-owner");
+  await storeLinkToken(db, EMAIL, hash("local-token"));
+  const redeemed = await redeemCopyPasteSession(db, hash("local-token"), () => null);
+  assert.equal(redeemed.ok, true);
+  const again = await redeemCopyPasteSession(db, hash("local-token"), () => null);
+  assert.equal(again.ok, false);
 });

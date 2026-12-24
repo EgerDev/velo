@@ -17,6 +17,28 @@ export const NLE_EXPORT_OPTIONS: {
 ];
 import type { ResolvedVideo } from "@/lib/youtube";
 import type { TranscriptCue } from "@/lib/transcript";
+import type {
+  ReadabilityReport,
+  RedactOptions,
+  SilenceGap,
+  SubtitleLintReport,
+  TranscriptDiffSummary,
+  TranscriptEntities,
+} from "@/lib/transcript-tools";
+
+export type TranscriptDownloadFormat =
+  | "txt"
+  | "srt"
+  | "vtt"
+  | "json"
+  | "md"
+  | "csv"
+  | "ass"
+  | "lrc"
+  | "anki"
+  | "html"
+  | "labels"
+  | "zip";
 
 export type TranscriptViewProps = {
   urlInput: string;
@@ -36,13 +58,42 @@ export type TranscriptViewProps = {
   selectedTrack: { languageName?: string; translatable?: boolean } | null;
   searchQuery: string;
   setSearchQuery: (v: string) => void;
+  searchRegex: boolean;
+  setSearchRegex: (v: boolean) => void;
+  searchCaseSensitive: boolean;
+  setSearchCaseSensitive: (v: boolean) => void;
+  searchError: string | null;
+  searchMatchCount: number;
+  readerMode: "cues" | "paragraphs";
+  setReaderMode: (v: "cues" | "paragraphs") => void;
   copyFormattedTranscript: (format: "plain" | "timestamped" | "srt" | "vtt" | "json") => void;
   copiedFormat: string | null;
-  downloadTranscriptFile: (format: "txt" | "srt" | "vtt" | "json") => void;
+  downloadTranscriptFile: (format: TranscriptDownloadFormat) => void;
   cues: TranscriptCue[];
   deletedCueIds: Set<number>;
   toggleDeleteCue: (id: number) => void;
+  excludeMatchingCues: () => void;
+  keepOnlyMatchingCues: () => void;
   restoreAllCues: () => void;
+  editCueText: (id: number, nextText: string) => void;
+  cleanFillers: () => void;
+  autoPunctuate: () => void;
+  formatSpeakers: () => void;
+  autoWrapLines: () => void;
+  shiftTiming: (offsetMs: number, rateScale?: number) => void;
+  lintReport: SubtitleLintReport;
+  diffSummary: TranscriptDiffSummary;
+  readability: ReadabilityReport;
+  silenceGaps: SilenceGap[];
+  entities: TranscriptEntities;
+  applyRedaction: (opts: RedactOptions) => number;
+  importLocalSubtitle: (raw: string, filename: string) => void;
+  applyFindReplace: (find: string, replace: string) => number;
+  canUndoEdits: boolean;
+  undoEdits: () => void;
+  secondaryLanguage: string;
+  handleSecondaryLanguageChange: (vssId: string) => void;
+  loadingSecondary: boolean;
   seekTo: (t: number) => void;
   handleNleExport: (format: NLEExportFormat) => void;
   copyAiPrompt: (template: (typeof AI_PROMPT_TEMPLATES)[0]) => void;
@@ -59,6 +110,14 @@ export type TranscriptViewProps = {
   translatedTo: { code: string; name: string } | null;
   readingMinutes: number;
   playingTime: number | null;
-  stats: { words: number; readingMinutes: number; cuesCount: number; excludedCount: number };
+  stats: {
+    words: number;
+    uniqueWords: number;
+    speakingRateWpm: number | null;
+    readingMinutes: number;
+    cuesCount: number;
+    excludedCount: number;
+    topKeywords: Array<{ word: string; count: number }>;
+  };
 };
 

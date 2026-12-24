@@ -1,4 +1,5 @@
-import { AlertTriangle, Check, FileText, Film, Link2, Loader2, Sparkles, X } from "lucide-react";
+import { useRef } from "react";
+import { AlertTriangle, Check, FileText, Film, Link2, Loader2, Sparkles, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatDuration } from "@/lib/youtube";
 import { SampleChipRow } from "@/components/sample-chips";
@@ -12,8 +13,9 @@ export function TranscriptForm(props: TranscriptViewProps) {
     copiedFormat, downloadTranscriptFile, cues, deletedCueIds, toggleDeleteCue, restoreAllCues,
     seekTo, handleNleExport, copyAiPrompt, copiedPromptId, loadingTranscript, filteredCues,
     activeCues, excludedCount, fps, setFps, showNleMenu, setShowNleMenu, onOpenInDownloader,
-    translatedTo, readingMinutes,
+    translatedTo, readingMinutes, importLocalSubtitle,
   } = props;
+  const subImportRef = useRef<HTMLInputElement>(null);
 
   return (
     <>
@@ -23,7 +25,7 @@ export function TranscriptForm(props: TranscriptViewProps) {
           e.preventDefault();
           void loadVideoTranscript(urlInput);
         }}
-        className="group relative flex flex-col sm:flex-row items-stretch sm:items-center gap-2 rounded-2xl bg-surface/90 p-2 border border-border shadow-lg backdrop-blur-xl focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20 transition-all duration-200"
+        className="group relative flex flex-col sm:flex-row items-stretch sm:items-center gap-2 rounded-2xl bg-surface/90 p-2 border border-border shadow-lg backdrop-blur-xl focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20 transition-interactive duration-200"
       >
         <div className="relative flex flex-1 items-center min-w-0">
           {urlInput ? (
@@ -37,7 +39,7 @@ export function TranscriptForm(props: TranscriptViewProps) {
             onChange={(e) => setUrlInput(e.target.value)}
             placeholder="Paste YouTube link for instant transcript extraction..."
             aria-label="YouTube link for transcript"
-            className="h-11 w-full bg-transparent px-2.5 text-sm sm:text-base text-fg placeholder:text-subtle/60 focus:outline-none font-sans"
+            className="h-11 w-full bg-transparent px-2.5 text-sm sm:text-base text-fg placeholder:text-subtle focus:outline-none font-sans"
             autoComplete="off"
             spellCheck={false}
           />
@@ -53,10 +55,31 @@ export function TranscriptForm(props: TranscriptViewProps) {
           ) : null}
         </div>
 
+          <input
+            ref={subImportRef}
+            type="file"
+            accept=".srt,.vtt,.sbv,.lrc,.txt"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void file.text().then((txt) => importLocalSubtitle(txt, file.name));
+              e.target.value = "";
+            }}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => subImportRef.current?.click()}
+            title="Open a local .srt, .vtt, .sbv, or .lrc subtitle file offline"
+            className="h-10 px-3 text-xs font-medium rounded-xl shrink-0"
+          >
+            <Upload className="size-3.5 mr-1" />
+            Import .SRT
+          </Button>
           <Button
             type="submit"
             disabled={loading}
-            className="h-10 min-w-24 px-4 text-xs font-semibold rounded-xl sm:flex-none bg-accent text-accent-fg hover:opacity-90 transition-all shadow-sm shrink-0"
+            className="h-10 min-w-24 px-4 text-xs font-semibold rounded-xl sm:flex-none bg-accent text-accent-fg hover:opacity-90 transition-interactive shadow-sm shrink-0"
           >
             {loading ? <Loader2 className="size-3.5 animate-spin mr-1.5" /> : <Sparkles className="size-3.5 mr-1.5" />}
             {loading ? "Working…" : "Get Transcript"}
@@ -86,7 +109,12 @@ export function TranscriptForm(props: TranscriptViewProps) {
               <p className="mt-1 text-xs sm:text-sm text-muted leading-relaxed">
                 {error}
               </p>
-              <div className="mt-3.5 flex items-center gap-2">
+              <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                {video?.captions.length && selectedLanguage ? (
+                  <Button type="button" size="sm" disabled={loadingTranscript} onClick={() => handleLanguageChange(selectedLanguage)}>
+                    Retry captions
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   variant="outline"
@@ -127,10 +155,10 @@ export function TranscriptForm(props: TranscriptViewProps) {
                 <h2 className="font-display text-lg sm:text-xl text-fg font-semibold leading-snug">
                   {video.title}
                 </h2>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-success/15 text-success border border-success/30">
+                {!loadingTranscript && !error && cues.length > 0 && <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-success/15 text-success border border-success/30">
                   <Check className="size-3" />
                   Transcript Ready
-                </span>
+                </span>}
               </div>
               <p className="mt-1 text-xs text-muted flex items-center gap-3">
                 <span>By <strong className="text-fg font-medium">{video.author}</strong></span>
@@ -142,7 +170,7 @@ export function TranscriptForm(props: TranscriptViewProps) {
             </div>
 
             {/* Downloader Jump Action */}
-            {onOpenInDownloader && (
+            {video.url && onOpenInDownloader && (
               <Button
                 variant="outline"
                 size="sm"

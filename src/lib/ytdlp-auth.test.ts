@@ -120,6 +120,29 @@ test("1080p Save uses the hop that works: 137+140 then Opus then HLS — not sil
   assert.ok(argv.includes("--force-ipv4"));
 });
 
+test("media sections add yt-dlp range-cutting flags only when requested", () => {
+  const base = { dir: "/tmp/x", id: "jNQXAC9IVRw", itag: 22, client: "web_embedded" };
+  const full = ytdlpArgv(base);
+  assert.equal(full.includes("--download-sections"), false);
+  assert.equal(full.includes("--force-keyframes-at-cuts"), false);
+
+  const clipped = ytdlpArgv({ ...base, sections: { start: 15, end: 75 } });
+  assert.equal(clipped[clipped.indexOf("--download-sections") + 1], "*00:15-01:15");
+  assert.ok(clipped.includes("--force-keyframes-at-cuts"));
+});
+
+test("media sections reject inverted, negative, and sub-second ranges", () => {
+  const base = { dir: "/tmp/x", id: "jNQXAC9IVRw", itag: 22, client: "web_embedded" };
+  for (const sections of [
+    { start: 75, end: 15 },
+    { start: -1, end: 15 },
+    { start: 15, end: 15.5 },
+    { start: Number.NaN, end: 15 },
+  ]) {
+    assert.throws(() => ytdlpArgv({ ...base, sections }), /Invalid media section/);
+  }
+});
+
 test("mux/HLS get 180s; 360p direct stays 45s; audio never HLS-stitched", () => {
   assert.equal(ytdlpRunTimeoutMs({ itag: 137 }), 180_000);
   assert.equal(ytdlpRunTimeoutMs({ itag: 18 }), 45_000);
@@ -487,4 +510,158 @@ test("only a genuinely absent binary counts as a missing interpreter", () => {
   );
   assert.equal(isMissingInterpreterError(new Error("spawn failed")), false);
   assert.equal(isMissingInterpreterError(null), false);
+});
+
+
+test("archival postprocess options emit explicit yt-dlp flags and a chapter output template", () => {
+  const argv = ytdlpArgv({
+    dir: "/tmp/x",
+    id: "jNQXAC9IVRw",
+    itag: 137,
+    client: "web_embedded",
+    postprocess: {
+      embedMetadata: true,
+      embedChapters: false,
+      embedThumbnail: true,
+      embedSubtitles: true,
+      subtitleLang: "pt-br",
+      subtitleAuto: true,
+      removeSponsorblock: true,
+      splitChapters: true,
+    },
+  });
+  assert.equal(argv.includes("--embed-metadata"), true);
+  assert.equal(argv.includes("--no-embed-chapters"), true);
+  assert.equal(argv.includes("--embed-chapters"), false);
+  assert.equal(argv.includes("--embed-thumbnail"), true);
+  assert.equal(argv.includes("--embed-subs"), true);
+  assert.equal(argv.includes("--write-auto-subs"), true);
+  assert.equal(argv[argv.indexOf("--compat-options") + 1], "no-keep-subs");
+  assert.equal(argv[argv.indexOf("--sub-langs") + 1], "pt-br");
+  assert.equal(argv[argv.indexOf("--sponsorblock-remove") + 1], "default");
+  assert.equal(argv.includes("--split-chapters"), true);
+  const outputs = argv.flatMap((arg, index) => (arg === "-o" ? [argv[index + 1] ?? ""] : []));
+  assert.equal(outputs.length, 2);
+  assert.equal(outputs[0], "/tmp/x/media.%(ext)s");
+  assert.equal(outputs[1], "chapter:/tmp/x/chapter-%(section_number)02d - %(title)s - %(section_title)s.%(ext)s");
+});
+
+test("manual subtitle embedding requests manual captions; chapter embedding is opt-in", () => {
+  const argv = ytdlpArgv({
+    dir: "/tmp/x",
+    id: "jNQXAC9IVRw",
+    itag: 22,
+    client: "web_embedded",
+    postprocess: {
+      embedMetadata: false,
+      embedChapters: true,
+      embedThumbnail: false,
+      embedSubtitles: true,
+      subtitleLang: "en",
+      subtitleAuto: false,
+      removeSponsorblock: false,
+      splitChapters: false,
+    },
+  });
+  assert.equal(argv.includes("--write-subs"), true);
+  assert.equal(argv.includes("--write-auto-subs"), false);
+  assert.equal(argv.includes("--embed-chapters"), true);
+  assert.equal(argv.includes("--no-embed-chapters"), false);
+});
+
+test("archival postprocessing gets the full ladder budget instead of the short media timeout", () => {
+  const plain = ytdlpRunTimeoutMs({ itag: 22 });
+  const archival = ytdlpRunTimeoutMs({
+    itag: 22,
+    postprocess: {
+      embedMetadata: true,
+      embedChapters: false,
+      embedThumbnail: false,
+      embedSubtitles: false,
+      subtitleLang: null,
+      subtitleAuto: false,
+      removeSponsorblock: false,
+      splitChapters: true,
+    },
+  });
+  assert.equal(archival > plain, true);
+});
+
+
+test("a chosen audio track replaces the bare audio itag with the exact guarded id", async () => {
+  const { ytdlpFormatSelector } = await import("./ytdlp-auth.ts");
+  const french = { language: "fr", ids: { 140: "140-12", 251: "251-4" } };
+  assert.equal(ytdlpFormatSelector(140, french), "140-12[language=fr]");
+  assert.equal(ytdlpFormatSelector(251, french), "251-4[language=fr]");
+});
+
+test("muxed video selectors pair the video with the exact track and never fall back to the wrong language", async () => {
+  const { ytdlpFormatSelector } = await import("./ytdlp-auth.ts");
+  const french = { language: "fr", ids: { 140: "140-12", 251: "251-4" } };
+  const sel1080 = ytdlpFormatSelector(137, french);
+  assert.equal(sel1080, "137+140-12[language=fr]/137+251-4[language=fr]");
+  assert.ok(!sel1080.includes("/96"), "HLS fallback carries the wrong language");
+  const selGeneric = ytdlpFormatSelector(248, french);
+  assert.equal(selGeneric, "248+140-12[language=fr]/248+251-4[language=fr]");
+});
+
+test("premuxed itags 18/22 substitute same-height video-only plus the exact track", async () => {
+  const { ytdlpFormatSelector } = await import("./ytdlp-auth.ts");
+  const french = { language: "fr", ids: { 140: "140-12", 251: "251-4" } };
+  assert.equal(
+    ytdlpFormatSelector(22, french),
+    "bestvideo[height<=720]+140-12[language=fr]/bestvideo[height<=720]+251-4[language=fr]",
+  );
+  assert.equal(
+    ytdlpFormatSelector(18, french),
+    "bestvideo[height<=360]+140-12[language=fr]/bestvideo[height<=360]+251-4[language=fr]",
+  );
+});
+
+test("missing track families and malformed ids fail honestly instead of smuggling selector syntax", async () => {
+  const { ytdlpFormatSelector } = await import("./ytdlp-auth.ts");
+  assert.throws(() => ytdlpFormatSelector(249, { language: "fr", ids: { 140: "140-12" } }), /not available|track/i);
+  assert.throws(() => ytdlpFormatSelector(140, { language: "fr", ids: { 140: "140-12/best" } }), /malformed|invalid/i);
+  assert.throws(() => ytdlpFormatSelector(95, { language: "fr", ids: { 140: "140-12", 251: "251-4" } }), /track/i);
+});
+
+test("a null language omits the guard and no track keeps legacy selectors", async () => {
+  const { ytdlpFormatSelector, WORKING_1080_SELECTOR } = await import("./ytdlp-auth.ts");
+  const noLang = { language: null, ids: { 140: "140-12" } };
+  assert.equal(ytdlpFormatSelector(140, noLang), "140-12");
+  assert.equal(ytdlpFormatSelector(137), WORKING_1080_SELECTOR);
+  assert.equal(ytdlpFormatSelector(140), "140");
+});
+
+
+test("a track missing one mux family still uses the family it has, and audio-only needs only its own family", async () => {
+  const { ytdlpFormatSelector } = await import("./ytdlp-auth.ts");
+  const opusOnly = { language: "fr", ids: { 251: "251-4", 249: "249-4" } };
+  assert.equal(ytdlpFormatSelector(137, opusOnly), "137+251-4[language=fr]");
+  assert.equal(ytdlpFormatSelector(249, opusOnly), "249-4[language=fr]");
+});
+
+
+test("ytdlpArgv uses the exact track selector when a track is chosen", async () => {
+  const { ytdlpArgv } = await import("./ytdlp-auth.ts");
+  const argv = ytdlpArgv({
+    dir: "/tmp/x",
+    id: "jNQXAC9IVRw",
+    itag: 137,
+    client: "web_embedded",
+    audioTrack: { language: "fr", ids: { 140: "140-12", 251: "251-4" } },
+  });
+  const fIndex = argv.indexOf("-f");
+  assert.equal(argv[fIndex + 1], "137+140-12[language=fr]/137+251-4[language=fr]");
+});
+
+
+test("the availability widening never guesses enumeration ids — bestaudio sorts the original first", async () => {
+  const { wideningAudioFallback, wideningVideoFallback } = await import("./ytdlp-auth.ts");
+  const audio = wideningAudioFallback(140);
+  assert.ok(!/-0(?:\/|$)/.test(audio) && !/-7(?:\/|$)/.test(audio), audio);
+  assert.equal(audio, "140/bestaudio[ext=m4a]/bestaudio");
+  const video = wideningVideoFallback(137);
+  assert.ok(!/\+140-0|\+140-7|\+251-0|\+251-7/.test(video), video);
+  assert.ok(video.includes("bestaudio") || video.includes("+ba"), video);
 });

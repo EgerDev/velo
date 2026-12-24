@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  bulkAbortStatus,
   calculateQueueStats,
   createBulkItems,
   exportBatchJson,
@@ -34,6 +35,21 @@ Check out these videos:
     const result = extractYoutubeLinks(raw);
     assert.equal(result.playlistIds.length, 1);
     assert.equal(result.playlistIds[0], "PLrAXtmErZgOdP_8GztsuKi9up55ofpq42");
+  });
+
+  it("extracts watch-later, liked, and channel collections", () => {
+    const channelId = "UCabcdefghijklmnopqrstuv";
+    const raw = `
+https://www.youtube.com/playlist?list=WL
+https://www.youtube.com/playlist?list=LL
+https://www.youtube.com/@veritasium/videos
+https://www.youtube.com/channel/${channelId}
+`;
+    const result = extractYoutubeLinks(raw);
+    assert.deepEqual(result.playlistIds, ["WL", "LL"]);
+    assert.equal(result.channelInputs.length, 2);
+    assert.ok(result.channelInputs.some((input) => input.includes("@veritasium")));
+    assert.ok(result.channelInputs.some((input) => input.includes(channelId)));
   });
 
   it("handles empty or garbage input gracefully", () => {
@@ -248,5 +264,15 @@ describe("extractYoutubeLinks on a huge one-line paste", () => {
     const result = extractYoutubeLinks(text);
     assert.ok(performance.now() - started < 1000, "extraction must not go quadratic");
     assert.equal(result.playlistIds.length, 20000);
+  });
+});
+
+describe("bulkAbortStatus", () => {
+  it("does not requeue a save picker the user cancelled, while queue pauses stay resumable", () => {
+    assert.equal(bulkAbortStatus({ pickerCancelled: true }), "skipped");
+    const signal = new AbortController();
+    signal.abort();
+    assert.equal(bulkAbortStatus({ pickerCancelled: true, signal: signal.signal }), "ready");
+    assert.equal(bulkAbortStatus({ pickerCancelled: false }), "ready");
   });
 });

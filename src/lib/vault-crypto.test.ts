@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import {
   decryptCookies,
+  decryptCookiesDetailed,
   decryptSecret,
   encryptCookies,
   encryptSecret,
@@ -35,6 +36,7 @@ after(() => {
 test("proxy credentials are encrypted even when the cookie vault key is unset", () => {
   delete process.env.VELO_VAULT_KEY;
   delete process.env.BETTER_AUTH_SECRET;
+  delete process.env.DATABASE_URL;
   const proxy = "http://audit-user:audit-pass@127.0.0.1:8080";
   const stored = encryptSecret(proxy);
   assert.ok(stored.startsWith("v1:gcm:"));
@@ -45,6 +47,7 @@ test("proxy credentials are encrypted even when the cookie vault key is unset", 
 
 test("proxy encryption falls back to the stable authentication secret", () => {
   delete process.env.VELO_VAULT_KEY;
+  delete process.env.DATABASE_URL;
   process.env.BETTER_AUTH_SECRET = "stable deployed auth secret";
   const proxy = "socks5://127.0.0.1:1080";
   const stored = encryptSecret(proxy);
@@ -78,6 +81,7 @@ test("proxy decryption reports use of the previous key during rotation", () => {
 test("production proxy crypto refuses a process-local key", () => {
   delete process.env.VELO_VAULT_KEY;
   delete process.env.BETTER_AUTH_SECRET;
+  delete process.env.DATABASE_URL;
   process.env.NODE_ENV = "production";
   assert.throws(() => encryptSecret("http://127.0.0.1:8080"), /stable proxy vault key/i);
   assert.throws(() => fingerprintSecret("http://127.0.0.1:8080"), /stable proxy vault key/i);
@@ -131,11 +135,34 @@ test("decrypting under a different key than the one that encrypted throws", () =
   process.env.VELO_VAULT_KEY = "key used at write time";
   const stored = encryptCookies(JAR);
   process.env.VELO_VAULT_KEY = "a rotated, different key";
+  delete process.env.VELO_VAULT_KEY_PREVIOUS;
   assert.throws(() => decryptCookies(stored));
+});
+
+test("cookie decryption accepts the previous vault key during rotation", () => {
+  process.env.VELO_VAULT_KEY = "cookie-old";
+  const stored = encryptCookies(JAR);
+  process.env.VELO_VAULT_KEY = "cookie-new";
+  process.env.VELO_VAULT_KEY_PREVIOUS = "cookie-old";
+  assert.deepEqual(decryptCookiesDetailed(stored), { plaintext: JAR, key: "previous" });
+  assert.equal(decryptCookies(stored), JAR);
+});
+
+test("a shared database refuses proxy crypto without VELO_VAULT_KEY in every environment", () => {
+  delete process.env.VELO_VAULT_KEY;
+  process.env.DATABASE_URL = "postgres://shared.example/db";
+  process.env.BETTER_AUTH_SECRET = "auth-secret-must-not-wrap-proxy-rows";
+  process.env.NODE_ENV = "development";
+  assert.throws(() => encryptSecret("http://proxy.example:8080"), /VELO_VAULT_KEY/);
+  process.env.NODE_ENV = "production";
+  assert.throws(() => encryptSecret("http://proxy.example:8080"), /VELO_VAULT_KEY/);
+  delete process.env.NODE_ENV;
+  assert.throws(() => encryptSecret("http://proxy.example:8080"), /VELO_VAULT_KEY/);
 });
 
 test("without VELO_VAULT_KEY on an embedded database the jar is still encrypted with a process-stable key", () => {
   delete process.env.VELO_VAULT_KEY;
+  delete process.env.DATABASE_URL;
   delete process.env.NODE_ENV; // embedded PGLite preview / local dev
   const first = encryptCookies(JAR);
   const second = encryptCookies(JAR);

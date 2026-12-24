@@ -1,4 +1,3 @@
-import "@/lib/ipv4-bind.server";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { parseVideoId } from "@/lib/youtube";
@@ -14,6 +13,9 @@ export const Route = createFileRoute("/api/ytdlp")({
   server: {
     handlers: {
       POST: async ({ request }) => {
+        const { crossSiteResponse } = await import("@/lib/auth/isolation.server");
+        const crossSite = crossSiteResponse(request);
+        if (crossSite) return crossSite;
         let json: unknown;
         try {
           json = await request.json();
@@ -43,7 +45,7 @@ export const Route = createFileRoute("/api/ytdlp")({
             signal: request.signal,
           });
         } catch (err) {
-          await downloadQuotaRefund(request, 1);
+          await downloadQuotaRefund(request);
           const { isQueueError } = await import("@/lib/download-pool.server");
           if (isQueueError(err)) {
             const message = err instanceof Error ? err.message : "Lots of people are saving right now.";

@@ -1,13 +1,26 @@
 import { toast } from "@/lib/lazy-toast";
 import type { MutableRefObject } from "react";
 import { parsePlaylistId, parseVideoId, pickMuxedFallback, pickBestPreset, type ResolvedVideo, type VideoPreset } from "@/lib/youtube";
+import { parseChannelInput } from "@/lib/youtube-channel";
 import type { DownloadProgress } from "@/lib/download-client";
 import { beginBuilderSave, discardPendingSave, saveMediaBlob } from "@/lib/builder-save";
 import { classifyDownloadError, downloadHint, isUserAbort, shouldEscalateSave } from "@/lib/download-error";
 import { GUEST } from "@/lib/guest-copy";
 import type { ResultsView } from "@/lib/home-draft";
 import type { FallbackPrompt } from "@/components/home-single";
+import { mediaCacheScope } from "@/lib/media-cache-owner";
 import type { HistoryItem } from "@/lib/history-store";
+import { clipFilename } from "@/lib/clip-range";
+import type { MediaSections } from "@/lib/ytdlp-auth";
+import { withMetadataCookies } from "@/lib/metadata-payload";
+import {
+  archiveDownloadFilename,
+  archiveOptionsForPresetKind,
+  archivedHistoryArtifact,
+  hasArchivePostprocess,
+  normalizeArchivePostprocess,
+  type ArchivePostprocessOptions,
+} from "@/lib/archive-postprocess";
 
 let resolveService: Promise<typeof import("@/lib/resolve-video")> | null = null;
 
@@ -18,6 +31,7 @@ function loadResolveService() {
 
 export async function lookupVideo(opts: {
   raw: string | undefined;
+  signedIn: boolean;
   urlRef: MutableRefObject<string>;
   statusRef: MutableRefObject<string>;
   requestRef: MutableRefObject<number>;
@@ -55,10 +69,11 @@ export async function lookupVideo(opts: {
   opts.setOffer(null);
   if (!keepResults) opts.setResults(null);
   const playlistId = parsePlaylistId(trimmed);
+  const channelRef = parseChannelInput(trimmed);
   try {
     if (id) {
       const { resolveVideo } = await loadResolveService();
-      const result = await resolveVideo({ data: { url: trimmed } });
+      const result = await resolveVideo({ data: withMetadataCookies(opts.signedIn, { url: trimmed }) });
       if (requestId !== opts.requestRef.current) return;
       opts.applyVideo(result);
       if (opts.urlRef.current === trimmed) opts.updateUrl(result.url);
@@ -67,14 +82,22 @@ export async function lookupVideo(opts: {
     }
     if (playlistId) {
       const { resolvePlaylist } = await loadResolveService();
-      const playlist = await resolvePlaylist({ data: { url: trimmed } });
+      const playlist = await resolvePlaylist({ data: withMetadataCookies(opts.signedIn, { url: trimmed }) });
+      if (requestId !== opts.requestRef.current) return;
+      opts.setResults({ kind: "playlist", playlist });
+      opts.setStatus("idle");
+      return;
+    }
+    if (channelRef) {
+      const { resolveChannel } = await loadResolveService();
+      const playlist = await resolveChannel({ data: withMetadataCookies(opts.signedIn, { url: trimmed }) });
       if (requestId !== opts.requestRef.current) return;
       opts.setResults({ kind: "playlist", playlist });
       opts.setStatus("idle");
       return;
     }
     const { searchVideos } = await loadResolveService();
-    const items = await searchVideos({ data: { query: trimmed } });
+    const items = await searchVideos({ data: withMetadataCookies(opts.signedIn, { query: trimmed }) });
     if (requestId !== opts.requestRef.current) return;
     if (items.length === 0) {
       opts.setError("No videos matched that search.");
@@ -95,6 +118,9 @@ export async function runHomeDownload(opts: {
   target: ResolvedVideo;
   preset: VideoPreset;
   usedFallback?: boolean;
+  clip?: MediaSections;
+  postprocess?: Partial<ArchivePostprocessOptions>;
+  audioTrack?: import("@/lib/download-variant").AudioTrackSelection | null;
   pending?: ReturnType<typeof beginBuilderSave>;
   isPending: boolean;
   signedIn: boolean;
@@ -113,13 +139,25 @@ export async function runHomeDownload(opts: {
   opts.abortRef.current?.abort();
   const abort = new AbortController();
   opts.abortRef.current = abort;
-  const pendingSave = opts.pending ?? beginBuilderSave(`${opts.target.title}.${opts.preset.ext}`);
+  const postprocess = archiveOptionsForPresetKind(
+    normalizeArchivePostprocess(opts.postprocess),
+    opts.preset.kind,
+  );
+  const downloadName = opts.clip
+    ? clipFilename(opts.target.title, opts.preset.ext, opts.clip)
+    : archiveDownloadFilename(opts.target.title, opts.preset.ext, postprocess);
+  const pendingSave = opts.pending ?? beginBuilderSave(downloadName);
+  if (pendingSave.scope !== mediaCacheScope()) {
+    void discardPendingSave(pendingSave);
+    return;
+  }
+  const signal = AbortSignal.any([abort.signal, pendingSave.scope.signal]);
   let wrote = false;
   // Race legs that lost can still report after the save settles; letting them
   // through replaced the final failure message (or a newer run's progress).
   let settled = false;
   const onProgress = (next: DownloadProgress) => {
-    if (!settled && opts.abortRef.current === abort) opts.setProgress(next);
+    if (!settled && !signal.aborted && opts.abortRef.current === abort) opts.setProgress(next);
   };
   void import("@/lib/media-cache")
     .then(({ persistStorage }) => persistStorage())
@@ -129,18 +167,22 @@ export async function runHomeDownload(opts: {
   opts.setProgress({ label: "Starting download", percent: 4 });
   try {
     if (!opts.preset.id.startsWith("fmt-")) opts.rememberPreset(opts.preset.id);
-    const { downloadPresetFile } = await import("@/lib/download-client");
-    const saved = await downloadPresetFile({
+    const { downloadHomeMedia } = await import("@/lib/home-download-select");
+    const saved = await downloadHomeMedia({
       videoId: opts.target.id,
       title: opts.target.title,
       preset: opts.preset,
       signedIn: opts.signedIn,
       pendingSave,
-      signal: abort.signal,
+      signal,
       onProgress,
+      clip: opts.clip,
+      postprocess,
+      audioTrack: opts.audioTrack,
     });
     wrote = true;
     settled = true;
+    if (pendingSave.scope !== mediaCacheScope()) return;
     opts.record({
       id: opts.target.id,
       title: opts.target.title,
@@ -151,23 +193,27 @@ export async function runHomeDownload(opts: {
       lastItag: saved.itag,
       lastPreset: saved.title,
       lastExt: saved.ext,
+      ...(hasArchivePostprocess(postprocess) ? { postprocess } : {}),
+      ...(opts.audioTrack ? { audioTrack: opts.audioTrack } : {}),
     });
     toast.success(`Saving ${saved.title}`);
   } catch (err) {
     settled = true;
-    if (isUserAbort(err, abort.signal)) return;
+    if (isUserAbort(err, signal)) return;
     // Offline is not "YouTube restricted this quality": offering a lower one
     // would blame YouTube and cost the user quality when a retry would do.
     const offline = typeof navigator !== "undefined" && navigator.onLine === false;
-    if (!opts.usedFallback && opts.preset.audioItag && shouldEscalateSave(err) && !offline) {
+    if (!opts.clip && !opts.usedFallback && opts.preset.audioItag && shouldEscalateSave(err) && !offline) {
       const fallback = pickMuxedFallback(opts.target.presets, opts.preset);
       if (fallback && fallback.itag !== opts.preset.itag) {
         opts.setDownloading(false);
         opts.setFallbackPrompt({
+          scope: pendingSave.scope,
           target: opts.target,
           requestedPreset: opts.preset,
           fallbackPreset: fallback,
           errorText: err instanceof Error ? err.message : "YouTube restricted this stream.",
+          postprocess,
         });
         toast.warning(`YouTube restricted ${opts.preset.title}. Fallback option available below.`);
         return;
@@ -192,26 +238,45 @@ export async function runHomeDownload(opts: {
 
 export async function redownloadHistoryItem(opts: {
   item: HistoryItem;
+  signedIn: boolean;
   abortRef: MutableRefObject<AbortController | null>;
   updateUrl: (url: string) => void;
   applyVideo: (result: ResolvedVideo, itag?: number) => void;
-  runDownload: (target: ResolvedVideo, preset: VideoPreset, usedFallback: boolean, pending: ReturnType<typeof beginBuilderSave>) => Promise<void>;
+  runDownload: (
+    target: ResolvedVideo,
+    preset: VideoPreset,
+    usedFallback: boolean,
+    pending: ReturnType<typeof beginBuilderSave>,
+    clip?: MediaSections,
+    postprocess?: ArchivePostprocessOptions,
+    audioTrack?: import("@/lib/download-variant").AudioTrackSelection,
+  ) => Promise<void>;
   setDownloading: (v: boolean) => void;
   setProgress: (v: DownloadProgress) => void;
 }) {
   opts.abortRef.current?.abort();
   const abort = new AbortController();
   opts.abortRef.current = abort;
-  const pendingSave = beginBuilderSave(`${opts.item.title}.${opts.item.lastExt || "mp4"}`);
+  const artifact = archivedHistoryArtifact(opts.item);
+  const pendingSave = beginBuilderSave(artifact.filename);
   const { getCachedMedia, persistStorage, planRecentSave } = await import("@/lib/media-cache");
   void persistStorage();
-  const cached = await getCachedMedia(opts.item.id, opts.item.lastItag);
+  const cached = await getCachedMedia(opts.item.id, opts.item.lastItag, pendingSave.scope, artifact.cacheVariant);
+  if (pendingSave.scope !== mediaCacheScope()) {
+    void discardPendingSave(pendingSave);
+    return;
+  }
   const plan = planRecentSave(Boolean(cached));
   if (plan.action === "local" && cached) {
     opts.setDownloading(true);
     opts.setProgress({ label: plan.label, percent: 90 });
     try {
-      await saveMediaBlob(cached.blob, cached.filename, pendingSave, { videoId: opts.item.id, itag: cached.itag }, abort.signal);
+      await saveMediaBlob(cached.blob, cached.filename, pendingSave, {
+        videoId: opts.item.id,
+        itag: cached.itag,
+        scope: pendingSave.scope,
+        cacheVariant: artifact.cacheVariant,
+      }, abort.signal);
       opts.setProgress({ label: "Saved from this browser", percent: 100 });
       toast.success("Saved from Recent — skipped YouTube");
     } catch (err) {
@@ -228,11 +293,18 @@ export async function redownloadHistoryItem(opts: {
   toast.message("No local copy — fetching from YouTube again");
   try {
     const { resolveVideo } = await loadResolveService();
-    const result = await resolveVideo({ data: { url: opts.item.url } });
+    const result = await resolveVideo({ data: withMetadataCookies(opts.signedIn, { url: opts.item.url }) });
+    if (pendingSave.scope !== mediaCacheScope()) {
+      void discardPendingSave(pendingSave);
+      if (opts.abortRef.current === abort) opts.setDownloading(false);
+      return;
+    }
     opts.applyVideo(result, opts.item.lastItag);
     const preset =
       result.presets.find((p) => p.itag === opts.item.lastItag) ?? pickBestPreset(result.presets) ?? result.presets[0];
-    if (preset) await opts.runDownload(result, preset, false, pendingSave);
+    if (preset) {
+      await opts.runDownload(result, preset, false, pendingSave, undefined, artifact.postprocess, opts.item.audioTrack ?? undefined);
+    }
     else {
       void discardPendingSave(pendingSave);
       opts.setDownloading(false);

@@ -24,6 +24,24 @@
         margin: 0 0 12px;
         color: #9a9892;
       }
+      label {
+        display: block;
+        margin: 0 0 4px;
+        color: #9a9892;
+        font-size: 12px;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        margin: 0 0 10px;
+        height: 32px;
+        padding: 0 8px;
+        border: 0;
+        border-radius: 8px;
+        background: #1c1c1f;
+        color: #f2f1ee;
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+      }
       button {
         width: 100%;
         margin: 0 0 8px;
@@ -50,13 +68,15 @@
   <body>
     <main>
       <h1>Velo session</h1>
-      <p>Reads HttpOnly YouTube cookies this page cannot see, then sends them to an open Velo tab.</p>
-      <button id="send">Send to Velo tab</button>
+      <p>Reads HttpOnly YouTube cookies this page cannot see, then sends them to the Velo address below.</p>
+      <label for="origin">Velo address</label>
+      <input id="origin" type="url" spellcheck="false" placeholder="http://127.0.0.1:8080" />
+      <button id="send">Send to Velo</button>
       <button id="har" class="secondary">Capture live HAR</button>
       <button id="copy" class="secondary">Copy cookies.txt</button>
       <button id="download" class="secondary">Download cookies.txt</button>
       <p id="status"></p>
     </main>
-    <script src="popup.js"></script>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

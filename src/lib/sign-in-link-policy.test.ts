@@ -5,6 +5,7 @@ import {
   rateLimited,
   signInLinkAvailability,
   signInLinkDenial,
+  verifiedAccountLinkRefusal,
   type RateState,
 } from "./sign-in-link-policy.ts";
 
@@ -22,9 +23,24 @@ test("local dev with no federated sign-in keeps the only door open", () => {
   assert.equal(signInLinkDenial("dev@example.com", available), null);
 });
 
-test("an allowlist restricts minting to named addresses in any environment", () => {
-  const available = signInLinkAvailability({
+test("an allowlist does not reopen links once sign-in or a shared database exists", () => {
+  const configured = signInLinkAvailability({
     authConfigured: true,
+    allowlist: "Owner@Example.com, second@example.com",
+  });
+  assert.equal(configured.enabled, false);
+  const shared = signInLinkAvailability({
+    authConfigured: false,
+    databaseConfigured: true,
+    override: "true",
+    allowlist: "owner@example.com",
+  });
+  assert.equal(shared.enabled, false);
+});
+
+test("an allowlist still restricts the local copy-paste convenience", () => {
+  const available = signInLinkAvailability({
+    authConfigured: false,
     allowlist: "Owner@Example.com, second@example.com",
   });
   assert.equal(available.enabled, true);
@@ -47,13 +63,13 @@ test("the off switch beats every other setting", () => {
   assert.ok(signInLinkDenial("owner@example.com", available));
 });
 
-test("an explicit opt-in re-opens it on a configured deployment", () => {
+test("an explicit opt-in does not reopen links when mail is not sent", () => {
   const available = signInLinkAvailability({ authConfigured: true, override: "true" });
-  assert.equal(available.enabled, true);
-  assert.equal(signInLinkDenial("anyone@example.com", available), null);
+  assert.equal(available.enabled, false);
+  assert.match(signInLinkDenial("anyone@example.com", available) ?? "", /can’t send email/);
 });
 
-test("a production deployment with auth unconfigured stays closed unless explicitly opened", () => {
+test("a production deployment with auth unconfigured stays closed", () => {
   // A deployed app without the platform injections (no OAuth env, DATABASE_URL
   // set) must not boot with the takeover primitive on. Local dev keeps the
   // default-open behavior by passing production: false (or omitting it).
@@ -62,10 +78,15 @@ test("a production deployment with auth unconfigured stays closed unless explici
   assert.match(signInLinkDenial("anyone@example.com", available) ?? "", /can’t send email/);
 });
 
-test("an explicit opt-in re-opens it even in production", () => {
+test("an explicit opt-in does not reopen links in production", () => {
   const available = signInLinkAvailability({ authConfigured: true, override: "true", production: true });
-  assert.equal(available.enabled, true);
-  assert.equal(signInLinkDenial("anyone@example.com", available), null);
+  assert.equal(available.enabled, false);
+  assert.match(signInLinkDenial("anyone@example.com", available) ?? "", /can’t send email/);
+});
+
+test("a verified account is refused before a copy-paste session can replace it", () => {
+  assert.match(verifiedAccountLinkRefusal(true) ?? "", /verified sign-in/);
+  assert.equal(verifiedAccountLinkRefusal(false), null);
 });
 
 test("parseEmailAllowlist tolerates spacing, case, and empty entries", () => {

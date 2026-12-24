@@ -1,4 +1,3 @@
-import "@/lib/ipv4-bind.server";
 import { createFileRoute } from "@tanstack/react-router";
 import { parseVideoId } from "@/lib/youtube";
 
@@ -6,6 +5,9 @@ export const Route = createFileRoute("/api/bypass")({
   server: {
     handlers: {
       GET: async ({ request }) => {
+        const { crossSiteResponse } = await import("@/lib/auth/isolation.server");
+        const crossSite = crossSiteResponse(request);
+        if (crossSite) return crossSite;
         const url = new URL(request.url);
         const id = parseVideoId(url.searchParams.get("id") ?? "");
         const itag = Number(url.searchParams.get("itag") ?? "");
@@ -21,7 +23,7 @@ export const Route = createFileRoute("/api/bypass")({
           const { streamSameHop } = await import("@/lib/bypass.server");
           return await streamSameHop(id, itag, request.signal);
         } catch (err) {
-          await downloadQuotaRefund(request, 1);
+          await downloadQuotaRefund(request);
           const message = err instanceof Error ? err.message : "Bypass missed.";
           return Response.json({ error: message }, { status: 502 });
         }

@@ -1,16 +1,23 @@
-import "@/lib/ipv4-bind.server";
 import { createFileRoute } from "@tanstack/react-router";
-import { z } from "zod";
 import { parseVideoId } from "@/lib/youtube";
+import { mediaSectionsFromRange } from "@/lib/clip-range";
+import type { MediaSections } from "@/lib/ytdlp-auth";
+import type { ArchivePostprocessOptions } from "@/lib/archive-postprocess";
 
-const bodySchema = z.object({
-  id: z.string(),
-  itag: z.number().int().positive(),
-  cookies: z.string().max(400_000).optional(),
-  pot: z.string().max(4000).optional(),
-});
+import { builderRequestSchema } from "@/lib/builder-request";
 
-async function handleBuilder(request: Request, id: string, itag: number, cookies?: string, pot?: string) {
+const bodySchema = builderRequestSchema;
+
+async function handleBuilder(
+  request: Request,
+  id: string,
+  itag: number,
+  cookies?: string,
+  pot?: string,
+  sections?: MediaSections,
+  postprocess?: Partial<ArchivePostprocessOptions>,
+  audioTrack?: import("@/lib/download-variant").AudioTrackSelection,
+) {
   const { cookiesNeedSession, downloadQuotaResponse, downloadQuotaRefund } = await import("@/lib/guest-limit.server");
   const blocked = await cookiesNeedSession(request, cookies);
   if (blocked) return blocked;
@@ -20,9 +27,9 @@ async function handleBuilder(request: Request, id: string, itag: number, cookies
 
   try {
     const { streamBuilderDownload } = await import("@/lib/builder.server");
-    return await streamBuilderDownload({ id, itag, cookies, pot, signal: request.signal });
+    return await streamBuilderDownload({ id, itag, cookies, pot, sections, postprocess, audioTrack, signal: request.signal });
   } catch (err) {
-    await downloadQuotaRefund(request, 1);
+    await downloadQuotaRefund(request);
     const { isQueueError } = await import("@/lib/download-pool.server");
     if (isQueueError(err)) {
       const message = err instanceof Error ? err.message : "Lots of people are saving right now.";
@@ -39,12 +46,19 @@ async function handleBuilder(request: Request, id: string, itag: number, cookies
 export const Route = createFileRoute("/api/builder")({
   server: {
     handlers: {
-      GET: async () =>
-        Response.json(
+      GET: async ({ request }) => {
+        const { crossSiteResponse } = await import("@/lib/auth/isolation.server");
+        const crossSite = crossSiteResponse(request);
+        if (crossSite) return crossSite;
+        return Response.json(
           { error: "POST /api/builder with { id, itag, cookies, pot }. GET cannot carry a YouTube session." },
           { status: 405, headers: { Allow: "POST" } },
-        ),
+        );
+      },
       POST: async ({ request }) => {
+        const { crossSiteResponse } = await import("@/lib/auth/isolation.server");
+        const crossSite = crossSiteResponse(request);
+        if (crossSite) return crossSite;
         let json: unknown;
         try {
           json = await request.json();
@@ -57,7 +71,23 @@ export const Route = createFileRoute("/api/builder")({
         }
         const id = parseVideoId(parsed.data.id);
         if (!id) return Response.json({ error: "Bad video id." }, { status: 400 });
-        return handleBuilder(request, id, parsed.data.itag, parsed.data.cookies, parsed.data.pot);
+        let sections: MediaSections | undefined;
+        try {
+          sections = mediaSectionsFromRange(parsed.data.start, parsed.data.end);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "Invalid clip range.";
+          return Response.json({ error: message }, { status: 400 });
+        }
+        return handleBuilder(
+          request,
+          id,
+          parsed.data.itag,
+          parsed.data.cookies,
+          parsed.data.pot,
+          sections,
+          parsed.data.postprocess,
+          parsed.data.audioTrack as import("@/lib/download-variant").AudioTrackSelection | undefined,
+        );
       },
     },
   },

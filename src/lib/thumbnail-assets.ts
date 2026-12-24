@@ -14,12 +14,13 @@ export type ThumbnailItem = {
 export type ThumbnailBundle = {
   videoId: string;
   items: ThumbnailItem[];
+  storyboardFrames: ThumbnailItem[];
   maxResUrl: string;
   defaultJpgUrl: string;
 };
 
 /**
- * Generates the waterfall bundle of high-res YouTube thumbnails.
+ * Generates the waterfall bundle of high-res YouTube thumbnails plus the 3 keyframe preview stills.
  */
 export function resolveThumbnailBundle(videoId: string): ThumbnailBundle {
   const cleanId = (videoId || "").trim();
@@ -73,9 +74,19 @@ export function resolveThumbnailBundle(videoId: string): ThumbnailBundle {
     },
   ];
 
+  const storyboardFrames: ThumbnailItem[] = [1, 2, 3].map((idx) => ({
+    label: `Keyframe #${idx}`,
+    resolution: "480x360",
+    url: `https://i.ytimg.com/vi/${cleanId}/hq${idx}.jpg`,
+    ext: "jpg",
+    width: 480,
+    height: 360,
+  }));
+
   return {
     videoId: cleanId,
     items,
+    storyboardFrames,
     maxResUrl,
     defaultJpgUrl: maxResUrl,
   };
