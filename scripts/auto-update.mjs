@@ -42,6 +42,7 @@ import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import {
+  bisectFailing,
   buildUpdatePlan,
   describePlan,
   lockstepGroups,
@@ -162,21 +163,24 @@ function snapshot() {
 /**
  * Put the manifests back and reconcile node_modules to them.
  *
- * `npm install` and not `npm ci`: ci deletes node_modules first, so a network
- * blip during a rollback would leave no tree at all. install converges to the
- * restored lock without that window.
+ * `npm install` first and not `npm ci`: ci deletes node_modules first, so a
+ * network blip during a rollback would leave no tree at all. But an npm that
+ * crashed mid-install leaves half-renamed directories that every later install
+ * trips over (ENOTEMPTY), and only ci's clean slate clears those.
+ *
+ * Throws when neither works: with no known-good tree, every further attempt
+ * would fail for the same unrelated reason.
  * @param {ReturnType<typeof snapshot>} snap
  */
 async function restore(snap) {
   writeFileSync(PKG_PATH, snap.pkg);
   if (snap.lock !== null) writeFileSync(LOCK_PATH, snap.lock);
-  const result = await npm(["install", "--silent"], { quiet: true });
-  if (!result.ok) {
-    console.error("\n!! rollback reinstall failed — node_modules may not match package.json.");
-    console.error("   Recover with: npm ci");
-    console.error(result.output);
-  }
-  return result.ok;
+  if ((await npm(["install", "--silent"], { quiet: true })).ok) return;
+  console.log("   rollback reinstall failed — retrying with a clean npm ci");
+  if (await npmOk(["ci"])) return;
+  throw new Error(
+    "rollback failed — node_modules may not match package.json. Recover with: npm ci",
+  );
 }
 
 /**
@@ -239,9 +243,7 @@ async function attempt(label, install) {
   const snap = snapshot();
   console.log(`\n-> ${label}`);
   if (!(await install())) {
-    // A failed rollback leaves node_modules ahead of the manifests — the "red
-    // tree is never an outcome" contract is broken, so the run must not exit 0.
-    if (!(await restore(snap))) process.exitCode = 1;
+    await restore(snap);
     return { kept: false, failed: "install" };
   }
   const verdict = await verify();
@@ -250,7 +252,7 @@ async function attempt(label, install) {
     return { kept: true };
   }
   console.log(`   rolling back (${verdict.failed} failed)`);
-  if (!(await restore(snap))) process.exitCode = 1;
+  await restore(snap);
   return { kept: false, failed: verdict.failed, output: verdict.output };
 }
 
@@ -401,16 +403,19 @@ async function main() {
       async () => npmOk(["update", ...names]),
     );
     if (!batch.kept) {
-      // One bad release must not hold back the rest, so retry against the
-      // restored tree family by family (see lockstepGroups for why not singly).
+      // One bad release must not hold back the rest, so narrow it down against
+      // the restored tree by family (see lockstepGroups for why not singly).
       console.log("   batch failed — bisecting by package family");
-      for (const group of lockstepGroups(plan.inRange)) {
-        const groupNames = group.map((s) => s.name);
-        const one = await attempt(
-          groupNames.join(", "),
-          async () => npmOk(["update", ...groupNames]),
-        );
-        if (!one.kept) for (const name of groupNames) held.set(name, `${one.failed} failed`);
+      const bad = await bisectFailing(
+        lockstepGroups(plan.inRange),
+        batch.failed ?? "verify",
+        (groups) => {
+          const groupNames = groups.flat().map((s) => s.name);
+          return attempt(groupNames.join(", "), async () => npmOk(["update", ...groupNames]));
+        },
+      );
+      for (const { group, failed } of bad) {
+        for (const step of group) held.set(step.name, `${failed} failed`);
       }
     }
     // Report what the lockfile says landed, not what was planned: a dependent's
