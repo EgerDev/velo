@@ -276,7 +276,9 @@ export function lockstepGroups(steps) {
  * verify: with one bad family in twenty this is about ten of them, not twenty.
  *
  * Once the left half is kept, left + right is the set that just failed, so the
- * right half is split without being tried whole.
+ * right half is split without being tried whole. A single leftover is still
+ * tried on its own: the batch may have failed for a passing reason, and nothing
+ * should be held back on inference alone.
  * @template T
  * @param {T[]} groups a set already known to fail together
  * @param {string} failed why it failed
@@ -290,9 +292,9 @@ export async function bisectFailing(groups, failed, attempt) {
   const right = groups.slice(middle);
 
   const first = await attempt(left);
-  if (first.kept) return bisectFailing(right, failed, attempt);
+  if (first.kept && right.length > 1) return bisectFailing(right, failed, attempt);
 
-  const held = await bisectFailing(left, first.failed ?? failed, attempt);
+  const held = first.kept ? [] : await bisectFailing(left, first.failed ?? failed, attempt);
   const second = await attempt(right);
   if (second.kept) return held;
   return [...held, ...(await bisectFailing(right, second.failed ?? failed, attempt))];

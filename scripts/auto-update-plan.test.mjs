@@ -270,3 +270,9 @@ test("one bad group costs a logarithmic number of verify cycles, not one per gro
     assert.ok(attempts <= 10, `group ${bad} took ${attempts} attempts`);
   }
 });
+
+test("a batch that failed for a passing reason holds nothing back", async () => {
+  const { held, kept } = await simulateBisect(8, []);
+  assert.deepEqual(held, []);
+  assert.equal(kept.length, 8);
+});
