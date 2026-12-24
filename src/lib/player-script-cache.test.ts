@@ -37,6 +37,16 @@ test("clients sharing the cache download and parse the player script once per re
   assert.equal(downloads(), 2, "YouTube alternating between releases must not evict either");
 });
 
+test("a bad script is refetched after an hour instead of sticking until restart", async () => {
+  let clock = 0;
+  const cache = createPlayerScriptCache(() => clock);
+  await cache.set("0123abcd", new ArrayBuffer(8));
+  clock = 60 * 60_000 - 1;
+  assert.ok(await cache.get("0123abcd"));
+  clock += 1;
+  assert.equal(await cache.get("0123abcd"), undefined);
+});
+
 test("old releases are evicted", async () => {
   const cache = createPlayerScriptCache();
   for (let i = 0; i < 5; i++) await cache.set(`0000000${i}`, new ArrayBuffer(8));
