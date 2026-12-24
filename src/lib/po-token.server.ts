@@ -5,6 +5,7 @@ import { buildURL, getHeaders, parseLooseJSON, USER_AGENT } from "bgutils-js/uti
 import { createColdStartToken, WebPoMinter } from "bgutils-js/webpo";
 import { JSDOM } from "jsdom";
 import { sliceBalancedObject } from "@/lib/bypass-parse";
+import { holdPromise } from "@/lib/held-promise";
 
 type Minter = {
   mintAsWebsafeString: (binding: string) => Promise<string>;
@@ -33,9 +34,14 @@ const TOKEN_TTL_MS = 6 * 60 * 60 * 1000;
 // to both cache keys (player:/gvs:) — they share mintPoTokenUncached's catch.
 const COLD_START_TTL_MS = 90_000;
 
-let minterPromise: Promise<Minter> | null = null;
-let minterCreatedAt = 0;
-let lastMinterError: string | null = null;
+/**
+ * A failed mint is a homepage download plus, usually, a BotGuard VM in a fresh
+ * jsdom, and every video asks for two tokens. While YouTube serves a bot wall
+ * that repeated for each of them. Shorter than COLD_START_TTL_MS, so a recovery
+ * is still picked up before any cached cold-start token expires.
+ */
+const MINTER_FAILURE_BACKOFF_MS = 30_000;
+
 const tokenCache = new Map<
   string,
   { token: string; expires: number; method: PoTokenInfo["method"] }
@@ -279,27 +285,10 @@ async function createMinter(): Promise<Minter> {
   );
 }
 
-function getMinter(): Promise<Minter> {
-  if (minterPromise && Date.now() - minterCreatedAt < TOKEN_TTL_MS) {
-    return minterPromise;
-  }
-  minterCreatedAt = Date.now();
-  const pending = createMinter()
-    .then((minter) => {
-      lastMinterError = null;
-      return minter;
-    })
-    .catch((err) => {
-      if (minterPromise === pending) {
-        minterPromise = null;
-        minterCreatedAt = 0;
-      }
-      lastMinterError = err instanceof Error ? err.message : "BotGuard minter failed.";
-      throw err;
-    });
-  minterPromise = pending;
-  return pending;
-}
+const getMinter = holdPromise(createMinter, {
+  ttlMs: TOKEN_TTL_MS,
+  failureMs: MINTER_FAILURE_BACKOFF_MS,
+});
 
 export async function mintDualPoTokens(opts: {
   visitor?: string | null;
@@ -380,7 +369,7 @@ async function mintPoTokenUncached(
     evictTokenCache();
     return { token, method: "botguard", error: null };
   } catch (err) {
-    const error = err instanceof Error ? err.message : lastMinterError || "BotGuard failed.";
+    const error = err instanceof Error ? err.message : "BotGuard failed.";
     try {
       const token = createColdStartToken(videoId);
       tokenCache.set(cacheKey, {
