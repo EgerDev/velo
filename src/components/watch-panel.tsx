@@ -153,14 +153,26 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
     }
   }, [channels, feeds, loadOne]);
 
-  // Opt-in auto-refresh polling timer.
+  // Opt-in auto-refresh polling timer. A hidden tab with notifications off has
+  // nobody to show the result to, so it skips and catches up when it is shown.
+  const missedRefresh = useRef(false);
   useEffect(() => {
     if (!autoRefreshMinutes || !channels.length) return;
     const id = window.setInterval(() => {
-      void refreshAll(true);
+      if (document.hidden && !notificationsEnabled) missedRefresh.current = true;
+      else void refreshAll(true);
     }, autoRefreshMinutes * 60_000);
-    return () => window.clearInterval(id);
-  }, [autoRefreshMinutes, channels.length, refreshAll]);
+    const onVisible = () => {
+      if (document.hidden || !missedRefresh.current) return;
+      missedRefresh.current = false;
+      void refreshAll(true);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [autoRefreshMinutes, channels.length, notificationsEnabled, refreshAll]);
 
   const videosByChannel = useMemo(() => {
     const map: Record<string, FeedVideo[]> = {};
