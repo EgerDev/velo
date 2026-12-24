@@ -21,6 +21,8 @@ import {
 import { cropSquareCoverBlob } from "@/lib/contact-sheet";
 import { decodeBlobWaveformPeaks, synthesizePreviewPeaks } from "@/lib/audio-waveform";
 import { parseClockToken } from "@/lib/media-intelligence";
+import { nameForBlob } from "@/lib/media-name";
+import { fileBasename } from "@/lib/safe-filename";
 import { isEncoderSupported, preloadEncoder, releaseEncoder, type EncodeProgress } from "@/lib/audio-encoder";
 import { beginBuilderSave, discardPendingSave, saveMediaBlob } from "@/lib/builder-save";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
@@ -211,17 +213,23 @@ export function AudioStudio({ videoId, title, author, duration, chapters = [], a
     return parseClockToken(trimmed);
   }
 
-  // Warm the 32 MB core while the user is still choosing, so the first
-  // conversion doesn't pay the whole load.
+  // Warm the 32 MB core at the first touch of the panel, while the user is
+  // still choosing. Not on mount: opening the audio tab only to save the
+  // original track never needs it.
+  const warmed = useRef(false);
+  function warmEncoder() {
+    if (warmed.current) return;
+    warmed.current = true;
+    void preloadEncoder();
+  }
   useEffect(() => {
-    if (supported) void preloadEncoder();
     return () => {
       abortRef.current?.abort();
       // This panel is the core's only user. WASM memory never shrinks, so a
       // long conversion's heap would otherwise stay held for the whole tab.
       releaseEncoder();
     };
-  }, [supported]);
+  }, []);
 
   const profile = getAudioProfile(profileId);
   const busy = phase.kind === "fetching" || phase.kind === "converting";
@@ -346,11 +354,13 @@ export function AudioStudio({ videoId, title, author, duration, chapters = [], a
       setPhase({ kind: "fetching", percent: 4, label: "Fetching audio" });
 
       // Reuse a copy already in this browser before hitting YouTube again.
-      const { getCachedMedia } = await import("@/lib/media-cache");
+      const { getCachedMedia, putCachedMedia } = await import("@/lib/media-cache");
       const cached = await getCachedMedia(videoId, audioPreset.itag, pending.scope).catch(() => null);
       signal.throwIfAborted();
       let source: Blob;
-      if (cached?.blob) {
+      // Rows written before conversions stopped being cached can hold the
+      // converted file under this key. YouTube only serves these containers.
+      if (cached?.blob && /\.(m4a|mp4|webm|mkv)$/i.test(cached.filename)) {
         source = cached.blob;
         setPhase({ kind: "fetching", percent: 40, label: "Using the copy on this device" });
       } else {
@@ -367,6 +377,16 @@ export function AudioStudio({ videoId, title, author, duration, chapters = [], a
             setPhase({ kind: "fetching", percent, label });
           },
         });
+        void putCachedMedia(
+          {
+            videoId,
+            itag: audioPreset.itag,
+            // The server can answer with another container than the one asked for.
+            filename: nameForBlob(`${fileBasename(title)}.${audioPreset.ext}`, source),
+            blob: source,
+          },
+          pending.scope,
+        ).catch(() => undefined);
       }
       if (signal.aborted) return;
 
@@ -431,7 +451,9 @@ export function AudioStudio({ videoId, title, author, duration, chapters = [], a
       });
       if (signal.aborted) return;
 
-      await saveMediaBlob(result.blob, result.filename, pending, { videoId, itag: audioPreset.itag }, signal);
+      // Not cached: this key means the original track, and a second conversion
+      // would re-encode the first one's output.
+      await saveMediaBlob(result.blob, result.filename, pending, undefined, signal);
       wrote = true;
       setPhase({ kind: "done", filename: result.filename, size: result.blob.size });
       toast.success(`Saved ${result.filename}`);
@@ -458,7 +480,12 @@ export function AudioStudio({ videoId, title, author, duration, chapters = [], a
   }
 
   return (
-    <section className="mt-5 rounded-xl border border-border bg-surface/70 overflow-hidden" aria-label="Audio studio">
+    <section
+      className="mt-5 rounded-xl border border-border bg-surface/70 overflow-hidden"
+      aria-label="Audio studio"
+      onPointerDownCapture={warmEncoder}
+      onFocusCapture={warmEncoder}
+    >
       <div className="flex items-center justify-between gap-2 border-b border-border bg-elevated/50 px-3.5 py-2">
         <span className="flex items-center gap-2 font-mono text-xs font-medium uppercase tracking-wide text-muted">
           <AudioLines className="size-3.5 text-subtle" />
