@@ -21,6 +21,7 @@ import {
 import { cropSquareCoverBlob } from "@/lib/contact-sheet";
 import { decodeBlobWaveformPeaks, synthesizePreviewPeaks } from "@/lib/audio-waveform";
 import { parseClockToken } from "@/lib/media-intelligence";
+import { nameForBlob } from "@/lib/media-name";
 import { fileBasename } from "@/lib/safe-filename";
 import { isEncoderSupported, preloadEncoder, releaseEncoder, type EncodeProgress } from "@/lib/audio-encoder";
 import { beginBuilderSave, discardPendingSave, saveMediaBlob } from "@/lib/builder-save";
@@ -358,8 +359,8 @@ export function AudioStudio({ videoId, title, author, duration, chapters = [], a
       signal.throwIfAborted();
       let source: Blob;
       // Rows written before conversions stopped being cached can hold the
-      // converted file under this key.
-      if (cached?.blob && cached.filename.toLowerCase().endsWith(`.${audioPreset.ext}`)) {
+      // converted file under this key. YouTube only serves these containers.
+      if (cached?.blob && /\.(m4a|mp4|webm|mkv)$/i.test(cached.filename)) {
         source = cached.blob;
         setPhase({ kind: "fetching", percent: 40, label: "Using the copy on this device" });
       } else {
@@ -380,7 +381,8 @@ export function AudioStudio({ videoId, title, author, duration, chapters = [], a
           {
             videoId,
             itag: audioPreset.itag,
-            filename: `${fileBasename(title)}.${audioPreset.ext}`,
+            // The server can answer with another container than the one asked for.
+            filename: nameForBlob(`${fileBasename(title)}.${audioPreset.ext}`, source),
             blob: source,
           },
           pending.scope,
