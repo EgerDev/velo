@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { PGlite } from "@electric-sql/pglite";
+import { freshTestDatabase } from "../../scripts/pglite-test-db.mjs";
 import {
   createUserRowForLinkEmail,
   redeemCopyPasteSession,
@@ -15,12 +14,7 @@ const OTHER = "somebody-else@velo.test";
 
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
 
-async function fixture() {
-  const database = new PGlite();
-  const sql = await readFile(new URL("../../migrations/0001_auth.sql", import.meta.url), "utf8");
-  await database.exec(sql);
-  return database;
-}
+const fixture = () => freshTestDatabase(["0001_auth.sql"]);
 
 test("minting creates (or touches) the account WITHOUT granting proof-of-ownership", async () => {
   const db = await fixture();

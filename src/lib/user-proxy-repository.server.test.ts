@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { after, beforeEach, test } from "node:test";
-import { PGlite } from "@electric-sql/pglite";
+import { freshTestDatabase } from "../../scripts/pglite-test-db.mjs";
 import type { QueryResultRow } from "pg";
 import type { ProxyDatabase } from "./user-proxy-repository-db.server.ts";
 import { createUserProxyCompatibilityFacade } from "./user-proxy-compatibility.server.ts";
@@ -26,16 +25,14 @@ function foreignEnvelope(plaintext: string): string {
 const ORIGINAL_KEY = process.env.VELO_VAULT_KEY;
 const ORIGINAL_PREVIOUS_KEY = process.env.VELO_VAULT_KEY_PREVIOUS;
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
-const databases: PGlite[] = [];
 
-after(async () => {
+after(() => {
   if (ORIGINAL_KEY === undefined) delete process.env.VELO_VAULT_KEY;
   else process.env.VELO_VAULT_KEY = ORIGINAL_KEY;
   if (ORIGINAL_PREVIOUS_KEY === undefined) delete process.env.VELO_VAULT_KEY_PREVIOUS;
   else process.env.VELO_VAULT_KEY_PREVIOUS = ORIGINAL_PREVIOUS_KEY;
   if (ORIGINAL_NODE_ENV === undefined) delete process.env.NODE_ENV;
   else process.env.NODE_ENV = ORIGINAL_NODE_ENV;
-  await Promise.all(databases.map((database) => database.close()));
 });
 
 beforeEach(() => {
@@ -45,14 +42,10 @@ beforeEach(() => {
 });
 
 async function fixture() {
-  const database = new PGlite();
-  databases.push(database);
-  await database.waitReady;
-  const base = await readFile(new URL("../../migrations/0004_user_proxies.sql", import.meta.url), "utf8");
-  const operations = await readFile(new URL("../../migrations/0005_proxy_operations.sql", import.meta.url), "utf8");
-  await database.exec(base);
-  await database.exec(operations);
-  return { database, repository: createUserProxyRepository(database) };
+  const database = await freshTestDatabase(["0004_user_proxies.sql", "0005_proxy_operations.sql"]);
+  const repository = createUserProxyRepository(database);
+  repository.invalidateListCache(); // keyed by handle, and the handle is shared between tests
+  return { database, repository };
 }
 
 class InjectedTransactionError extends Error {

@@ -1,17 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { after, beforeEach, test } from "node:test";
-import { PGlite } from "@electric-sql/pglite";
+import { beforeEach, test } from "node:test";
+import { freshTestDatabase } from "../../scripts/pglite-test-db.mjs";
 import type { QueryResultRow } from "pg";
 import { GUEST_PLAN, IP_PLAN } from "./guest-limit.server.ts";
 import type { QuotaPlan } from "./quota-math.ts";
 import { refundTokensShared, sweepQuotaRows, takeTokensShared } from "./quota-store.server.ts";
-
-const databases: PGlite[] = [];
-
-after(async () => {
-  await Promise.all(databases.map((database) => database.close()));
-});
 
 beforeEach(() => {
   process.env.VELO_VAULT_KEY = "quota-store-test"; // keeps vault random-key path out of the picture
@@ -25,14 +19,7 @@ const GUEST: QuotaPlan = {
   windowMs: 10 * 60_000,
 };
 
-async function fixture() {
-  const database = new PGlite();
-  databases.push(database);
-  await database.waitReady;
-  const sql = await readFile(new URL("../../migrations/0006_quota_state.sql", import.meta.url), "utf8");
-  await database.exec(sql);
-  return database;
-}
+const fixture = () => freshTestDatabase(["0006_quota_state.sql"]);
 
 test("the shared store survives two handles: spend, block, refund, spend again", async () => {
   const database = await fixture();
