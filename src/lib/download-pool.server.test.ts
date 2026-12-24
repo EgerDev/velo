@@ -197,7 +197,7 @@ test("a shared job is aborted once every client has left for the grace period", 
   b.abort();
   await assert.rejects(second, /aborted/);
   assert.equal(job.signals[0]!.aborted, false, "the grace period has not passed");
-  await pause(80);
+  await pause(300);
   assert.equal(job.signals[0]!.aborted, true);
 });
 
@@ -214,6 +214,22 @@ test("a client that returns within the grace period rejoins the same job", async
   assert.equal(job.signals[0]!.aborted, false);
   job.finish();
   assert.deepEqual(await back, hit);
+});
+
+test("a job slower than the client's own timeout survives until a retry", async () => {
+  const job = manualJob();
+  const a = new AbortController();
+  const first = coalesceFile("slow", job.produce, a.signal, 10);
+  await pause(200);
+  a.abort();
+  await assert.rejects(first, /aborted/);
+
+  await pause(60);
+  assert.equal(job.signals[0]!.aborted, false, "it ran for 200ms, so a 10ms grace is not enough to drop it");
+  const retry = coalesceFile("slow", job.produce, new AbortController().signal, 10);
+  job.finish();
+  assert.deepEqual(await retry, hit);
+  assert.equal(job.signals.length, 1, "the retry must not start over");
 });
 
 test("a client arriving while a job is being torn down gets a fresh one", async () => {

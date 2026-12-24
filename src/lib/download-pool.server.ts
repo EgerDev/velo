@@ -103,13 +103,18 @@ export type FileHit = { path: string; filename: string; size: number };
 type CacheRow = FileHit & { key: string; at: number };
 
 const cacheIndex: CacheRow[] = [];
-/** How long a shared job outlives its last client, so a reload or a retry can rejoin it. */
-export const ABANDON_GRACE_MS = 20_000;
+/**
+ * The least time a shared job outlives its last client, so a reload or a retry
+ * can rejoin it. Longer than the 25s BotGuard wait that can sit between a
+ * failed builder save and its /api/ytdlp fallback.
+ */
+export const ABANDON_GRACE_MS = 30_000;
 
 type SharedJob = {
   promise: Promise<FileHit>;
   abort: AbortController;
   clients: number;
+  startedAt: number;
   abandon?: ReturnType<typeof setTimeout>;
 };
 
@@ -255,9 +260,13 @@ function extOf(filename: string): string {
 
 /**
  * One job per key, shared by every client that asks while it runs. A client
- * that disconnects stops waiting at once. When the last one has been gone for
- * `graceMs` the job's signal aborts, so yt-dlp stops holding a slot for a file
- * nobody will receive.
+ * that disconnects stops waiting at once. When the last one stays away, the
+ * job's signal aborts, so yt-dlp stops holding a slot for a file nobody will
+ * receive.
+ *
+ * The job waits as long as it has already run, and at least `graceMs`. The
+ * browser gives up on a request after 180s, so with a fixed short grace a save
+ * slower than that would be killed and restarted on every retry, forever.
  */
 export function coalesceFile(
   key: string,
@@ -270,7 +279,7 @@ export function coalesceFile(
   // An aborting job is already lost: joining it would fail a live client.
   if (!job || job.abort.signal.aborted) {
     const abort = new AbortController();
-    const started: SharedJob = { abort, clients: 0, promise: produce(abort.signal) };
+    const started: SharedJob = { abort, clients: 0, startedAt: Date.now(), promise: produce(abort.signal) };
     started.promise = started.promise.finally(() => {
       clearTimeout(started.abandon);
       if (coalesced.get(key) === started) coalesced.delete(key);
@@ -290,7 +299,10 @@ function joinJob(job: SharedJob, client: AbortSignal | undefined, graceMs: numbe
   return new Promise((resolve, reject) => {
     const leave = () => {
       job.clients -= 1;
-      if (job.clients === 0) job.abandon = setTimeout(() => job.abort.abort(), graceMs);
+      if (job.clients === 0) {
+        const grace = Math.max(graceMs, Date.now() - job.startedAt);
+        job.abandon = setTimeout(() => job.abort.abort(), grace);
+      }
       reject(new Error("aborted"));
     };
     client.addEventListener("abort", leave, { once: true });
