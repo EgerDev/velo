@@ -11,12 +11,12 @@
     "db:migrate": "node scripts/migrate.mjs",
     "build:dev": "node scripts/with-app-env.mjs vite build --mode development",
     "preview": "node scripts/with-app-env.mjs vite preview",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/tsc/velo.tsbuildinfo",
     "check:auth": "node scripts/check-auth-invariant.mjs",
     "update:deps": "node scripts/auto-update.mjs",
     "update:check": "node scripts/auto-update.mjs --check",
     "test": "node --test \"scripts/**/*.test.mjs\" && node scripts/run-ts-tests.mjs",
-    "lint": "eslint .",
+    "lint": "eslint . --cache --cache-strategy content --cache-location node_modules/.cache/eslint/",
     "format": "prettier --write ."
   },
   "dependencies": {

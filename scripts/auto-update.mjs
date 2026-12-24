@@ -39,7 +39,7 @@
  *   --skip-ytdlp   leave the Python side alone
  */
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   buildUpdatePlan,
@@ -52,6 +52,7 @@ import { projectRoot } from "./with-app-env.mjs";
 const ROOT = projectRoot();
 const PKG_PATH = join(ROOT, "package.json");
 const LOCK_PATH = join(ROOT, "package-lock.json");
+const ESLINT_CACHE_PATH = join(ROOT, "node_modules/.cache/eslint");
 
 /** Keep captured child output bounded — a failing test run can emit megabytes. */
 const MAX_CAPTURE = 64 * 1024;
@@ -184,6 +185,9 @@ async function restore(snap) {
  * @returns {Promise<{ ok: boolean, failed?: string, output?: string }>}
  */
 async function verify() {
+  // ESLint keys its cache on the config, not on the code of the plugins behind
+  // it, so an upgraded plugin could pass on results from the old one.
+  rmSync(ESLINT_CACHE_PATH, { recursive: true, force: true });
   const steps = [
     ["typecheck", ["run", "typecheck"]],
     ...(options.skipTests ? [] : [["test", ["run", "test"]]]),
