@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { createServer } from "node:net";
 import { test } from "node:test";
 import { createHttpConnectProxy } from "./proxy-test-fixtures/http-connect.ts";
@@ -182,6 +183,41 @@ test("explicit route never falls back when the chosen proxy refuses connections"
     // Then
     expectFailure(result, "connection_failed");
     assert.equal(target.requests().length, 0);
+  } finally {
+    await target.close();
+  }
+});
+
+test("a refused proxy on a port containing 407 is a connection failure, not an auth failure", async () => {
+  // Given: the error text carries the port, and "407" in it once read as HTTP 407.
+  // (OpenSSL's hex thread ids, such as 407D481EDE7D0000, did the same to the TLS test.)
+  let port = 0;
+  for (let candidate = 40700; candidate < 40800 && port === 0; candidate++) {
+    const probe = createServer();
+    try {
+      probe.listen(candidate, "127.0.0.1");
+      await once(probe, "listening");
+      port = candidate;
+    } catch {
+      // Taken: try the next one.
+    } finally {
+      await closeServer(probe);
+    }
+  }
+  assert.notEqual(port, 0, "no free port in 40700-40799");
+  const target = await createRangeTarget(BODY);
+  try {
+    // When
+    const result = await fetchThroughExplicitProxy({
+      proxyUrl: `http://127.0.0.1:${port}`,
+      targetUrl: target.url,
+      signal: AbortSignal.timeout(1_000),
+      maxResponseBytes: BODY.length,
+      allowPrivateProxyForTests: true,
+    });
+
+    // Then
+    expectFailure(result, "connection_failed");
   } finally {
     await target.close();
   }
