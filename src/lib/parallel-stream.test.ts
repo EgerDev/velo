@@ -26,6 +26,23 @@ function slowStream(range: ByteRange, chunks = 4): ReadableStream<Uint8Array> {
   });
 }
 
+/**
+ * `work`'s outcome, or "HUNG" after `ms`. The timer is cleared either way: a
+ * pending one would keep the test process alive for the full `ms` after the
+ * last test passed.
+ */
+async function orHung<T>(work: Promise<T>, ms = 2000): Promise<T | "HUNG"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hung = new Promise<"HUNG">((resolve) => {
+    timer = setTimeout(() => resolve("HUNG"), ms);
+  });
+  try {
+    return await Promise.race([work, hung]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function drain(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   let total = 0;
@@ -206,13 +223,12 @@ test("a failure on a later lane surfaces even while an earlier lane stalls", asy
     },
   });
   const reader = stream.getReader();
-  const outcome = await Promise.race([
+  const outcome = await orHung(
     reader.read().then(
       () => "resolved",
       (err: Error) => `rejected: ${err.message}`,
     ),
-    new Promise((resolve) => setTimeout(() => resolve("HUNG"), 2000)),
-  ]);
+  );
   assert.equal(outcome, "rejected: real failure on a later lane");
 });
 
@@ -242,10 +258,7 @@ test("cancelling while lanes are parked at their budget does not hang", async ()
   const reader = stream.getReader();
   await reader.read();
   await new Promise((resolve) => setTimeout(resolve, 30));
-  const cancelled = await Promise.race([
-    reader.cancel().then(() => "cancelled"),
-    new Promise((resolve) => setTimeout(() => resolve("HUNG"), 2000)),
-  ]);
+  const cancelled = await orHung(reader.cancel().then(() => "cancelled"));
   assert.equal(cancelled, "cancelled");
 });
 
