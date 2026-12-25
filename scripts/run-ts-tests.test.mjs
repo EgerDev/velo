@@ -137,3 +137,57 @@ test("Given a removed fixture, when discovery runs again, then stale paths are n
     assert.deepEqual(discovered, []);
   });
 });
+
+test("Given files that need their own process, when tests are partitioned, then only those leave the shared process", async () => {
+  await withFixture(async (root) => {
+    // Given
+    await writeFile(join(root, "src/lib/plain.test.ts"), 'import test from "node:test";\n');
+    await writeFile(
+      join(root, "src/lib/db.test.ts"),
+      'import { freshTestDatabase } from "../../scripts/pglite-test-db.mjs";\n',
+    );
+    await writeFile(join(root, "src/lib/marked.test.ts"), "// test-isolation: process\n");
+
+    // When
+    const { partitionTests } = await import("./run-ts-tests.mjs");
+    const result = await partitionTests(root, [
+      "src/lib/plain.test.ts",
+      "src/lib/db.test.ts",
+      "src/lib/marked.test.ts",
+      "src/lib/missing.test.ts",
+    ]);
+
+    // Then
+    assert.deepEqual(result, {
+      shared: ["src/lib/plain.test.ts"],
+      isolated: ["src/lib/db.test.ts", "src/lib/marked.test.ts", "src/lib/missing.test.ts"],
+    });
+  });
+});
+
+test("Given a shared and an isolated file, when the runner starts, then both run and one failure fails the run", async () => {
+  await withFixture(async (root) => {
+    // Given
+    await writeFile(
+      join(root, "src/lib/shared.test.ts"),
+      'import test from "node:test";\ntest("shared sentinel", () => {});\n',
+    );
+    await writeFile(
+      join(root, "src/lib/own.test.ts"),
+      '// test-isolation: process\nimport test from "node:test";\nimport assert from "node:assert/strict";\ntest("own sentinel", () => assert.fail("OWN_PROCESS_SENTINEL"));\n',
+    );
+
+    // When
+    const result = spawnSync(process.execPath, [runnerPath], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+    });
+
+    // Then
+    const output = `${result.stdout}${result.stderr}`;
+    assert.notEqual(result.status, 0);
+    assert.match(output, /shared sentinel/);
+    assert.match(output, /OWN_PROCESS_SENTINEL/);
+  });
+});

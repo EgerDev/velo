@@ -1,3 +1,5 @@
+// test-isolation: process. Its tests wait about 1 s on real timers; a process
+// of its own lets that wait overlap the rest of the suite.
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
