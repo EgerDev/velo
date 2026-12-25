@@ -27,6 +27,8 @@ export class TypeScriptTestProcessError extends Error {
  */
 export const OWN_PROCESS_MARKER = "test-isolation: process";
 
+const SHARED_PROCESS_GUARD = new URL("./shared-test-guard.mjs", import.meta.url).href;
+
 async function collectTests(directory, root, collected) {
   const entries = await readdir(directory, { withFileTypes: true });
   for (const entry of entries) {
@@ -88,13 +90,7 @@ function runNodeTest(root, args, stdio) {
     child.stdout?.setEncoding("utf8").on("data", (chunk) => (buffered += chunk));
     child.stderr?.setEncoding("utf8").on("data", (chunk) => (buffered += chunk));
     child.once("error", reject);
-    child.once("close", (code, signal) => {
-      if (signal !== null) {
-        reject(new TypeScriptTestProcessError(signal));
-        return;
-      }
-      resolvePromise({ code: code ?? 1, output: buffered });
-    });
+    child.once("close", (code, signal) => resolvePromise({ code, signal, output: buffered }));
   });
 }
 
@@ -116,14 +112,19 @@ export async function runTypeScriptTests(root = process.cwd(), files = []) {
     flag === null ? { shared: [], isolated: tests } : await partitionTests(root, tests);
 
   const runs = [];
-  if (shared.length > 0) runs.push(runNodeTest(root, [flag, ...shared], "inherit"));
+  if (shared.length > 0) {
+    runs.push(runNodeTest(root, ["--import", SHARED_PROCESS_GUARD, flag, ...shared], "inherit"));
+  }
   if (isolated.length > 0) {
     // Buffered only when it would otherwise interleave with the shared run.
     const stdio = shared.length > 0 ? ["ignore", "pipe", "pipe"] : "inherit";
     runs.push(runNodeTest(root, isolated, stdio));
   }
   const results = await Promise.all(runs);
+  // Before any signal is reported: one run being killed must not hide the other's failures.
   for (const { output } of results) if (output) process.stdout.write(output);
+  const killed = results.find(({ signal }) => signal !== null);
+  if (killed) throw new TypeScriptTestProcessError(killed.signal);
   return results.every(({ code }) => code === 0) ? 0 : 1;
 }
 
