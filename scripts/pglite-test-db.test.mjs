@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { freshTestDatabase } from "./pglite-test-db.mjs";
+import { bootTestDatabase, freshTestDatabase } from "./pglite-test-db.mjs";
 
 test("a fresh database carries no tables, rows or settings over from the previous test", async () => {
   const first = await freshTestDatabase(["0006_quota_state.sql"]);
@@ -14,4 +17,28 @@ test("a fresh database carries no tables, rows or settings over from the previou
   assert.deepEqual(tables.rows, [{ table_name: "velo_quota_state" }]);
   const timeout = await second.query("show statement_timeout");
   assert.deepEqual(timeout.rows, [{ statement_timeout: "0" }]);
+});
+
+test("a damaged snapshot is replaced by a fresh boot that the next process can load", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "velo-pglite-snapshot-"));
+  try {
+    const path = join(dir, "test.snapshot");
+    // Zeros, as a power cut can leave: given these, PGLite throws where no caller can catch it.
+    await writeFile(path, Buffer.alloc(1024 * 1024));
+
+    const booted = await bootTestDatabase(path);
+    assert.deepEqual((await booted.query("select 1 as one")).rows, [{ one: 1 }]);
+    await booted.close();
+    assert.deepEqual(await readdir(dir), ["test.snapshot"], "no temporary file is left behind");
+    const saved = await stat(path);
+    assert.ok(saved.size > 1024 * 1024, "the damaged file was replaced");
+
+    const loaded = await bootTestDatabase(path);
+    assert.deepEqual((await loaded.query("select 2 as two")).rows, [{ two: 2 }]);
+    await loaded.close();
+    // A fresh boot would have saved again; loading leaves the file alone.
+    assert.equal((await stat(path)).mtimeMs, saved.mtimeMs);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
