@@ -43,7 +43,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
       - run: npm run build
       - name: Start preview server (127.0.0.1:8081)
         run: |
@@ -56,7 +55,11 @@ jobs:
             sleep 1;
           done;
           echo "preview never became ready"; tail -50 /tmp/velo-preview.log; exit 1
+      # GitHub's Ubuntu runners ship Google Chrome, so the smoke uses it rather
+      # than spending ~19 s downloading Playwright's Chromium and its apt deps.
       - name: Browser smoke (built preview)
+        env:
+          BROWSER_SMOKE_CHANNEL: chrome
         run: node scripts/browser-smoke.mjs http://127.0.0.1:8081/ .vercel/smoke/smoke-desktop.png
       - name: Upload smoke artifacts on failure
         if: failure()
