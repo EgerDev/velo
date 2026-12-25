@@ -84,6 +84,11 @@ export default tseslint.config(
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
       ],
       "@typescript-eslint/no-explicit-any": "off",
+      // The YouTube client and the PO-token minter are the only two places that
+      // run downloaded code in-process; each has an explicit exemption.
+      "no-eval": "error",
+      "no-implied-eval": "error",
+      "no-new-func": "error",
     },
   },
   // The vendored Vite preset must never be imported — vite.config.ts and
