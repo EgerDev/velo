@@ -19,8 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -29,6 +31,8 @@ jobs:
       - run: npm run lint
       # The build is gated by `smoke`, which also boots what it built.
       - run: npm test
+      # Every installed package must carry the registry's signature.
+      - run: npm audit signatures
 
   # Compile gates prove the bundle builds; the browser smoke proves the BUILT
   # app actually boots and renders (desktop + mobile, no console/page errors).
@@ -37,8 +41,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -60,7 +66,7 @@ jobs:
         run: node scripts/browser-smoke.mjs http://127.0.0.1:8081/ .vercel/smoke/smoke-desktop.png
       - name: Upload smoke artifacts on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: browser-smoke
           path: .vercel/smoke
