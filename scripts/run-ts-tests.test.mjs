@@ -137,3 +137,97 @@ test("Given a removed fixture, when discovery runs again, then stale paths are n
     assert.deepEqual(discovered, []);
   });
 });
+
+test("Given files that need their own process, when tests are partitioned, then only those leave the shared process", async () => {
+  await withFixture(async (root) => {
+    // Given
+    await writeFile(join(root, "src/lib/plain.test.ts"), 'import test from "node:test";\n');
+    await writeFile(
+      join(root, "src/lib/db.test.ts"),
+      'import { freshTestDatabase } from "../../scripts/pglite-test-db.mjs";\n',
+    );
+    await writeFile(join(root, "src/lib/marked.test.ts"), "// test-isolation: process\n");
+
+    // When
+    const { partitionTests } = await import("./run-ts-tests.mjs");
+    const result = await partitionTests(root, [
+      "src/lib/plain.test.ts",
+      "src/lib/db.test.ts",
+      "src/lib/marked.test.ts",
+      "src/lib/missing.test.ts",
+    ]);
+
+    // Then
+    assert.deepEqual(result, {
+      shared: ["src/lib/plain.test.ts"],
+      isolated: ["src/lib/db.test.ts", "src/lib/marked.test.ts", "src/lib/missing.test.ts"],
+    });
+  });
+});
+
+/** Runs a shared file holding `source` beside an isolated file that always fails. */
+async function runBesideFailingIsolatedFile(root, source) {
+  await writeFile(join(root, "src/lib/shared.test.ts"), source);
+  await writeFile(
+    join(root, "src/lib/own.test.ts"),
+    '// test-isolation: process\nimport test from "node:test";\nimport assert from "node:assert/strict";\ntest("own", () => assert.fail("OWN_PROCESS_SENTINEL"));\n',
+  );
+  const result = spawnSync(process.execPath, [runnerPath], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+  });
+  return { status: result.status, output: `${result.stdout}${result.stderr}` };
+}
+
+test("Given a shared and an isolated file, when the runner starts, then both run and one failure fails the run", async () => {
+  await withFixture(async (root) => {
+    const { status, output } = await runBesideFailingIsolatedFile(
+      root,
+      'import test from "node:test";\ntest("shared sentinel", () => {});\n',
+    );
+    assert.notEqual(status, 0);
+    assert.match(output, /shared sentinel/);
+    assert.match(output, /OWN_PROCESS_SENTINEL/);
+  });
+});
+
+test("Given a shared file that calls process.exit(0), when the runner starts, then the run fails and other files still run", async () => {
+  await withFixture(async (root) => {
+    // Given
+    await writeFile(join(root, "src/lib/exits.test.ts"), "process.exit(0);\n");
+    await writeFile(
+      join(root, "src/lib/other.test.ts"),
+      'import test from "node:test";\ntest("other sentinel", () => {});\n',
+    );
+
+    // When
+    const result = spawnSync(process.execPath, [runnerPath], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+    });
+
+    // Then
+    const output = `${result.stdout}${result.stderr}`;
+    assert.notEqual(result.status, 0);
+    assert.match(output, /was called in the shared test process/);
+    assert.match(output, /other sentinel/);
+  });
+});
+
+test(
+  "Given a shared process killed by a signal, when the runner ends, then the isolated failures are still printed",
+  { skip: process.platform === "win32" && "no signals on Windows" },
+  async () => {
+    await withFixture(async (root) => {
+      const { status, output } = await runBesideFailingIsolatedFile(
+        root,
+        'import test from "node:test";\ntest("dies", () => { process.kill(process.pid, "SIGKILL"); });\n',
+      );
+      assert.notEqual(status, 0);
+      assert.match(output, /terminated by SIGKILL/);
+      assert.match(output, /OWN_PROCESS_SENTINEL/);
+    });
+  },
+);

@@ -1,3 +1,5 @@
+// test-isolation: process. Its tests wait about 2.5 s on real child processes;
+// a process of its own lets that wait overlap the rest of the suite.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { run } from "./proc-run.server.ts";
