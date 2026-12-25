@@ -225,7 +225,9 @@ function classify(error: Error, signal: AbortSignal): { readonly ok: false; read
     return `${current.name} ${current.message} ${status} ${nested}`;
   };
   const details = describe(error, 0);
-  if (/407|authenticat/i.test(details)) return fail("proxy_authentication_failed", "The proxy rejected its credentials.");
+  // 407 as a status on its own. `details` also carries ports (127.0.0.1:40765) and OpenSSL's hex
+  // thread ids (407D481EDE7D0000:error:...), and neither is a 407.
+  if (/(?<![\w.:])407(?!\w)|authenticat/i.test(details)) return fail("proxy_authentication_failed", "The proxy rejected its credentials.");
   if (/certificate|tls|ssl|wrong version|eproto/i.test(details)) return fail("tls_error", "The proxied TLS connection was rejected.");
   if (/http parser|expected http|invalid.*response|hpe_/i.test(details)) return fail("malformed_response", "The proxy returned a malformed response.");
   return fail("connection_failed", "The explicit proxy route could not complete the request.");
