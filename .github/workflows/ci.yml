@@ -25,6 +25,17 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # tsc --incremental and eslint --cache keep their results here, so a run
+      # re-checks only what changed. Restored after `npm ci`, which deletes
+      # node_modules. Both caches compare file contents, not timestamps, so a
+      # fresh checkout's new mtimes do not invalidate them. The run's sha in the
+      # key saves a newer cache each time; the prefix keeps it to one lockfile
+      # and config.
+      - uses: actions/cache@v4
+        with:
+          path: node_modules/.cache
+          key: checks-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'eslint.config.mjs') }}-${{ github.sha }}
+          restore-keys: checks-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'eslint.config.mjs') }}-
       - run: npm run typecheck
       - run: npm run lint
       # The build is gated by `smoke`, which also boots what it built.
