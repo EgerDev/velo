@@ -92,6 +92,35 @@ test("bulk preflight matches the filename passed for a resolved media stream", a
   assert.equal(requested, preview.resolvedFilename);
 });
 
+test("bulk preflight and the save picker agree on the merged container", async () => {
+  const cases = [
+    { itag: 299, codec: "H.264", ext: "mp4", audioItag: 139, expected: "mp4" },
+    { itag: 299, codec: "H.264", ext: "mp4", audioItag: 251, expected: "mkv" },
+    { itag: 248, codec: "VP9", ext: "webm", audioItag: 251, expected: "mkv" },
+  ];
+  for (const { expected, audioItag, ...stream } of cases) {
+    const [item] = createBulkItems(["media000002"], "1080p");
+    item.title = "Expo";
+    item.resolvedPreset = {
+      ...stream, audioItag, id: "fullhd", title: "Full HD", kind: "av", hint: "", hasAudio: true,
+      height: 1080, size: null, streamType: "dash-mux",
+      formatTrack: { language: "en", ids: { [audioItag]: `${audioItag}-0` } },
+    };
+    let requested = "";
+    await processBulkItem({
+      item, outputTemplate: "{title}.{ext}", mutate: () => {},
+      downloadDeps: {
+        downloadViaBuilder: async ({ filename }) => {
+          requested = filename;
+          throw new DOMException("Do not save", "AbortError");
+        },
+      },
+    });
+    assert.equal(requested, `Expo.${expected}`);
+    assert.equal(buildQueueDryRunPreview([item], "{title}.{ext}")[0].resolvedFilename, requested);
+  }
+});
+
 test("successful bulk media and transcript saves record the download archive", () => {
   const process = source("./bulk-process.ts");
   const transcripts = source("./transcript-batch.ts");

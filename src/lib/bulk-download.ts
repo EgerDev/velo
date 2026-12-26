@@ -7,7 +7,7 @@
  */
 
 import { audioTracksFromFormats } from "./audio-tracks.ts";
-import { pickMergedPreset } from "./youtube-format.ts";
+import { pickMergedPreset, savedExt } from "./youtube-format.ts";
 import type { FilenameSanitizationMode } from "./output-template.ts";
 import type { VideoFormat, VideoPreset } from "./youtube-types.ts";
 import { buildPresets, parseVideoId, parsePlaylistId, youtubeWatchUrl } from "./youtube.ts";
@@ -114,6 +114,13 @@ export function bulkMediaChoice(target: VideoPreset) {
     request: { preset: { ...target, exact }, audioTrack: target.formatTrack },
     history: { exact, audioItag: target.audioItag, audioTrack: target.formatTrack },
   };
+}
+
+/** The extension a bulk save arrives with, for previews and the save picker. */
+export function bulkSavedExt(target?: VideoPreset): string | undefined {
+  if (!target) return undefined;
+  const { preset, audioTrack } = bulkMediaChoice(target).request;
+  return savedExt(preset, audioTrack);
 }
 
 export function withBulkPreset(item: BulkItem, preset: BulkQualityPreset): BulkItem {

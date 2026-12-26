@@ -1,5 +1,5 @@
 import { bulkOutputName } from "@/lib/bulk-output";
-import { withBulkPreset, type BulkItem, type BulkQualityPreset, type BulkQueueOptions } from "@/lib/bulk-download";
+import { bulkSavedExt, withBulkPreset, type BulkItem, type BulkQualityPreset, type BulkQueueOptions } from "@/lib/bulk-download";
 import {
   OUTPUT_TEMPLATE_PRESETS,
   validateOutputTemplate,
@@ -28,7 +28,7 @@ export function BulkSettings(props: {
       preset: props.globalPreset,
     }),
     sanitizationMode,
-  }, props.outputTemplate, props.sampleItem?.resolvedPreset?.ext);
+  }, props.outputTemplate, bulkSavedExt(props.sampleItem?.resolvedPreset));
 
   return (
     <div className="mt-4 pt-4 border-t border-border/60 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 text-xs">

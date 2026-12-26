@@ -1,9 +1,8 @@
-import { savedExt } from "./youtube-format.ts";
 import { resolveVideo } from "./resolve-video.ts";
 import { downloadPresetFile, type DownloadPresetDeps, type DownloadProgress } from "./download-client.ts";
 import { DownloadError, isUserAbort } from "./download-error.ts";
 import { beginBuilderSave, discardPendingSave, watchPicker, type PendingSave } from "./builder-save.ts";
-import { bulkAbortStatus, bulkMediaChoice, resolveBulkPreset, type BulkItem } from "./bulk-download.ts";
+import { bulkAbortStatus, bulkMediaChoice, bulkSavedExt, resolveBulkPreset, type BulkItem } from "./bulk-download.ts";
 import { mediaCacheScope, type MediaCacheScope } from "./media-cache-owner.ts";
 import { useHistoryStore } from "./history-store.ts";
 import { withMetadataCookies } from "./metadata-payload.ts";
@@ -59,7 +58,7 @@ export async function processBulkItem(opts: {
     }
     const filename = bulkOutputName({
       ...item, title, author, channelId, sanitizationMode: opts.sanitizationMode,
-    }, opts.outputTemplate, savedExt(target, target.formatTrack));
+    }, opts.outputTemplate, bulkSavedExt(target));
     opts.signal?.throwIfAborted();
     if (scope !== mediaCacheScope()) throw new Error("aborted");
     pendingSave = opts.pending ?? beginBuilderSave(filename, scope);

@@ -1,4 +1,4 @@
-import { bulkFormatFlag, withBulkPreset, type BulkItem, type BulkItemStatus, type BulkQualityPreset } from "./bulk-download.ts";
+import { bulkFormatFlag, bulkSavedExt, withBulkPreset, type BulkItem, type BulkItemStatus, type BulkQualityPreset } from "./bulk-download.ts";
 import { bulkOutputName, uniqueTranscriptName } from "./bulk-output.ts";
 import { applyDownloadArchiveSkips } from "./bulk-archive.ts";
 import type { DownloadArchive } from "./download-archive.ts";
@@ -265,7 +265,7 @@ export function buildQueueDryRunPreview(
   const rows = archive ? applyDownloadArchiveSkips(items, archive).items : items;
   const usedNames = new Set<string>();
   return rows.map((item) => {
-    const filename = bulkOutputName({ ...item, sanitizationMode }, outputTemplate, item.resolvedPreset?.ext);
+    const filename = bulkOutputName({ ...item, sanitizationMode }, outputTemplate, bulkSavedExt(item.resolvedPreset));
     const estimatedName = item.preset === "transcript"
       ? !item.title && !item.customFilename
       : !item.resolvedPreset || !item.title;

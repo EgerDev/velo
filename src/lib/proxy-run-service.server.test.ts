@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import { PrioritySchema, ProxyIdSchema, type SafeProxyView } from "./proxy-operations.ts";
 import { abortProxyValidationRun, createDatabaseRunStore, runAllProxyChecks, type ProxyRunStore } from "./proxy-run-service.server.ts";
 
+import type { ProxyValidation } from "./proxy-validator.server.ts";
 import { createUserProxyRepository } from "./user-proxy-repository.server.ts";
 
 const rows: readonly SafeProxyView[] = ["a", "b", "c"].map((id, index) => ({ id: ProxyIdSchema.parse(id), routeRef: id.repeat(64), maskedLabel: `HTTP ${id.repeat(8)} ••••:80`, protocol: "http", priority: PrioritySchema.parse(index + 1), enabled: true, eligible: true, verdict: "unknown", stale: false, lastCheckedAt: null, evidence: [] }));
@@ -369,28 +370,37 @@ test("health and order changes during a check keep its verdict, but a re-enable 
     database.query("update velo_proxy set url_encrypted=url_encrypted||'x' where id=$1", [id])), 0);
 });
 
-test("a batch verdict cannot replace a newer check of the same route", async (context) => {
-  const { database, repository, routes, runs } = await databaseFixture(context, ["a", "b"]);
-  let firstDone!: () => void;
-  const first = new Promise<void>((resolve) => { firstDone = resolve; });
-  const batch = await runs.start(routes, async (url) => {
-    if (new URL(url).hostname === "a.example") {
-      firstDone();
-      return { classification: { attribution: "configuration", verdict: "misconfigured" }, errorCode: "proxy_authentication_failed", evidence: [] };
-    }
-    await first;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await runs.start([routes[0]], validate, 1, "single");
-    return healthy;
-  }, 2, "batch");
-  assert.equal(batch.completed, 2);
-  assert.equal(batch.failed, 1);
-  const { rows } = await database.query("select verdict,eligible,full_passes,last_error_code from velo_proxy where id=$1", [routes[0].id]);
-  assert.deepEqual(rows, [{ verdict: "healthy", eligible: true, full_passes: 1, last_error_code: null }]);
-  const { rows: latest } = await database.query("select run_id from velo_proxy_validation_result where proxy_id=$1 order by completed_at desc limit 1", [routes[0].id]);
-  assert.deepEqual(latest, [{ run_id: "single" }]);
-  // A later check still applies.
-  await repository.rememberVerdict(routes[0].id, { ok: false, exitIp: null });
-  await runs.start([routes[0]], validate, 1, "later");
-  assert.equal((await repository.list()).find((route) => route.id === routes[0].id)?.verdict, "healthy");
+test("a finished check counts at once, so a later check of the same route follows it", async (context) => {
+  const failed = (verdict: "misconfigured" | "unreachable", errorCode: "proxy_authentication_failed" | "timeout"): ProxyValidation => ({
+    classification: verdict === "misconfigured" ? { attribution: "configuration", verdict } : { attribution: "route", verdict },
+    errorCode, evidence: [],
+  });
+  const down = failed("unreachable", "timeout");
+  const cases = [
+    { name: "recovery", held: false, first: failed("misconfigured", "proxy_authentication_failed"), second: healthy,
+      expected: { verdict: "healthy", eligible: false, hard_failures: 0, full_passes: 1 } },
+    { name: "two failures", held: false, first: down, second: down,
+      expected: { verdict: "unreachable", eligible: false, hard_failures: 2, full_passes: 0 } },
+    { name: "two passes", held: true, first: healthy, second: healthy,
+      expected: { verdict: "healthy", eligible: true, hard_failures: 0, full_passes: 2 } },
+  ];
+  for (const { name, held, first, second, expected } of cases) {
+    const { database, routes, runs } = await databaseFixture(context, ["a", "b"]);
+    if (held) await database.query("update velo_proxy set eligible=false where id=$1", [routes[0].id]);
+    const batch = await runs.start(routes, async (url) => {
+      if (new URL(url).hostname === "a.example") return first;
+      // Route b is slow. Route a must be stored before b finishes.
+      for (let tries = 0; ; tries += 1) {
+        const { rows } = await database.query("select id from velo_proxy_validation_result where run_id='batch'");
+        if (rows.length === 1) break;
+        assert.ok(tries < 200, `${name}: the finished check waited for the slow one`);
+        await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      }
+      await runs.start([routes[0]], async () => second, 1, "single");
+      return healthy;
+    }, 2, "batch");
+    assert.deepEqual([batch.completed, batch.nextCursor, batch.done], [2, 2, true], name);
+    const { rows } = await database.query("select verdict,eligible,hard_failures,full_passes from velo_proxy where id=$1", [routes[0].id]);
+    assert.deepEqual(rows, [expected], name);
+  }
 });
