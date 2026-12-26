@@ -368,3 +368,29 @@ test("health and order changes during a check keep its verdict, but a re-enable 
   assert.equal(await completed("credential", () =>
     database.query("update velo_proxy set url_encrypted=url_encrypted||'x' where id=$1", [id])), 0);
 });
+
+test("a batch verdict cannot replace a newer check of the same route", async (context) => {
+  const { database, repository, routes, runs } = await databaseFixture(context, ["a", "b"]);
+  let firstDone!: () => void;
+  const first = new Promise<void>((resolve) => { firstDone = resolve; });
+  const batch = await runs.start(routes, async (url) => {
+    if (new URL(url).hostname === "a.example") {
+      firstDone();
+      return { classification: { attribution: "configuration", verdict: "misconfigured" }, errorCode: "proxy_authentication_failed", evidence: [] };
+    }
+    await first;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await runs.start([routes[0]], validate, 1, "single");
+    return healthy;
+  }, 2, "batch");
+  assert.equal(batch.completed, 2);
+  assert.equal(batch.failed, 1);
+  const { rows } = await database.query("select verdict,eligible,full_passes,last_error_code from velo_proxy where id=$1", [routes[0].id]);
+  assert.deepEqual(rows, [{ verdict: "healthy", eligible: true, full_passes: 1, last_error_code: null }]);
+  const { rows: latest } = await database.query("select run_id from velo_proxy_validation_result where proxy_id=$1 order by completed_at desc limit 1", [routes[0].id]);
+  assert.deepEqual(latest, [{ run_id: "single" }]);
+  // A later check still applies.
+  await repository.rememberVerdict(routes[0].id, { ok: false, exitIp: null });
+  await runs.start([routes[0]], validate, 1, "later");
+  assert.equal((await repository.list()).find((route) => route.id === routes[0].id)?.verdict, "healthy");
+});

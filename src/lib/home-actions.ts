@@ -1,3 +1,4 @@
+import { savedExt } from "./youtube-format.ts";
 import { toast } from "./lazy-toast.ts";
 import type { MutableRefObject } from "react";
 import {
@@ -228,8 +229,8 @@ export async function runHomeDownload(opts: {
       : (opts.audioTrack ?? opts.preset.formatTrack);
   const preset = pairWithTrack(opts.preset, audioTrack);
   const downloadName = opts.clip
-    ? clipFilename(opts.target.title, opts.preset.ext, opts.clip)
-    : archiveDownloadFilename(opts.target.title, opts.preset.ext, postprocess);
+    ? clipFilename(opts.target.title, savedExt(preset, audioTrack), opts.clip)
+    : archiveDownloadFilename(opts.target.title, savedExt(preset, audioTrack), postprocess);
   const pendingSave = opts.pending ?? beginBuilderSave(downloadName);
   if (pendingSave.scope !== mediaCacheScope()) {
     void discardPendingSave(pendingSave);

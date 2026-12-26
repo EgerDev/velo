@@ -150,8 +150,15 @@ export function createDatabaseRunStore(database: ProxyDatabase, repository: User
     const positions = new Map(routeIds.map((id, index) => [id, index + 1]));
     const lease = [runId, token] as const;
     const versions = new Map<ProxyId, string>();
+    const observedAt = new Map<ProxyId, string>();
     await runAllProxyChecks(runId, batch, {
-      secret: (id, use) => repository.withSecretForValidation(id, use, (version) => versions.set(id, version)),
+      secret: async (id, use) => {
+        const result = await repository.withSecretForValidation(id, use, (version) => versions.set(id, version));
+        // A wave commits only when its slowest route is done, so note when this one was seen.
+        const { rows: [clock] } = await database.query<{ at: string }>("select clock_timestamp()::text as at");
+        observedAt.set(id, clock.at);
+        return result;
+      },
       commit: async (record) => {
         const accepted = await database.transaction(async (transaction) => {
           // Lock the run before writing any dependent rows. Cancellation and lease
@@ -173,10 +180,11 @@ export function createDatabaseRunStore(database: ProxyDatabase, repository: User
 
           const id = randomUUID();
           const verdict = record.classification.verdict ?? "unknown";
+          const checkedAt = observedAt.get(record.proxyId);
           const inserted = await transaction.query(`
             insert into velo_proxy_validation_result (id,run_id,proxy_id,route_ref,masked_label,verdict,error_code,completed_at)
-            values ($1,$2,$3,$4,$5,$6,$7,now()) on conflict (run_id,route_ref) do nothing returning id`,
-          [id, runId, record.proxyId, record.routeRef, record.maskedLabel, verdict, record.errorCode]);
+            values ($1,$2,$3,$4,$5,$6,$7,$8::timestamptz) on conflict (run_id,route_ref) do nothing returning id`,
+          [id, runId, record.proxyId, record.routeRef, record.maskedLabel, verdict, record.errorCode, checkedAt]);
           if (inserted.rows.length === 0) return true;
           await insertEvent(transaction, {
             proxyId: record.proxyId, ref: record.routeRef, label: record.maskedLabel,
@@ -185,7 +193,8 @@ export function createDatabaseRunStore(database: ProxyDatabase, repository: User
           for (const item of record.evidence) {
             await transaction.query("insert into velo_proxy_validation_evidence (id,result_id,stage,outcome,code,http_status,duration_ms,bytes_read) values ($1,$2,$3,$4,$5,$6,$7,$8)", [randomUUID(), id, item.stage, item.outcome, item.code, item.httpStatus, item.durationMs, item.bytesRead]);
           }
-          await transaction.query("update velo_proxy set verdict=$1,last_checked_at=now(),last_evidence_at=now(),last_error_code=$2,hard_failures=case when $1 = 'misconfigured' then 0 when $1 in ('blocked','unreachable','unsafe_tls') then hard_failures+1 when $1 in ('healthy','degraded') then 0 else hard_failures end,full_passes=case when $1='healthy' then full_passes+1 else 0 end,eligible=case when $1 = 'misconfigured' then false when $1 in ('blocked','unreachable','unsafe_tls') then hard_failures+1<2 when $1='healthy' and full_passes+1>=2 then true else eligible end where id=$3", [verdict, record.errorCode, record.proxyId]);
+          // A newer check of this route keeps its health. This run still records its own result.
+          await transaction.query("update velo_proxy set verdict=$1,last_checked_at=$4::timestamptz,last_evidence_at=$4::timestamptz,last_error_code=$2,hard_failures=case when $1 = 'misconfigured' then 0 when $1 in ('blocked','unreachable','unsafe_tls') then hard_failures+1 when $1 in ('healthy','degraded') then 0 else hard_failures end,full_passes=case when $1='healthy' then full_passes+1 else 0 end,eligible=case when $1 = 'misconfigured' then false when $1 in ('blocked','unreachable','unsafe_tls') then hard_failures+1<2 when $1='healthy' and full_passes+1>=2 then true else eligible end where id=$3 and (last_checked_at is null or last_checked_at<=$4::timestamptz)", [verdict, record.errorCode, record.proxyId, checkedAt]);
           await transaction.query("update velo_proxy_validation_run set completed_count=completed_count+1,failed_count=failed_count+$2 where id=$1", [runId, verdict === "healthy" ? 0 : 1]);
           return true;
         });

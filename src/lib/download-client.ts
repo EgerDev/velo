@@ -1,3 +1,4 @@
+import { savedExt } from "./youtube-format.ts";
 import { fileBasename } from "./safe-filename.ts";
 import type { VideoPreset } from "./youtube-types.ts";
 import type { HybridStep } from "./hybrid-download.ts";
@@ -177,7 +178,7 @@ export async function downloadPresetFile(opts: {
     mode: "merged", itag, ...(audioItag ? { audioItag } : {}), ext, title: title || preset.title,
   });
   const base = fileBasename(title);
-  const name = opts.filename ?? archiveDownloadFilename(base, preset.ext, postprocess);
+  const name = opts.filename ?? archiveDownloadFilename(base, savedExt(preset, opts.audioTrack), postprocess);
   // Release the picker handle on failure only when we opened it here; when the
   // caller passed one in, the caller owns its disposal.
   const owned = !opts.pendingSave;

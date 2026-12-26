@@ -1,3 +1,4 @@
+import { savedExt } from "./youtube-format.ts";
 import { resolveVideo } from "./resolve-video.ts";
 import { downloadPresetFile, type DownloadPresetDeps, type DownloadProgress } from "./download-client.ts";
 import { DownloadError, isUserAbort } from "./download-error.ts";
@@ -58,7 +59,7 @@ export async function processBulkItem(opts: {
     }
     const filename = bulkOutputName({
       ...item, title, author, channelId, sanitizationMode: opts.sanitizationMode,
-    }, opts.outputTemplate, target.ext);
+    }, opts.outputTemplate, savedExt(target, target.formatTrack));
     opts.signal?.throwIfAborted();
     if (scope !== mediaCacheScope()) throw new Error("aborted");
     pendingSave = opts.pending ?? beginBuilderSave(filename, scope);

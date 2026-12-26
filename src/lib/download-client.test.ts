@@ -297,3 +297,37 @@ test("a wrong container loses the hybrid race instead of cancelling a valid rout
   ]), good);
   await assert.rejects(raceMedia(steps, undefined, [{ id: "relay", run: async () => wrong }]));
 });
+
+test("the save picker asks for the container the server will merge into", async () => {
+  const { savedExt } = await import("./youtube-format.ts");
+  const paired = (codec: string, ext: string, audioItag: number, exact = true): VideoPreset =>
+    ({ ...preset(), itag: 299, codec, ext, audioItag, exact, streamType: "dash-mux" });
+  // Matches yt-dlp's get_compatible_ext for --merge-output-format mp4/mkv.
+  assert.equal(savedExt(paired("H.264", "mp4", 140)), "mp4");
+  assert.equal(savedExt(paired("AV1", "mp4", 140)), "mp4");
+  assert.equal(savedExt(paired("H.264", "mp4", 251)), "mkv");
+  assert.equal(savedExt(paired("AV1", "mp4", 251)), "mkv");
+  assert.equal(savedExt(paired("VP9", "webm", 251)), "mkv");
+  assert.equal(savedExt(paired("VP9", "webm", 140)), "mkv");
+  const automatic = paired("H.264", "mp4", 140, false);
+  assert.equal(savedExt(automatic, { language: "de", ids: { 251: "251-3" } }), "mkv");
+  assert.equal(savedExt(automatic, { language: "de", ids: { 140: "140-3", 251: "251-3" } }), "mp4");
+  assert.equal(savedExt(preset()), "mp4");
+  assert.equal(savedExt({ ...preset(), kind: "audio", ext: "webm" }), "webm");
+});
+
+test("a VP9 save opens the picker with the delivered extension", async (t) => {
+  const names: string[] = [];
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {
+    showSaveFilePicker: async ({ suggestedName }: { suggestedName: string }) => {
+      names.push(suggestedName);
+      return { name: suggestedName, createWritable: async () => ({ write() {}, close() {}, abort() {} }) };
+    },
+  } });
+  t.after(() => Reflect.deleteProperty(globalThis, "window"));
+  await downloadPresetFile({
+    title: "Fixture", videoId: "aaaaaaaaaaa", onProgress() {},
+    preset: { ...preset(), itag: 248, audioItag: 251, codec: "VP9", ext: "webm", streamType: "dash-mux" },
+  }, { downloadViaBuilder: async () => ({ itag: 248, audioItag: 251, ext: "mkv" }) });
+  assert.deepEqual(names, ["Fixture.mkv"]);
+});

@@ -4,6 +4,7 @@ import {
   saveMediaBlob,
   type PendingSave,
 } from "./builder-save.ts";
+import { savedExt } from "./youtube-format.ts";
 import { clipFilename, mediaSectionsFromRange } from "./clip-range.ts";
 import { classifyDownloadError, errorFromResponse } from "./download-error.ts";
 import type { DownloadProgress } from "./download-client.ts";
@@ -138,7 +139,7 @@ export async function downloadClipFile(
 ): Promise<{ mode: "merged"; itag: number; audioItag?: number; ext: string; title: string }> {
   const sections = mediaSectionsFromRange(opts.start, opts.end);
   if (!sections) throw new Error("Clip downloads need both start and end times.");
-  const filename = clipFilename(opts.title, opts.preset.ext, sections);
+  const filename = clipFilename(opts.title, savedExt(opts.preset, opts.audioTrack), sections);
   const owned = !opts.pendingSave;
   const pending = opts.pendingSave ?? beginBuilderSave(filename);
   const signal = opts.signal
