@@ -175,10 +175,23 @@ export function cuesToMarkdown(
   ];
 
   if (chapters.length > 0) {
+    // A chapter boundary partitions ordered cues. Preserve the original
+    // filtering semantics for out-of-order tracks or chapter lists.
+    const ordered = cues.every((cue, i) => Number.isFinite(cue.start) && (!i || cue.start >= cues[i - 1].start))
+      && chapters.every((ch, i) => Number.isFinite(ch.start) && (!i || ch.start >= chapters[i - 1].start));
+    let cursor = 0;
     for (let i = 0; i < chapters.length; i++) {
       const ch = chapters[i];
       const nextStart = chapters[i + 1]?.start ?? Infinity;
-      const chapterCues = cues.filter((c) => c.start >= ch.start && c.start < nextStart);
+      let chapterCues: TranscriptCue[];
+      if (ordered) {
+        while (cursor < cues.length && cues[cursor].start < ch.start) cursor++;
+        const from = cursor;
+        while (cursor < cues.length && cues[cursor].start < nextStart) cursor++;
+        chapterCues = cues.slice(from, cursor);
+      } else {
+        chapterCues = cues.filter((c) => c.start >= ch.start && c.start < nextStart);
+      }
       if (!chapterCues.length) continue;
       lines.push(`## [${ch.startFormatted}](https://youtu.be/${video.id}?t=${Math.floor(ch.start)}) ${ch.title}`, "");
       for (const p of cuesToParagraphs(chapterCues)) {
@@ -336,12 +349,25 @@ export function analyzeTranscriptAnalytics(cues: TranscriptCue[]): TranscriptAna
 /** Merge two language tracks by closest timestamp overlap into dual-line bilingual cues. */
 export function mergeBilingualCues(primary: TranscriptCue[], secondary: TranscriptCue[]): TranscriptCue[] {
   if (!secondary.length) return primary;
-  return primary.map((cue) => {
+  // Starts bound all later midpoints, even for overlapping/nested cues.
+  // Scan in input order so equally close translations still prefer the first.
+  const ordered = secondary.every((alt, i) =>
+    alt.end >= alt.start && (!i || alt.start >= secondary[i - 1].start));
+  let first = 0;
+  return primary.map((cue, index) => {
+    // An edit can move a cue earlier, making discarded candidates eligible again.
+    if (index && (cue.start < primary[index - 1].start || cue.end < primary[index - 1].end)) first = 0;
     const cueMid = (cue.start + cue.end) / 2;
     let best: TranscriptCue | null = null;
     let bestDist = Infinity;
-    for (const alt of secondary) {
+    for (let i = first; i < secondary.length; i++) {
+      const alt = secondary[i];
+      if (ordered && alt.start > cue.end + 0.5 && alt.start - cueMid > 2) break;
       const altMid = (alt.start + alt.end) / 2;
+      if (i === first && alt.end + 0.5 < cue.start && cueMid - altMid > 2) {
+        first++;
+        continue;
+      }
       const overlaps = alt.start <= cue.end + 0.5 && alt.end + 0.5 >= cue.start;
       const dist = Math.abs(altMid - cueMid);
       if ((overlaps || dist <= 2.0) && dist < bestDist) {
@@ -483,15 +509,25 @@ export type SubtitleLintReport = {
   passed: boolean;
 };
 
+type LintOptions = { maxCps?: number; maxLineChars?: number; maxLines?: number };
+
 /** Lint captions against Netflix / broadcast standards (<=20 CPS, <=42 chars/line, <=2 lines, no overlaps). */
-export function lintSubtitles(
-  cues: TranscriptCue[],
-  opts: { maxCps?: number; maxLineChars?: number; maxLines?: number } = {},
-): SubtitleLintReport {
+export function lintSubtitles(cues: TranscriptCue[], opts: LintOptions = {}): SubtitleLintReport {
+  const issues: SubtitleLintIssue[] = [];
+  const { highCpsCount, longLineCount, overlapCount, passed } = scanSubtitles(cues, opts, issues);
+  return { issues, highCpsCount, longLineCount, overlapCount, passed };
+}
+
+/** The editor only displays counts. Avoid allocating a diagnostic string and object per issue. */
+export function summarizeSubtitleLint(cues: TranscriptCue[], opts: LintOptions = {}) {
+  return scanSubtitles(cues, opts);
+}
+
+function scanSubtitles(cues: TranscriptCue[], opts: LintOptions, issues?: SubtitleLintIssue[]) {
   const maxCps = opts.maxCps ?? 20;
   const maxLineChars = opts.maxLineChars ?? 42;
   const maxLines = opts.maxLines ?? 2;
-  const issues: SubtitleLintIssue[] = [];
+  let issueCount = 0;
   let highCpsCount = 0;
   let longLineCount = 0;
   let overlapCount = 0;
@@ -499,11 +535,13 @@ export function lintSubtitles(
   for (let i = 0; i < cues.length; i++) {
     const cue = cues[i];
     const dur = Math.max(0.1, cue.end - cue.start);
-    const chars = cue.text.replace(/\s+/g, " ").trim().length;
+    // Only length matters here. Single whitespace characters already occupy one unit.
+    const chars = cue.text.trim().replace(/\s{2,}/g, " ").length;
     const cps = chars / dur;
     if (cps > maxCps) {
       highCpsCount += 1;
-      issues.push({
+      issueCount++;
+      issues?.push({
         cueId: cue.id,
         startFormatted: cue.startFormatted,
         kind: "cps",
@@ -511,19 +549,22 @@ export function lintSubtitles(
       });
     }
 
-    const lines = cue.text.split("\n");
-    if (lines.length > maxLines) {
-      issues.push({
+    const lines = cue.text.includes("\n") ? cue.text.split("\n") : null;
+    const lineCount = lines?.length ?? 1;
+    if (lineCount > maxLines) {
+      issueCount++;
+      issues?.push({
         cueId: cue.id,
         startFormatted: cue.startFormatted,
         kind: "line-count",
-        detail: `${lines.length} lines (> ${maxLines})`,
+        detail: `${lineCount} lines (> ${maxLines})`,
       });
     }
-    const longest = Math.max(...lines.map((l) => l.length));
+    const longest = lines ? lines.reduce((max, line) => Math.max(max, line.length), 0) : cue.text.length;
     if (longest > maxLineChars) {
       longLineCount += 1;
-      issues.push({
+      issueCount++;
+      issues?.push({
         cueId: cue.id,
         startFormatted: cue.startFormatted,
         kind: "line-length",
@@ -534,7 +575,8 @@ export function lintSubtitles(
     const next = cues[i + 1];
     if (next && cue.end > next.start + 0.01) {
       overlapCount += 1;
-      issues.push({
+      issueCount++;
+      issues?.push({
         cueId: cue.id,
         startFormatted: cue.startFormatted,
         kind: "overlap",
@@ -544,11 +586,11 @@ export function lintSubtitles(
   }
 
   return {
-    issues,
+    issueCount,
     highCpsCount,
     longLineCount,
     overlapCount,
-    passed: issues.length === 0,
+    passed: issueCount === 0,
   };
 }
 

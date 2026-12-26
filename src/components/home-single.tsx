@@ -15,7 +15,6 @@ import {
 import { toast } from "@/lib/lazy-toast";
 import type { MediaCacheScope } from "@/lib/media-cache-owner";
 import { Button } from "@/components/ui/button";
-import { ResultList } from "@/components/result-list";
 import { SampleChipRow } from "@/components/sample-chips";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SAMPLES, useDraftUrl } from "@/lib/home-draft";
@@ -30,6 +29,8 @@ import { useRecentSearchesStore } from "@/lib/recent-searches-store";
 import type { ArchivePostprocessOptions } from "@/lib/archive-postprocess";
 import type { AudioTrack } from "@/lib/audio-tracks";
 
+const loadResultList = () => import("@/components/result-list");
+const ResultList = lazy(() => loadResultList().then((module) => ({ default: module.ResultList })));
 const loadVideoPanel = () => import("@/components/video-panel");
 const VideoPanel = lazy(() => loadVideoPanel().then((module) => ({ default: module.VideoPanel })));
 const SaveStage = lazy(() =>
@@ -78,12 +79,13 @@ export function HomeSingle(props: {
   onWatchChannel?: (channelUrl: string, author?: string) => void;
   initialClipStart?: number | null;
 }) {
-  // Start the video chunk while the server resolves the URL. The panel is
-  // intentionally absent from the initial module graph: most visits only need
-  // the link field.
+  // Match the resolver's precedence. Overlap the likely panel download
+  // with the lookup without fetching the editor for every search.
   useEffect(() => {
-    if (props.status === "loading" || props.video) void loadVideoPanel();
-  }, [props.status, props.video]);
+    if (props.status !== "loading") return;
+    const preload = parseVideoId(props.urlRef.current.trim()) ? loadVideoPanel : loadResultList;
+    void preload().catch(() => undefined); // React.lazy handles errors on actual use.
+  }, [props.status, props.urlRef]);
 
   const recentSearches = useRecentSearchesStore((s) => s.items);
   const recordSearch = useRecentSearchesStore((s) => s.record);
@@ -319,28 +321,19 @@ export function HomeSingle(props: {
         </Suspense>
       ) : null}
 
-      {props.results?.kind === "search" && !props.video ? (
-        <ResultList
-          title="Search"
-          subtitle={props.results.query}
-          items={props.results.items}
-          onPick={(item) => void props.onLookup(`https://www.youtube.com/watch?v=${item.id}`)}
-          onQueueIds={props.onQueueIds}
-          onOpenTranscript={props.onOpenTranscript}
-          onWatchChannel={props.onWatchChannel}
-        />
-      ) : null}
-
-      {props.results?.kind === "playlist" && !props.video ? (
-        <ResultList
-          title={props.results.playlist.title}
-          subtitle={collectionSubtitle(props.results.playlist)}
-          items={props.results.playlist.items}
-          onPick={(item) => void props.onLookup(`https://www.youtube.com/watch?v=${item.id}`)}
-          onQueueIds={props.onQueueIds}
-          onOpenTranscript={props.onOpenTranscript}
-          onWatchChannel={props.onWatchChannel}
-        />
+      {props.results && !props.video ? (
+        <Suspense fallback={<Skeleton className="mt-8 h-64 w-full rounded-2xl" />}>
+          <ResultList
+            key={props.results.kind}
+            title={props.results.kind === "search" ? "Search" : props.results.playlist.title}
+            subtitle={props.results.kind === "search" ? props.results.query : collectionSubtitle(props.results.playlist)}
+            items={props.results.kind === "search" ? props.results.items : props.results.playlist.items}
+            onPick={(item) => void props.onLookup(`https://www.youtube.com/watch?v=${item.id}`)}
+            onQueueIds={props.onQueueIds}
+            onOpenTranscript={props.onOpenTranscript}
+            onWatchChannel={props.onWatchChannel}
+          />
+        </Suspense>
       ) : null}
     </>
   );

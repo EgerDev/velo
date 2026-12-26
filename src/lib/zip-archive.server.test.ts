@@ -71,3 +71,22 @@ test("mux output selects the chapter ZIP only when split chapters were requested
     "media-chapters.zip",
   );
 });
+
+test("stored ZIP entries carry the full CRC across chunk boundaries and reset for an empty file", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "velo-zip-crc-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "multi");
+  const empty = join(dir, "empty");
+  const dest = join(dir, "out.zip");
+  await writeFile(path, Buffer.alloc(1024 * 1024 + 19, 7));
+  await writeFile(empty, "");
+  await writeZipArchive(dest, [{ path, name: "multi" }, { path: empty, name: "empty" }]);
+  // unzipSync checks the bytes but doesn't verify the central directory's CRC.
+  const zip = await readFile(dest);
+  let offset = zip.readUInt32LE(zip.length - 6);
+  for (const crc of [0x43730f56, 0]) {
+    assert.equal(zip.readUInt32LE(offset), 0x02014b50);
+    assert.equal(zip.readUInt32LE(offset + 16), crc);
+    offset += 46 + zip.readUInt16LE(offset + 28) + zip.readUInt16LE(offset + 30) + zip.readUInt16LE(offset + 32);
+  }
+});

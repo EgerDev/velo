@@ -28,7 +28,15 @@ import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { renderQuoteCardPng } from "@/lib/quote-card";
-import { buildKeywordConcordance, cuesToParagraphs, splitHighlightSegments } from "@/lib/transcript-tools";
+import {
+  analyzeTranscriptReadability,
+  buildKeywordConcordance,
+  cuesToParagraphs,
+  detectTranscriptSilenceGaps,
+  diffTranscriptCues,
+  extractTranscriptEntities,
+  splitHighlightSegments,
+} from "@/lib/transcript-tools";
 import { NLE_EXPORT_OPTIONS, type TranscriptViewProps } from "@/components/transcript-props";
 import { VirtualRows } from "@/components/virtual-rows";
 
@@ -60,10 +68,8 @@ export function TranscriptReader(props: TranscriptViewProps) {
     autoWrapLines,
     shiftTiming,
     lintReport,
-    diffSummary,
-    readability,
-    silenceGaps,
-    entities,
+    originalCues,
+    baseCues,
     applyRedaction,
     applyFindReplace,
     canUndoEdits,
@@ -95,7 +101,17 @@ export function TranscriptReader(props: TranscriptViewProps) {
   const [shiftMsInput, setShiftMsInput] = useState("500");
   const [readerSize, setReaderSize] = useState<"sm" | "md" | "lg">("sm");
   const [replaceText, setReplaceText] = useState("");
-  const paragraphs = useMemo(() => cuesToParagraphs(activeCues), [activeCues]);
+  const paragraphs = useMemo(
+    () => readerMode === "paragraphs" ? cuesToParagraphs(activeCues) : [],
+    [readerMode, activeCues],
+  );
+  const diffSummary = useMemo(
+    () => showSubtitlePro ? diffTranscriptCues(originalCues, baseCues, deletedCueIds) : null,
+    [showSubtitlePro, originalCues, baseCues, deletedCueIds],
+  );
+  const readability = useMemo(() => showInsights ? analyzeTranscriptReadability(activeCues) : null, [showInsights, activeCues]);
+  const silenceGaps = useMemo(() => showInsights ? detectTranscriptSilenceGaps(activeCues, 3) : [], [showInsights, activeCues]);
+  const entities = useMemo(() => showInsights ? extractTranscriptEntities(activeCues) : null, [showInsights, activeCues]);
   const effectiveKwic = kwicTerm.trim() || (!searchRegex ? searchQuery.trim() : "");
   const kwicHits = useMemo(
     () => (showInsights && effectiveKwic ? buildKeywordConcordance(activeCues, effectiveKwic, 34, 40) : []),
@@ -303,7 +319,7 @@ export function TranscriptReader(props: TranscriptViewProps) {
               Sync & QA
               {!lintReport.passed ? (
                 <span className="rounded bg-warn/20 px-1 font-mono text-[9px] text-warn">
-                  {lintReport.issues.length}
+                  {lintReport.issueCount}
                 </span>
               ) : null}
             </Button>
@@ -376,7 +392,7 @@ export function TranscriptReader(props: TranscriptViewProps) {
         </div>
 
         {/* Subtitle Mastering, Timing Shifter, Broadcast CPS/42-Char Linter & Diff Inspector */}
-        {showSubtitlePro ? (
+        {diffSummary ? (
           <div className="rounded-lg border border-border bg-elevated/40 p-3 space-y-2.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-[10px] uppercase tracking-wider text-subtle">
@@ -479,7 +495,7 @@ export function TranscriptReader(props: TranscriptViewProps) {
         ) : null}
 
         {/* Insights & Privacy Lab: Readability, KWIC Concordance, Silence Gaps, Entities & PII Redactor */}
-        {showInsights ? (
+        {readability && entities ? (
           <div className="rounded-lg border border-border bg-elevated/40 p-3 space-y-3 text-xs">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <div className="rounded-md border border-border/60 bg-surface/60 p-2">

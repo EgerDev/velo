@@ -17,14 +17,7 @@ export const NLE_EXPORT_OPTIONS: {
 ];
 import type { ResolvedVideo } from "@/lib/youtube";
 import type { TranscriptCue } from "@/lib/transcript";
-import type {
-  ReadabilityReport,
-  RedactOptions,
-  SilenceGap,
-  SubtitleLintReport,
-  TranscriptDiffSummary,
-  TranscriptEntities,
-} from "@/lib/transcript-tools";
+import type { RedactOptions, summarizeSubtitleLint } from "@/lib/transcript-tools";
 
 export type TranscriptDownloadFormat =
   | "txt"
@@ -81,11 +74,9 @@ export type TranscriptViewProps = {
   formatSpeakers: () => void;
   autoWrapLines: () => void;
   shiftTiming: (offsetMs: number, rateScale?: number) => void;
-  lintReport: SubtitleLintReport;
-  diffSummary: TranscriptDiffSummary;
-  readability: ReadabilityReport;
-  silenceGaps: SilenceGap[];
-  entities: TranscriptEntities;
+  lintReport: ReturnType<typeof summarizeSubtitleLint>;
+  originalCues: TranscriptCue[];
+  baseCues: TranscriptCue[];
   applyRedaction: (opts: RedactOptions) => number;
   importLocalSubtitle: (raw: string, filename: string) => void;
   applyFindReplace: (find: string, replace: string) => number;

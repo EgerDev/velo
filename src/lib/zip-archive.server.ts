@@ -1,6 +1,7 @@
 import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import { once } from "node:events";
-import { Zip, ZipPassThrough } from "fflate";
+import { crc32 } from "node:zlib";
+import { Zip, type ZipInputFile } from "fflate";
 
 export type ZipArchiveEntry = {
   path: string;
@@ -39,7 +40,7 @@ function writeChunk(stream: WriteStream, chunk: Uint8Array): Promise<void> {
 
 /**
  * Store already-compressed media in a ZIP without loading the chapter files
- * into memory. fflate emits synchronously for ZipPassThrough, so writes are
+ * into memory. fflate emits stored entries synchronously, so writes are
  * chained and awaited after every source chunk; that keeps backpressure real
  * instead of buffering a multi-hundred-megabyte video in the stream queue.
  */
@@ -61,14 +62,18 @@ export async function writeZipArchive(destPath: string, entries: readonly ZipArc
 
   try {
     for (const entry of entries) {
-      const file = new ZipPassThrough(zipEntryName(entry.name));
+      // Supply a stored entry directly. Node computes the running checksum
+      // in native code while fflate still owns all ZIP headers and offsets.
+      const file: ZipInputFile = { filename: zipEntryName(entry.name), compression: 0, size: 0, crc: 0 };
       zip.add(file);
       for await (const chunk of createReadStream(entry.path, { highWaterMark: 256 * 1024 })) {
-        file.push(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk), false);
+        file.size += chunk.byteLength;
+        file.crc = crc32(chunk, file.crc);
+        file.ondata!(null, chunk, false);
         await chain;
         if (zipError) throw zipError;
       }
-      file.push(new Uint8Array(0), true);
+      file.ondata!(null, new Uint8Array(0), true);
       await chain;
       if (zipError) throw zipError;
     }
