@@ -4,17 +4,22 @@
  * across instances. Quota is the limit that is shared, and it lives in the database.
  * Same video:itag is coalesced and served from a short disk cache in tmpdir.
  */
+import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, mkdir, open, rename, rm, stat, unlink } from "node:fs/promises";
+import { copyFile, mkdir, open, readdir, rename, rm, stat, unlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import type { SelectedFormat } from "./media-output.server.ts";
 import { looksLikeFragment } from "./iso-bmff.ts";
 
 export const MAX_YTDLP = 4;
 export const MAX_QUEUE = 32;
 export const SLOT_WAIT_MS = 45_000;
-const CACHE_DIR = join(tmpdir(), "velo-mux-cache");
+const CACHE_ROOT = join(tmpdir(), "velo-mux-cache");
+// Capacity limits apply per worker. Only the response leases for files that
+// could not be admitted or were evicted while in use live outside this cap.
+const CACHE_DIR = join(CACHE_ROOT, `worker-${randomUUID()}`);
 const CACHE_TTL_MS = 10 * 60_000;
 const CACHE_MAX_ITEMS = 4;
 const CACHE_MAX_BYTES = 400 * 1024 * 1024;
@@ -98,11 +103,61 @@ export function isQueueError(err: unknown): boolean {
   return /lots of people are saving|queue is full|download queue/i.test(msg);
 }
 
-export type FileHit = { path: string; filename: string; size: number };
+export type FileHit = {
+  path: string;
+  filename: string;
+  size: number;
+  format?: SelectedFormat;
+  retain?: () => FileHit;
+  release?: () => void;
+};
 
-type CacheRow = FileHit & { key: string; at: number };
-
+type CacheRow = { file: FileHit; key: string; at: number; readers: number; retired: boolean };
 const cacheIndex: CacheRow[] = [];
+
+// Hold the reservation through the move and the index update. No byte or
+// item snapshot can go stale between two overlapping admissions.
+let cacheTail = Promise.resolve();
+function serializeCache<T>(work: () => Promise<T>): Promise<T> {
+  const result = cacheTail.then(work);
+  cacheTail = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+// A temporary unlink failure must not strand an unmanaged file in our own
+// (live) directory. Stop admitting new entries until cleanup succeeds.
+const pendingRemovals = new Set<string>();
+async function removeFile(path: string) {
+  pendingRemovals.add(path);
+  try {
+    await unlink(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return;
+  }
+  pendingRemovals.delete(path);
+}
+
+function lease(row: CacheRow): FileHit {
+  row.readers++;
+  let released = false;
+  return {
+    ...row.file,
+    retain: () => lease(row),
+    release() {
+      if (released) return;
+      released = true;
+      if (--row.readers === 0 && row.retired) void removeFile(row.file.path);
+    },
+  };
+}
+
+async function retire(row: CacheRow) {
+  const index = cacheIndex.indexOf(row);
+  if (index !== -1) cacheIndex.splice(index, 1);
+  row.retired = true;
+  if (!row.readers) await removeFile(row.file.path);
+}
+
 /**
  * The least time a shared job outlives its last client, so a reload or a retry
  * can rejoin it. Longer than the 25s BotGuard wait that can sit between a
@@ -159,62 +214,51 @@ async function peekMedia(path: string): Promise<boolean> {
   }
 }
 
-async function evictIfNeeded(incoming: number) {
+async function expireRows() {
   const now = Date.now();
-  for (let i = cacheIndex.length - 1; i >= 0; i--) {
-    const row = cacheIndex[i]!;
-    if (now - row.at > CACHE_TTL_MS) {
-      cacheIndex.splice(i, 1);
-      await unlink(row.path).catch(() => undefined);
+  for (const row of [...cacheIndex]) {
+    if (now - row.at >= CACHE_TTL_MS) await retire(row);
+  }
+}
+
+// Active workers refresh their own directory every sweep. Only remove a
+// different worker after several missed heartbeats. Legacy flat cache files
+// have no heartbeat and can be removed after the same grace period.
+export async function sweepMuxCache(root = CACHE_ROOT, now = Date.now()) {
+  await serializeCache(async () => {
+    await utimes(CACHE_DIR, new Date(), new Date()).catch(() => undefined);
+    for (const path of [...pendingRemovals]) await removeFile(path);
+    await expireRows();
+  });
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    const path = join(root, entry.name);
+    if (path === CACHE_DIR) continue;
+    const worker = entry.isDirectory() && /^worker-[a-f0-9-]{36}$/.test(entry.name);
+    const legacy = entry.isFile() && /-\d{13}\.[a-z0-9]{1,5}$/i.test(entry.name);
+    if (!worker && !legacy) continue;
+    try {
+      const info = await stat(path);
+      if (now - info.mtimeMs >= 3 * CACHE_TTL_MS) await rm(path, { recursive: worker, force: true });
+    } catch {
+      // Another worker may already have swept it. Retry I/O failures next time.
     }
   }
-  let total = cacheIndex.reduce((sum, row) => sum + row.size, 0) + incoming;
-  while (cacheIndex.length >= CACHE_MAX_ITEMS || total > CACHE_MAX_BYTES) {
-    const oldest = cacheIndex.sort((a, b) => a.at - b.at).shift();
-    if (!oldest) break;
-    total -= oldest.size;
-    await unlink(oldest.path).catch(() => undefined);
-  }
 }
 
-/**
- * Drop `row` from the cache index, located by its stable identity (key +
- * path) rather than `indexOf(row)`. `muxCacheGet` holds a row reference
- * across disk awaits, and a concurrent muxCachePut / evictIfNeeded can
- * remove that row (and unlink its file) in the meantime; `indexOf` then
- * returned -1 and `splice(-1, 1)` silently deleted the LAST, healthy entry
- * while leaving its file orphaned on disk. Matching on path as well as key
- * means a stale reference can never target a same-key replacement row.
- * Returns the removed row, or null when another path already dropped (and
- * unlinked) it — in which case there is nothing left to do.
- */
-function dropCacheRow(row: CacheRow): CacheRow | null {
-  const idx = cacheIndex.findIndex((item) => item.key === row.key && item.path === row.path);
-  if (idx < 0) return null;
-  return cacheIndex.splice(idx, 1)[0] ?? null;
-}
-
-export async function muxCacheGet(id: string, itag: number, variant = ""): Promise<FileHit | null> {
-  const key = cacheKey(id, itag, variant);
-  const row = cacheIndex.find((item) => item.key === key);
-  if (!row) return null;
-  if (Date.now() - row.at > CACHE_TTL_MS) {
-    const dropped = dropCacheRow(row);
-    if (dropped) await unlink(dropped.path).catch(() => undefined);
-    return null;
-  }
-  try {
-    const info = await stat(row.path);
-    if (info.size < 2048) return null;
-    row.size = info.size;
+export function muxCacheGet(id: string, itag: number, variant = "", pin = false): Promise<FileHit | null> {
+  return serializeCache(async () => {
+    const key = cacheKey(id, itag, variant);
+    const row = cacheIndex.find((item) => item.key === key);
+    if (!row) return null;
+    const info = await stat(row.file.path).catch(() => null);
+    if (Date.now() - row.at >= CACHE_TTL_MS || info?.size !== row.file.size || !(await looksLikeMediaFile(row.file.path))) {
+      await retire(row);
+      return null;
+    }
     row.at = Date.now();
-    if (!(isZipName(row.filename) ? await peekZip(row.path) : await peekMedia(row.path))) return null;
-    return { path: row.path, filename: row.filename, size: info.size };
-  } catch {
-    const dropped = dropCacheRow(row);
-    if (dropped) await unlink(dropped.path).catch(() => undefined);
-    return null;
-  }
+    return pin ? lease(row) : { ...row.file };
+  });
 }
 
 export async function ensureMuxCacheDir(dir = CACHE_DIR): Promise<void> {
@@ -238,31 +282,45 @@ export async function moveFile(src: string, dest: string, renameFile = rename): 
   }
 }
 
-/** Takes ownership of `srcPath`: the file is moved into the cache. */
-export async function muxCachePut(
+/** Move the completed output out of the job's temporary directory.
+ * Oversized files only live until the last response releases its lease. */
+export function muxCachePut(
   id: string,
   itag: number,
   srcPath: string,
   filename: string,
   variant = "",
+  options: { pin?: boolean; format?: SelectedFormat } = {},
 ): Promise<FileHit> {
-  await ensureMuxCacheDir();
-  const info = await stat(srcPath);
-  // Drop our own previous row BEFORE evicting: re-saving an already-cached
-  // video is a replacement, and counting it as an insert evicted an unrelated
-  // video that then had to be re-muxed from scratch.
-  const key = cacheKey(id, itag, variant);
-  const prev = cacheIndex.find((item) => item.key === key);
-  if (prev) {
-    cacheIndex.splice(cacheIndex.indexOf(prev), 1);
-    await unlink(prev.path).catch(() => undefined);
-  }
-  await evictIfNeeded(info.size);
-  const dest = join(CACHE_DIR, `${key}-${Date.now()}${extOf(filename)}`);
-  await moveFile(srcPath, dest);
-  const hit: FileHit = { path: dest, filename, size: info.size };
-  cacheIndex.push({ ...hit, key, at: Date.now() });
-  return hit;
+  return serializeCache(async () => {
+    await ensureMuxCacheDir();
+    const { size } = await stat(srcPath);
+    const key = cacheKey(id, itag, variant);
+    let cacheable = size <= CACHE_MAX_BYTES && !pendingRemovals.size;
+    if (cacheable) {
+      await expireRows();
+      const previous = cacheIndex.find((row) => row.key === key);
+      if (previous) await retire(previous);
+      let bytes = cacheIndex.reduce((sum, row) => sum + row.file.size, size);
+      while (!pendingRemovals.size && (cacheIndex.length >= CACHE_MAX_ITEMS || bytes > CACHE_MAX_BYTES)) {
+        const oldest = cacheIndex.reduce((a, b) => a.at <= b.at ? a : b);
+        bytes -= oldest.file.size;
+        await retire(oldest);
+      }
+      cacheable = !pendingRemovals.size;
+    }
+    const dest = join(CACHE_DIR, `${cacheable ? "cached" : "stream"}-${randomUUID()}${extOf(filename)}`);
+    try {
+      await moveFile(srcPath, dest);
+    } catch (err) {
+      await removeFile(dest);
+      throw err;
+    }
+    const file: FileHit = { path: dest, filename, size, format: options.format };
+    const row: CacheRow = { file, key, at: Date.now(), readers: 0, retired: !cacheable };
+    if (cacheable) cacheIndex.push(row);
+    return options.pin || !cacheable ? lease(row) : { ...file };
+  });
 }
 
 function extOf(filename: string): string {
@@ -307,7 +365,6 @@ export function coalesceFile(
 function joinJob(job: SharedJob, client: AbortSignal | undefined, graceMs: number): Promise<FileHit> {
   job.clients += 1;
   clearTimeout(job.abandon);
-  if (!client) return job.promise;
   return new Promise((resolve, reject) => {
     const leave = () => {
       job.clients -= 1;
@@ -317,8 +374,20 @@ function joinJob(job: SharedJob, client: AbortSignal | undefined, graceMs: numbe
       }
       reject(new Error("aborted"));
     };
-    client.addEventListener("abort", leave, { once: true });
-    job.promise.then(resolve, reject).finally(() => client.removeEventListener("abort", leave));
+    client?.addEventListener("abort", leave, { once: true });
+    job.promise.then((hit) => {
+      client?.removeEventListener("abort", leave);
+      if (!client?.aborted) {
+        job.clients--;
+        resolve(hit.retain?.() ?? hit);
+      }
+      // The producer held the first lease. Release it even if all clients
+      // disappeared while the producer was finishing.
+      if (!job.clients) hit.release?.();
+    }, (err) => {
+      client?.removeEventListener("abort", leave);
+      reject(err);
+    });
   });
 }
 
@@ -338,6 +407,11 @@ const MEDIA_MIME: Record<string, string> = {
   mkv: "video/x-matroska",
   m4a: "audio/mp4",
   mp3: "audio/mpeg",
+  mov: "video/quicktime",
+  opus: "audio/opus",
+  flac: "audio/flac",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
   zip: "application/zip",
 };
 
@@ -348,8 +422,10 @@ export function mediaFileResponse(
   auth: string,
   size: number,
   onClose?: () => void,
+  format?: SelectedFormat,
+  signal?: AbortSignal,
 ): Response {
-  const stream = createReadStream(path, { highWaterMark: 64 * 1024 });
+  const stream = createReadStream(path, { highWaterMark: 64 * 1024, signal });
   const ext = (filename.split(".").pop()?.toLowerCase() || "mp4").replace(/[^a-z0-9]/g, "") || "mp4";
   // yt-dlp merges VP9+AAC / H.264+Opus into Matroska (`--merge-output-format
   // mp4/mkv`); the real container has to reach the client or it names the
@@ -363,7 +439,11 @@ export function mediaFileResponse(
   };
   stream.on("close", done);
   stream.on("error", done);
-  const body = Readable.toWeb(stream) as ReadableStream<Uint8Array>;
+  // The Web adapter counts chunks by default. Preserve byte backpressure so
+  // a stalled reader cannot pull a multi-GB uncached file into the heap.
+  const body = Readable.toWeb(stream, {
+    strategy: { highWaterMark: 64 * 1024, size: (chunk: Uint8Array) => chunk.byteLength },
+  }) as ReadableStream<Uint8Array>;
   return new Response(body, {
     status: 200,
     headers: {
@@ -373,12 +453,17 @@ export function mediaFileResponse(
       "Cache-Control": "no-store",
       "X-Velo-Client": client,
       "X-Velo-Auth": auth,
+      ...(format ? { "X-Velo-Itag": String(format.itag) } : {}),
+      ...(format?.height ? { "X-Velo-Height": String(format.height) } : {}),
+      ...(format?.fps ? { "X-Velo-Fps": String(format.fps) } : {}),
+      ...(format?.audioItag ? { "X-Velo-Audio-Itag": String(format.audioItag) } : {}),
     },
   });
 }
 
 export async function wipeMuxCache(): Promise<void> {
   cacheIndex.length = 0;
+  pendingRemovals.clear();
   coalesced.clear();
   await rm(CACHE_DIR, { recursive: true, force: true }).catch(() => undefined);
 }

@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { ChevronDown, Cookie, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { PendingCookieImport } from "@/components/cookie-import";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { scrubCookiePersist, useCookieStore } from "@/lib/cookie-store";
+import { workspaceScope } from "@/lib/workspace-owner";
 import { GUEST } from "@/lib/guest-copy";
 import { loadVault } from "@/lib/vault";
 
@@ -31,6 +32,7 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
   const nextImportId = useRef(0);
   const [vaultRead, setVaultRead] = useState<{
     accountId: string;
+    revision?: string;
     status: "loaded" | "failed" | "recovery";
   } | null>(null);
   const [readAttempt, setReadAttempt] = useState(0);
@@ -38,29 +40,29 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
   // Keyed on the id, not the user object: a new object identity per render
   // would re-run this, and each run clears the jar and reloads the vault.
   const userId = user?.id;
+  useLayoutEffect(() => {
+    clear();
+    setVaultRead(null);
+  }, [userId, isPending, readAttempt, clear]);
+
   useEffect(() => {
     scrubCookiePersist();
-    setVaultRead(null);
-    if (isPending) return;
-    if (!userId) {
-      clear();
-      return;
-    }
-    clear();
+    if (isPending || !userId) return;
+    const scope = workspaceScope();
     let cancelled = false;
     loadVault()
       .then((row) => {
-        if (cancelled) return;
-        if (row?.cookies) setRaw(row.cookies);
-        setVaultRead({ accountId: userId, status: "loaded" });
+        if (cancelled || scope !== workspaceScope()) return;
+        if (row?.cookies) setRaw(row.cookies, scope);
+        setVaultRead({ accountId: userId, status: "loaded", revision: row?.revision });
       })
       .catch(() => {
-        if (!cancelled) setVaultRead({ accountId: userId, status: "failed" });
+        if (!cancelled && scope === workspaceScope()) setVaultRead({ accountId: userId, status: "failed" });
       });
     return () => {
       cancelled = true;
     };
-  }, [userId, isPending, readAttempt, clear, setRaw]);
+  }, [userId, isPending, readAttempt, setRaw]);
 
   useEffect(() => {
     if (revealSignal > 0) setExpanded(true);
@@ -183,6 +185,7 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
       <CookieImport
         key={user.id}
         initialOpen
+        initialRevision={vaultRead.revision}
         revealSignal={revealSignal}
         pendingImport={pendingImport?.accountId === user.id ? pendingImport : null}
         onImportComplete={(id) => setPendingImport((pending) => pending?.id === id ? null : pending)}

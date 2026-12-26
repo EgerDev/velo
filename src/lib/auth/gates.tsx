@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Navigate } from "@tanstack/react-router";
+import { toast } from "@/lib/lazy-toast";
 import { authEnabled, signOut } from "./client";
 import { useCurrentUser, useCurrentUserState } from "./use-current-user";
 
@@ -53,7 +54,8 @@ export function UserButton() {
   const user = useCurrentUser();
   // Sign-out can take a moment (and can fail when deployed), so the control
   // shows it is working and cannot be fired twice.
-  const [signingOut, setSigningOut] = useState(false);
+  const [state, setState] = useState<"idle" | "pending" | "failed" | "platform">("idle");
+  const explainPlatform = () => toast.info("Grok signs you in automatically. Sign out of Grok, then reload Velo.");
   if (!user) return null;
   const label = user.displayName ?? user.primaryEmail ?? "Account";
   return (
@@ -69,19 +71,29 @@ export function UserButton() {
           {label.charAt(0).toUpperCase()}
         </span>
       )}
-      <span className="text-sm font-medium">{label}</span>
+      <span className="min-w-0 truncate text-sm font-medium">{label}</span>
       {authEnabled && (
         <button
           type="button"
-          disabled={signingOut}
+          disabled={state === "pending"}
           onClick={() => {
-            setSigningOut(true);
-            // Success navigates away; on failure re-enable so it can be retried.
-            void signOut().catch(() => setSigningOut(false));
+            if (state === "platform") return explainPlatform();
+            setState("pending");
+            void signOut()
+              .then((result) => {
+                if (result === "platform") {
+                  setState("platform");
+                  explainPlatform();
+                }
+              })
+              .catch((error: unknown) => {
+                setState("failed");
+                toast.error(error instanceof Error ? error.message : "Sign-out failed. Please try again.");
+              });
           }}
-          className="cursor-pointer text-sm underline-offset-4 opacity-70 hover:underline disabled:cursor-wait disabled:no-underline"
+          className="shrink-0 cursor-pointer text-sm underline-offset-4 opacity-70 hover:underline disabled:cursor-wait disabled:no-underline"
         >
-          {signingOut ? "Signing out…" : "Sign out"}
+          {{ idle: "Sign out", pending: "Signing out…", failed: "Retry sign out", platform: "Sign out in Grok" }[state]}
         </button>
       )}
     </div>

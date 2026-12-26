@@ -1,5 +1,6 @@
-import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
-import { once } from "node:events";
+import { createReadStream, createWriteStream } from "node:fs";
+import { lstat, unlink } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import { crc32 } from "node:zlib";
 import { Zip, type ZipInputFile } from "fflate";
 
@@ -18,71 +19,59 @@ function zipEntryName(name: string): string {
   return cleaned;
 }
 
-function writeChunk(stream: WriteStream, chunk: Uint8Array): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const onError = (err: Error) => {
-      stream.off("drain", onDrain);
-      reject(err);
-    };
-    const onDrain = () => {
-      stream.off("error", onError);
-      resolve();
-    };
-    stream.once("error", onError);
-    if (stream.write(chunk)) {
-      stream.off("error", onError);
-      resolve();
-    } else {
-      stream.once("drain", onDrain);
-    }
-  });
-}
-
-/**
- * Store already-compressed media in a ZIP without loading the chapter files
- * into memory. fflate emits stored entries synchronously, so writes are
- * chained and awaited after every source chunk; that keeps backpressure real
- * instead of buffering a multi-hundred-megabyte video in the stream queue.
- */
-export async function writeZipArchive(destPath: string, entries: readonly ZipArchiveEntry[]): Promise<void> {
-  const output = createWriteStream(destPath);
-  let zipError: Error | null = null;
-  let chain: Promise<void> = Promise.resolve();
-  const finished = once(output, "finish");
-  const zip = new Zip((err, chunk, final) => {
+// fflate emits stored entries synchronously. Yield one input chunk’s headers
+// and payload at a time so pipeline can backpressure the reader and own *all*
+// output errors, including errors before the first chunk or during finish.
+async function* zipChunks(entries: readonly ZipArchiveEntry[], signal?: AbortSignal) {
+  const chunks: Uint8Array[] = [];
+  let zipError: Error | undefined;
+  const zip = new Zip((err, chunk) => {
     if (err) zipError = err;
-    chain = chain.then(() => writeChunk(output, chunk));
-    if (final) {
-      chain = chain.then(async () => {
-        output.end();
-        await finished;
-      });
-    }
+    else chunks.push(chunk);
   });
-
   try {
     for (const entry of entries) {
-      // Supply a stored entry directly. Node computes the running checksum
-      // in native code while fflate still owns all ZIP headers and offsets.
       const file: ZipInputFile = { filename: zipEntryName(entry.name), compression: 0, size: 0, crc: 0 };
       zip.add(file);
-      for await (const chunk of createReadStream(entry.path, { highWaterMark: 256 * 1024 })) {
+      if (zipError) throw zipError;
+      yield* chunks.splice(0);
+      for await (const chunk of createReadStream(entry.path, { highWaterMark: 256 * 1024, signal })) {
         file.size += chunk.byteLength;
         file.crc = crc32(chunk, file.crc);
         file.ondata!(null, chunk, false);
-        await chain;
         if (zipError) throw zipError;
+        yield* chunks.splice(0);
       }
       file.ondata!(null, new Uint8Array(0), true);
-      await chain;
       if (zipError) throw zipError;
+      yield* chunks.splice(0);
     }
     zip.end();
-    await chain;
     if (zipError) throw zipError;
-  } catch (err) {
+    yield* chunks;
+  } finally {
     zip.terminate();
-    output.destroy();
+  }
+}
+
+export async function writeZipArchive(
+  destPath: string, entries: readonly ZipArchiveEntry[], signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  const output = createWriteStream(destPath);
+  let opened = false;
+  output.once("open", () => { opened = true; });
+  try {
+    await pipeline(
+      (context?: { signal: AbortSignal }) => zipChunks(entries, context?.signal ?? signal),
+      output,
+      { signal },
+    );
+  } catch (err) {
+    // Only remove a partial archive we actually opened. Never unlink a device.
+    if (opened && (await lstat(destPath).catch(() => null))?.isFile()) {
+      await unlink(destPath).catch(() => undefined);
+    }
     throw err;
   }
 }

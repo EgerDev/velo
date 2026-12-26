@@ -10,7 +10,13 @@ export function TranscriptView(props: TranscriptViewProps) {
       {props.video ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <TranscriptSidebar {...props} />
-          <TranscriptReader {...props} />
+          {props.loading || props.loadingTranscript || props.loadingSecondary ? (
+            <p role="status" className="lg:col-span-7 text-sm text-muted">Loading captions…</p>
+          ) : props.cues.length ? (
+            <TranscriptReader {...props} />
+          ) : !props.error ? (
+            <p role="status" className="lg:col-span-7 text-sm text-muted">No cues in this track.</p>
+          ) : null}
         </div>
       ) : null}
     </div>

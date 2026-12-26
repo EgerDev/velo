@@ -4,23 +4,23 @@ import type { BulkItem } from "./bulk-download.ts";
  * browser/file-manager convention: the clicked row's new state is applied to
  * the inclusive range from the previous anchor row. */
 export function planBulkSelectionToggle(
-  items: BulkItem[],
+  visible: BulkItem[],
   id: string,
-  index: number,
   shiftKey: boolean,
-  anchorIndex: number | null,
-): { indexes: number[]; selected: boolean } | null {
-  const actualIndex = items[index]?.id === id ? index : items.findIndex((item) => item.id === id);
-  const current = actualIndex >= 0 ? items[actualIndex] : null;
+  anchorId: string | null,
+): { ids: Set<string>; selected: boolean } | null {
+  const actualIndex = visible.findIndex((item) => item.id === id);
+  const current = visible[actualIndex];
   if (!current) return null;
+  const anchorIndex = shiftKey && anchorId ? visible.findIndex((item) => item.id === anchorId) : -1;
   const selected = current.selected === false;
-  if (!shiftKey || anchorIndex === null || anchorIndex < 0 || anchorIndex >= items.length) {
-    return { indexes: [actualIndex], selected };
+  if (anchorIndex < 0) {
+    return { ids: new Set([id]), selected };
   }
   const start = Math.min(anchorIndex, actualIndex);
   const end = Math.max(anchorIndex, actualIndex);
   return {
-    indexes: Array.from({ length: end - start + 1 }, (_, offset) => start + offset),
+    ids: new Set(visible.slice(start, end + 1).map((item) => item.id)),
     selected,
   };
 }

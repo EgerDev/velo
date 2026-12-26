@@ -77,18 +77,13 @@ async function maybeSweep(store: ProxyDatabase, now: number): Promise<void> {
   }
 }
 
-/**
- * Initialize the row with conflict handling BEFORE locking it. `select … for
- * update` cannot lock a missing row, so two connections that both observe a
- * cold key otherwise race their inserts and the loser dies with 23505 — an
- * HTTP 500 for a request that had full capacity available (Devin PR-review
- * P2). `insert … on conflict (key)` is itself atomic, so exactly one caller
- * creates the row and every loser's no-op update resolves the clash; the
- * subsequent FOR UPDATE then always sees a lockable row. On conflict we point
- * `updated_at` at its existing value so the refill math keeps the row's real
- * last-touched time.
- */
-const INITIALIZE_ROW = "insert into velo_quota_state (key, plan, tokens, updated_at, spends) values ($1, $2, $3, $4, $5::jsonb) on conflict (key) do update set updated_at = velo_quota_state.updated_at";
+// A missing key cannot be locked by SELECT FOR UPDATE. The upsert
+// serializes cold inserts as well as existing rows and holds the lock until
+// commit. Preserve the last refill timestamp when returning an existing row.
+const LOCK_BUCKET = `insert into velo_quota_state (key, plan, tokens, updated_at, spends)
+  values ($1, $2, $3, $4, $5::jsonb)
+  on conflict (key) do update set updated_at = velo_quota_state.updated_at
+  returning tokens, updated_at, spends`;
 
 export async function takeTokensShared(
   key: string,
@@ -101,43 +96,20 @@ export async function takeTokensShared(
   await maybeSweep(store, now);
   const spendId = randomUUID();
   return store.transaction(async (transaction) => {
-    await transaction.query(INITIALIZE_ROW, [
-      key,
-      plan.name,
-      plan.capacity,
-      new Date(now),
-      JSON.stringify([] as Bucket["spends"]),
-    ]);
-    const existing = await transaction.query<{ tokens: number; updated_at: Date; spends: unknown }>(
-      "select tokens, updated_at, spends from velo_quota_state where key = $1 for update",
-      [key],
+    const { rows: [row] } = await transaction.query<{ tokens: number; updated_at: Date; spends: unknown }>(
+      LOCK_BUCKET, [key, plan.name, plan.capacity, new Date(now), "[]"],
     );
-    const row = existing.rows[0];
-    // The upsert guarantees the row; an interleaved sweep (it only sheds rows
-    // idle beyond any plan window) is the sole way none exists — fall back to
-    // a fresh bucket and re-initialize.
-    const bucket: Bucket = row
-      ? {
-          tokens: Number(row.tokens),
-          updatedAt: new Date(row.updated_at).getTime(),
-          spends: parseSpends(row.spends),
-        }
-      : { tokens: plan.capacity, updatedAt: now, spends: [] };
+    if (!row) throw new Error("Quota upsert returned no bucket.");
+    const bucket: Bucket = {
+      tokens: Number(row.tokens),
+      updatedAt: new Date(row.updated_at).getTime(),
+      spends: parseSpends(row.spends),
+    };
     const outcome = applyTake(bucket, plan, cost, now, spendId);
-    if (row) {
-      await transaction.query(
-        "update velo_quota_state set tokens = $2, updated_at = $3, spends = $4::jsonb where key = $1",
-        [key, bucket.tokens, new Date(bucket.updatedAt), JSON.stringify(bucket.spends)],
-      );
-    } else {
-      await transaction.query(INITIALIZE_ROW, [
-        key,
-        plan.name,
-        bucket.tokens,
-        new Date(bucket.updatedAt),
-        JSON.stringify(bucket.spends),
-      ]);
-    }
+    await transaction.query(
+      "update velo_quota_state set tokens = $2, updated_at = $3, spends = $4::jsonb where key = $1",
+      [key, bucket.tokens, new Date(bucket.updatedAt), JSON.stringify(bucket.spends)],
+    );
     return outcome.ok ? { ...outcome, spendId } : outcome;
   });
 }

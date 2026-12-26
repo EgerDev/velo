@@ -35,6 +35,7 @@ export async function muxVideoAudio(
       composable: true,
       audio: { discard: true },
     });
+    signal?.throwIfAborted();
     const audioConv = await Conversion.init({
       input: audioInput,
       output,
@@ -42,8 +43,9 @@ export async function muxVideoAudio(
       video: { discard: true },
     });
 
+    signal?.throwIfAborted();
     if (!videoConv.utilizedTracks.length) {
-      throw new Error("Couldn’t read the 1080p video track. Try another quality.");
+      throw new Error("Couldn’t read the video track. Try another quality.");
     }
     if (!audioConv.utilizedTracks.length) {
       throw new Error("Couldn’t read the audio track to pair with this video.");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBulkItems } from "./bulk-download.ts";
-import { resolveBulkMetadata } from "./bulk-load.ts";
+import { expandCollections, resolveBulkMetadata, submitBulkLinks } from "./bulk-load.ts";
 import type { resolveBulkVideos } from "./resolve-video.ts";
 
 function videoIds(count: number): string[] {
@@ -39,7 +39,7 @@ test("metadata resolution fills archived duplicate rows without resurrecting the
         id,
         title: "Me at the zoo",
         author: "jawed",
-        authorUrl: null,
+        authorUrl: "https://www.youtube.com/channel/UC" + "a".repeat(22),
         duration: 19,
         viewCount: null,
         likeCount: null,
@@ -58,6 +58,70 @@ test("metadata resolution fills archived duplicate rows without resurrecting the
     current = fn(current);
   }, false, fakeResolve);
   assert.equal(current[0]?.status, "skipped");
+  assert.equal(current[0]?.channelId, "UC" + "a".repeat(22));
   assert.equal(current[0]?.skipReason, "archive");
   assert.equal(current[0]?.title, "Me at the zoo");
+});
+
+test("collection expansion limits requests, preserves order and drops stale responses", async () => {
+  let active = 0;
+  let peak = 0;
+  let calls = 0;
+  const ordered: string[] = [];
+  const requests = Array.from({ length: 10 }, (_, i) => ({
+    run: async () => {
+      peak = Math.max(peak, ++active);
+      calls++;
+      if (i % 2 === 0) await Promise.resolve();
+      active--;
+      if (i === 1) throw new Error("unavailable");
+      return i;
+    },
+  }));
+  await expandCollections(requests, () => calls >= 9, (result, i) => {
+    ordered.push(result.status === "fulfilled" ? String(result.value) : "error" + i);
+  });
+  assert.ok(peak <= 3 && peak > 1);
+  assert.equal(calls, 9);
+  assert.deepEqual(ordered, ["0", "error1", "2", "3", "4", "5"]);
+});
+
+test("a held submission cannot start a second collection group or clear a new paste", async () => {
+  let text = "playlist A";
+  const pending = { current: false };
+  const waits: boolean[] = [];
+  const started: string[] = [];
+  let finish!: () => void;
+  const held = new Promise<void>((resolve) => { finish = resolve; });
+  const submit = () => submitBulkLinks(
+    pending, text,
+    (update) => { text = update(text); },
+    (loading) => { waits.push(loading); },
+    async (clear) => {
+      started.push(text);
+      await held;
+      clear();
+    },
+  );
+  const first = submit();
+  await submit();
+  text = "playlist B";
+  await submit();
+  finish();
+  await first;
+  assert.equal(text, "playlist B");
+  assert.deepEqual(started, ["playlist A"]);
+  await submit();
+  assert.deepEqual(started, ["playlist A", "playlist B"]);
+  assert.equal(text, "");
+  assert.deepEqual(waits, [true, false, true, false]);
+});
+
+test("a rejected collection submission releases its busy state for retry", async () => {
+  const pending = { current: false };
+  const waits: boolean[] = [];
+  await assert.rejects(submitBulkLinks(pending, "A", () => assert.fail("draft cleared"),
+    (loading) => waits.push(loading), async () => { throw new Error("offline"); }), /offline/);
+  assert.equal(pending.current, false);
+  assert.deepEqual(waits, [true, false]);
 });

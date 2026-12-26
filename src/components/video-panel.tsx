@@ -1,3 +1,4 @@
+import { copyWithNotice } from "@/lib/clipboard";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -163,7 +164,7 @@ type VideoPanelProps = {
   onWatchChannel?: (channelUrl: string, author?: string) => void;
 };
 
-export type PresetAvailability = {
+type PresetAvailability = {
   status: "optimal" | "automux" | "direct" | "efficient" | "audio";
   badgeText: string;
   badgeColor: string;
@@ -173,7 +174,7 @@ export type PresetAvailability = {
   codecDetail: string;
 };
 
-export function getPresetAvailability(
+function getPresetAvailability(
   preset: VideoPreset,
   allFormats: VideoFormat[],
   bestPresetId?: string | null,
@@ -306,7 +307,7 @@ const FORMAT_GROUPS: { key: MediaKind; label: string }[] = [
   { key: "audio", label: "Audio only" },
 ];
 
-export function getResolutionBadge(preset: VideoPreset) {
+function getResolutionBadge(preset: VideoPreset) {
   const className = "bg-elevated font-mono text-subtle border border-border";
   if (preset.kind === "audio") {
     return { label: "Audio", className };
@@ -358,10 +359,10 @@ export function VideoPanel({
     () => Boolean(favoriteCollections.find((c) => c.id === "favorites")?.items.some((v) => v.id === video.id)),
     [favoriteCollections, video.id],
   );
-  const [seekTime, setSeekTime] = useState<number | null>(null);
+  const [seekTime, setSeekTime] = useState<number | null>(initialClipStart);
   const [showDescription, setShowDescription] = useState(false);
   const [showTelemetry, setShowTelemetry] = useState(false);
-  const [activeTab, setActiveTab] = useState<"video" | "audio" | "transcript">("video");
+  const [activeTab, setActiveTab] = useState<"video" | "audio" | "transcript">(selected?.kind === "audio" ? "audio" : "video");
   const [openSection, setOpenSection] = useState<
     | "none"
     | "formats"
@@ -380,16 +381,12 @@ export function VideoPanel({
   const [trimStart, setTrimStart] = useState(() =>
     initialClipStart && initialClipStart > 0 ? formatTimecode(initialClipStart) : "00:00",
   );
-  const [trimEnd, setTrimEnd] = useState(() => formatTimecode(video.duration || 60));
+  const [trimEnd, setTrimEnd] = useState(() => {
+    const end = (initialClipStart ?? 0) + 60;
+    return formatTimecode(initialClipStart ? Math.min(video.duration || end, end) : video.duration || end);
+  });
   const [formatFilter, setFormatFilter] = useState<FormatFilter>("all");
   const bandwidthMbps = usePreferencesStore((s) => s.bandwidthMbps);
-
-  useEffect(() => {
-    if (initialClipStart && initialClipStart > 0) {
-      setTrimStart(formatTimecode(initialClipStart));
-      setTrimEnd(formatTimecode(Math.min(video.duration || initialClipStart + 60, initialClipStart + 60)));
-    }
-  }, [initialClipStart, video.id, video.duration]);
 
   const diagnostics = useMemo(
     () => analyzeStreamDiagnostics(video.formats, selected, video.duration),
@@ -475,7 +472,7 @@ export function VideoPanel({
     setElapsedSec(0);
     if (startedAt == null) return;
     const finished = progressRef.current;
-    if (finished?.failed) return;
+    if (finished?.terminal !== "saved" && finished?.terminal !== "handed-off") return;
     setLastRun({
       bytes: finished?.loaded ?? finished?.total ?? selectedSizeRef.current,
       seconds: (Date.now() - startedAt) / 1000,
@@ -609,6 +606,15 @@ export function VideoPanel({
   const formats = useMemo(() => sortFormats(video.formats), [video.formats]);
   const videoPresets = useMemo(() => video.presets.filter((p) => p.kind !== "audio"), [video.presets]);
   const audioPresets = useMemo(() => video.presets.filter((p) => p.kind === "audio"), [video.presets]);
+
+  function selectTab(tab: typeof activeTab) {
+    setActiveTab(tab);
+    if (tab === "transcript") return;
+    const choices = tab === "audio" ? audioPresets : videoPresets;
+    if (choices.length && !choices.some((option) => option.id === selected?.id)) {
+      onSelect((pickBestPreset(choices) ?? choices[0]).id);
+    }
+  }
 
   const displayedPresets =
     activeTab === "video"
@@ -797,8 +803,7 @@ export function VideoPanel({
       videoId: video.id,
     });
     if (fmt === "comment") {
-      void navigator.clipboard.writeText(out.content);
-      toast.success("Copied YouTube chapters comment.");
+      void copyWithNotice(out.content, "Copied YouTube chapters comment.");
       return;
     }
     downloadTextFile(out.content, out.filename, out.mime);
@@ -1001,7 +1006,11 @@ export function VideoPanel({
                     thumbnail: video.thumbnail,
                     duration: video.duration,
                     url: video.url,
-                  });
+                  }, !isStarred);
+                  if (added === null) {
+                    toast.error("Couldn’t update Favorites. Check the list size and browser storage.");
+                    return;
+                  }
                   toast.success(added ? "Saved to Favorites collection." : "Removed from Favorites.");
                 }}
                 aria-pressed={isStarred}
@@ -1237,7 +1246,10 @@ export function VideoPanel({
             <div className="flex items-center overflow-x-auto no-scrollbar rounded-lg bg-surface p-1 border border-border max-w-full">
               <button
                 type="button"
-                onClick={() => setActiveTab("video")}
+                data-video-tab="video"
+                aria-pressed={activeTab === "video"}
+                aria-keyshortcuts="V"
+                onClick={() => selectTab("video")}
                 className={cn(
                   "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-interactive duration-[var(--motion-quick)] cursor-pointer",
                   activeTab === "video"
@@ -1251,7 +1263,10 @@ export function VideoPanel({
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab("audio")}
+                data-video-tab="audio"
+                aria-pressed={activeTab === "audio"}
+                aria-keyshortcuts="A"
+                onClick={() => selectTab("audio")}
                 className={cn(
                   "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-interactive duration-[var(--motion-quick)] cursor-pointer",
                   activeTab === "audio"
@@ -1265,7 +1280,10 @@ export function VideoPanel({
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab("transcript")}
+                data-video-tab="transcript"
+                aria-pressed={activeTab === "transcript"}
+                aria-keyshortcuts="T"
+                onClick={() => selectTab("transcript")}
                 className={cn(
                   "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-interactive duration-[var(--motion-quick)] cursor-pointer",
                   activeTab === "transcript"
@@ -1452,6 +1470,7 @@ export function VideoPanel({
           <Button
             size="lg"
             className="h-13 flex-1 text-base font-semibold transition-interactive shadow-md active:scale-[0.99]"
+            data-primary-save
             onClick={onDownload}
             disabled={!selected || downloading}
           >
@@ -1565,7 +1584,7 @@ export function VideoPanel({
           <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-surface p-3 text-xs rise">
             <span className="flex items-center gap-1.5 font-medium text-success">
               <Check className="size-3.5" />
-              Saved
+              {progress?.terminal === "saved" ? "Saved" : "Sent to browser downloads"}
             </span>
             {lastRun.bytes ? (
               <span className="font-mono tabular-nums text-fg">{formatBytes(lastRun.bytes)}</span>
@@ -1585,6 +1604,9 @@ export function VideoPanel({
           </div>
         ) : null}
 
+        {progress?.terminal === "cancelled" && (
+          <p className="mt-3 text-sm text-muted" role="status">{progress.label}</p>
+        )}
         {progress?.failed ? (
           <p className="mt-3 text-sm text-danger rounded-md bg-danger/10 border border-danger/20 p-3" role="alert">
             {progress.label}
@@ -1922,7 +1944,10 @@ export function VideoPanel({
                             type="button"
                             className="min-w-0 flex-1 text-left cursor-pointer"
                             onClick={() => {
-                              if (match) onSelect(match.id);
+                              if (match) {
+                                setActiveTab(match.kind === "audio" ? "audio" : "video");
+                                onSelect(match.id);
+                              }
                             }}
                           >
                             <div className="flex items-baseline justify-between gap-3 text-xs">
@@ -2445,8 +2470,7 @@ export function VideoPanel({
                   size="sm"
                   className="h-8 gap-1.5 text-xs"
                   onClick={() => {
-                    void navigator.clipboard.writeText(equivalentCli);
-                    toast.success("Equivalent yt-dlp command copied.");
+                    void copyWithNotice(equivalentCli, "Equivalent yt-dlp command copied.");
                   }}
                 >
                   <Copy className="size-3.5" />
@@ -2681,8 +2705,7 @@ export function VideoPanel({
                           key={sw.hex}
                           type="button"
                           onClick={() => {
-                            void navigator.clipboard.writeText(sw.hex);
-                            toast.success(`Copied ${sw.hex}`);
+                            void copyWithNotice(sw.hex, `Copied ${sw.hex}`);
                           }}
                           className="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated/60 px-2 py-1 font-mono text-[11px] text-fg hover:border-accent/50 cursor-pointer"
                         >

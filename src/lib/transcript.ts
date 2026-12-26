@@ -105,7 +105,7 @@ export function parseWebVttIntoCues(vttText: string): TranscriptCue[] {
   let cueId = 1;
 
   const timePattern =
-    /(?:(\d{1,2}):)?(\d{2}):(\d{2}[.,]\d{2,3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2}[.,]\d{2,3})/;
+    /(?:(\d{1,6}):)?(\d{2}):(\d{2}[.,]\d{2,3})\s*-->\s*(?:(\d{1,6}):)?(\d{2}):(\d{2}[.,]\d{2,3})/;
 
   let i = 0;
   while (i < lines.length) {

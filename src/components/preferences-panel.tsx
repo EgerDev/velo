@@ -1,3 +1,4 @@
+import { copyWithNotice } from "@/lib/clipboard";
 import { useEffect, useState } from "react";
 import { Activity, Copy, Gauge, Link2, RotateCcw, SlidersHorizontal, Volume2 } from "lucide-react";
 import { toast } from "@/lib/lazy-toast";
@@ -19,6 +20,7 @@ import {
   type ThemePreference,
 } from "@/lib/preferences-store";
 import { canonicalizeYoutubeUrl, parseUrlTimestamp } from "@/lib/url-tools";
+import { YOUTUBE_TRANSLATE_LANGUAGES } from "@/lib/youtube-translate";
 import { cn } from "@/lib/utils";
 
 const QUALITIES: { id: QualityCeiling; label: string }[] = [
@@ -161,6 +163,27 @@ export function PreferencesPanel() {
           ))}
         </div>
       </div>
+
+      <label className="block">
+        <span className="mb-1.5 block font-mono text-[10px] uppercase tracking-wider text-subtle">
+          Preferred caption language
+        </span>
+        <select
+          value={prefs.preferredCaptionLang || "en"}
+          onChange={(event) => prefs.update({ preferredCaptionLang: event.target.value })}
+          className="w-full rounded-lg border border-border bg-elevated px-2 py-1.5 text-xs text-fg"
+        >
+          {prefs.preferredCaptionLang && !YOUTUBE_TRANSLATE_LANGUAGES.some(lang => lang.code === prefs.preferredCaptionLang) && (
+            <option value={prefs.preferredCaptionLang}>{prefs.preferredCaptionLang}</option>
+          )}
+          {YOUTUBE_TRANSLATE_LANGUAGES.map(lang => (
+            <option key={lang.code} value={lang.code}>{lang.name}</option>
+          ))}
+        </select>
+        <span className="mt-1 block text-[11px] text-muted">
+          Transcript Studio uses this track when available. A language in the link takes priority.
+        </span>
+      </label>
 
       <div className="grid grid-cols-2 gap-2.5">
         <div>
@@ -378,8 +401,7 @@ export function PreferencesPanel() {
                     <button
                       type="button"
                       onClick={() => {
-                        void navigator.clipboard.writeText(cleanedSandboxLinks.map((l) => l.cleanWatch).join("\n"));
-                        toast.success("Copied clean watch URLs.");
+                        void copyWithNotice(cleanedSandboxLinks.map((l) => l.cleanWatch).join("\n"), "Copied clean watch URLs.");
                       }}
                       className="text-accent hover:underline cursor-pointer"
                     >
@@ -388,8 +410,7 @@ export function PreferencesPanel() {
                     <button
                       type="button"
                       onClick={() => {
-                        void navigator.clipboard.writeText(cleanedSandboxLinks.map((l) => l.shortUrl).join("\n"));
-                        toast.success("Copied short youtu.be URLs.");
+                        void copyWithNotice(cleanedSandboxLinks.map((l) => l.shortUrl).join("\n"), "Copied short youtu.be URLs.");
                       }}
                       className="text-accent hover:underline cursor-pointer"
                     >
@@ -423,10 +444,7 @@ export function PreferencesPanel() {
             <button
               type="button"
               onClick={() => {
-                void navigator.clipboard
-                  .writeText(formatSanitizedDiagnosticsReport(diag))
-                  .then(() => toast.success("Copied sanitized diagnostics JSON (no cookies/URLs)."))
-                  .catch(() => toast.error("Clipboard blocked."));
+                void copyWithNotice(formatSanitizedDiagnosticsReport(diag), "Copied sanitized diagnostics JSON (no cookies/URLs).");
               }}
               className="inline-flex items-center gap-1 text-[10px] text-accent hover:underline cursor-pointer"
             >

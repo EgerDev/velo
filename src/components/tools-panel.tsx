@@ -23,13 +23,20 @@ function formatTime(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function ToolsPanel({ onStatus }: { onStatus?: (check: ToolCheck) => void } = {}) {
+export function ToolsPanel({ onStatus, owner, active = true }: {
+  onStatus?: (check: ToolCheck) => void;
+  owner?: string;
+  active?: boolean;
+} = {}) {
   const [check, setCheck] = useState<ToolCheck | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [updating, setUpdating] = useState<ToolId | null>(null);
-  const [result, setResult] = useState<UpdateResult | null>(null);
-  const [showLog, setShowLog] = useState(false);
+  const [results, setResults] = useState<UpdateResult[]>([]);
+  const [restartRequired, setRestartRequired] = useState(false);
+  const [showLog, setShowLog] = useState<ToolId | null>(null);
+  const request = useRef(0);
+  const installing = useRef(false);
   const mounted = useRef(true);
   // Parents pass an inline callback; keep it in a ref so a re-render upstream
   // does not re-run the mount check.
@@ -37,6 +44,8 @@ export function ToolsPanel({ onStatus }: { onStatus?: (check: ToolCheck) => void
   onStatusRef.current = onStatus;
 
   useEffect(() => {
+    // Each mount, including a Strict Mode replay, supersedes earlier requests.
+    ++request.current;
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -44,18 +53,19 @@ export function ToolsPanel({ onStatus }: { onStatus?: (check: ToolCheck) => void
   }, []);
 
   const refresh = useCallback(async (force = false) => {
+    const generation = ++request.current;
     setChecking(true);
     setError(null);
     try {
       const next = await checkToolUpdates({ data: { force } });
-      if (!mounted.current) return;
+      if (!mounted.current || generation !== request.current) return;
       setCheck(next);
       onStatusRef.current?.(next);
     } catch (err) {
-      if (!mounted.current) return;
+      if (!mounted.current || generation !== request.current) return;
       setError(err instanceof Error ? err.message : "Could not check registries.");
     } finally {
-      if (mounted.current) setChecking(false);
+      if (mounted.current && generation === request.current) setChecking(false);
     }
   }, []);
 
@@ -63,33 +73,33 @@ export function ToolsPanel({ onStatus }: { onStatus?: (check: ToolCheck) => void
     void refresh();
   }, [refresh]);
 
-  async function runUpdate(id: ToolId) {
-    setUpdating(id);
-    setResult(null);
-    setShowLog(false);
+  async function runUpdates(ids: ToolId[]) {
+    if (installing.current || ids.length === 0) return;
+    installing.current = true;
+    ++request.current;
+    setShowLog(null);
     try {
-      const outcome = await updateTool({ data: { id } });
-      if (!mounted.current) return;
-      setResult(outcome);
-      if (outcome.ok) toast.success(outcome.message);
-      else toast.error(outcome.message);
-    } catch (err) {
-      if (!mounted.current) return;
-      const message = err instanceof Error ? err.message : "Update failed.";
-      setResult({ id, ok: false, version: null, needsRestart: false, log: "", message });
-      toast.error(message);
+      for (const id of ids) {
+        if (!mounted.current) return;
+        setUpdating(id);
+        let outcome: UpdateResult;
+        try {
+          outcome = await updateTool({ data: { id } });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "Update failed.";
+          outcome = { id, ok: false, version: null, needsRestart: false, log: "", message };
+        }
+        if (!mounted.current) return;
+        setResults((prior) => [...prior.filter((result) => result.id !== id), outcome]);
+        if (outcome.needsRestart) setRestartRequired(true);
+        if (outcome.ok) toast.success(outcome.message);
+        else toast.error(outcome.message);
+      }
+      // Only the completed batch can publish a new registry snapshot.
+      await refresh(true);
     } finally {
+      installing.current = false;
       if (mounted.current) setUpdating(null);
-      // Re-read versions from disk after any attempt, success or not.
-      void refresh(true);
-    }
-  }
-
-  async function runUpdateAll() {
-    const behind = (check?.rows ?? []).filter((row) => row.status === "behind");
-    for (const row of behind) {
-      if (!mounted.current) return;
-      await runUpdate(row.id);
     }
   }
 
@@ -142,7 +152,7 @@ export function ToolsPanel({ onStatus }: { onStatus?: (check: ToolCheck) => void
                 row={row}
                 canUpdate={canUpdate}
                 isUpdating={updating === row.id}
-                onUpdate={() => void runUpdate(row.id)}
+                onUpdate={() => void runUpdates([row.id])}
               />
             ))}
             {!check && !error ? (
@@ -169,7 +179,7 @@ export function ToolsPanel({ onStatus }: { onStatus?: (check: ToolCheck) => void
               type="button"
               size="default"
               disabled={!canUpdate}
-              onClick={() => void runUpdateAll()}
+              onClick={() => void runUpdates(rows.filter((row) => row.status === "behind").map((row) => row.id))}
             >
               <ArrowUpCircle />
               Update all ({behindCount})
@@ -195,8 +205,14 @@ export function ToolsPanel({ onStatus }: { onStatus?: (check: ToolCheck) => void
           </div>
         ) : null}
 
-        {result ? (
+        {restartRequired ? (
+          <p role="status" className="text-xs text-warn">
+            Restart the server to load the updated packages.
+          </p>
+        ) : null}
+        {results.map((result) => (
           <div
+            key={result.id}
             className={cn(
               "space-y-2 rounded-xl border px-4 py-3 text-sm",
               result.ok
@@ -205,22 +221,17 @@ export function ToolsPanel({ onStatus }: { onStatus?: (check: ToolCheck) => void
             )}
           >
             <p>{result.message}</p>
-            {result.needsRestart ? (
-              <p className="text-xs text-warn">
-                The running server still has the previous version loaded — restart it to switch.
-              </p>
-            ) : null}
             {result.log ? (
               <>
                 <button
                   type="button"
                   className="cursor-pointer font-mono text-xs text-subtle underline-offset-2 hover:text-fg hover:underline"
-                  aria-expanded={showLog}
-                  onClick={() => setShowLog((value) => !value)}
+                  aria-expanded={showLog === result.id}
+                  onClick={() => setShowLog((value) => value === result.id ? null : result.id)}
                 >
-                  {showLog ? "Hide log" : "Show log"}
+                  {showLog === result.id ? "Hide log" : "Show log"}
                 </button>
-                {showLog ? (
+                {showLog === result.id ? (
                   <pre className="max-h-64 overflow-auto rounded-md bg-bg p-3 font-mono text-[11px] leading-relaxed text-muted">
                     {result.log}
                   </pre>
@@ -228,9 +239,9 @@ export function ToolsPanel({ onStatus }: { onStatus?: (check: ToolCheck) => void
               </>
             ) : null}
           </div>
-        ) : null}
+        ))}
 
-        <ProxyToolsCard />
+        <ProxyToolsCard owner={owner} active={active} />
       </div>
     </section>
   );

@@ -8,15 +8,21 @@ import {
   type TranscriptData,
 } from "./transcript.ts";
 import type { CaptionTrack, ResolvedVideo } from "./youtube.ts";
-import { bulkAbortStatus, type BulkItem } from "./bulk-download.ts";
+import { toast } from "./lazy-toast.ts";
+import { waitForQueueDelay, type BulkItem } from "./bulk-download.ts";
 import { beginBuilderSave, discardPendingSave, writePendingSave, type PendingSave } from "./builder-save.ts";
 import { isBuilderPreview } from "./builder-env.ts";
 import { mediaCacheScope, type MediaCacheScope } from "./media-cache-owner.ts";
-import { isUserAbort } from "./download-error.ts";
+import { DownloadError, isUserAbort } from "./download-error.ts";
 import { withCookies } from "./metadata-payload.ts";
 import { archiveEntryForBulkItem } from "./bulk-archive.ts";
 import { recordDownloadArchiveEntry } from "./download-archive.ts";
-import { DEFAULT_OUTPUT_TEMPLATE, renderOutputTemplate } from "./output-template.ts";
+import type { FilenameSanitizationMode } from "./output-template.ts";
+import {
+  bulkOutputName, channelIdFromAuthor, transcriptBatchZipFilename,
+  uniqueTranscriptName, type BulkOutputMetadata,
+} from "./bulk-output.ts";
+export { LEGACY_TRANSCRIPT_OUTPUT_TEMPLATE, transcriptBatchZipFilename } from "./bulk-output.ts";
 
 export type TranscriptZipSource = {
   languageCode: string;
@@ -41,32 +47,13 @@ export type TranscriptBatchSavePlan =
   | { kind: "individual"; files: TranscriptZipBuild[] }
   | { kind: "outer"; filename: string; bytes: Uint8Array<ArrayBuffer>; files: TranscriptZipBuild[] };
 
-export const LEGACY_TRANSCRIPT_OUTPUT_TEMPLATE = "{title}-{id}-transcripts.{ext}";
-
 export function transcriptZipFilename(
   title: string,
   videoId: string,
-  outputTemplate = LEGACY_TRANSCRIPT_OUTPUT_TEMPLATE,
-  context: { author?: string | null; collectionTitle?: string | null; collectionIndex?: number | null } = {},
+  outputTemplate?: string,
+  context: BulkOutputMetadata = {},
 ): string {
-  const numberedLegacy = typeof context.collectionIndex === "number" && context.collectionIndex > 0
-    ? "{index} - {title}-{id}-transcripts.{ext}"
-    : LEGACY_TRANSCRIPT_OUTPUT_TEMPLATE;
-  const template = outputTemplate === DEFAULT_OUTPUT_TEMPLATE ? numberedLegacy : outputTemplate;
-  return renderOutputTemplate(template, {
-    title,
-    id: videoId,
-    author: context.author ?? null,
-    ext: "zip",
-    preset: "transcript",
-    playlist: context.collectionTitle ?? null,
-    index: context.collectionIndex ?? null,
-  });
-}
-
-export function transcriptBatchZipFilename(date = new Date()): string {
-  const stamp = date.toISOString().slice(0, 10);
-  return `velo-transcripts-${stamp}.zip`;
+  return bulkOutputName({ ...context, title, id: videoId, preset: "transcript" }, outputTemplate);
 }
 
 export function buildTranscriptZipEntries(
@@ -105,7 +92,7 @@ export function buildTranscriptZip(
   cues: TranscriptCue[],
   source: TranscriptZipSource,
   outputTemplate?: string,
-  context: { author?: string | null; collectionTitle?: string | null; collectionIndex?: number | null } = {},
+  context: BulkOutputMetadata = {},
 ): TranscriptZipBuild {
   const entries = buildTranscriptZipEntries(title, videoId, cues, source);
   return {
@@ -133,8 +120,10 @@ export async function processTranscriptBulkItem(opts: {
   signal?: AbortSignal;
   cookies?: string;
   outputTemplate?: string;
-  resolveVideo?: (input: { data: { url: string; cookies?: string } }) => Promise<ResolvedVideo>;
+  sanitizationMode?: FilenameSanitizationMode;
+  resolveVideo?: (input: { signal?: AbortSignal; data: { url: string; cookies?: string } }) => Promise<ResolvedVideo>;
   fetchTranscript?: (input: {
+    signal?: AbortSignal;
     data: { id: string; languageCode?: string; vssId?: string; tlang?: string; cookies?: string };
   }) => Promise<TranscriptData & { translatedTo?: { code: string; name: string } | null }>;
   onProgress?: (percent: number) => void;
@@ -146,12 +135,13 @@ export async function processTranscriptBulkItem(opts: {
   const fetchTranscript =
     opts.fetchTranscript ?? (await import("@/lib/resolve-video")).fetchTranscript;
   opts.signal?.throwIfAborted();
-  const resolved = await resolveVideo({ data: withCookies(opts.cookies, { url: opts.item.url }) });
+  const resolved = await resolveVideo({ signal: opts.signal, data: withCookies(opts.cookies, { url: opts.item.url }) });
   report(42);
   const track = selectTranscriptTrack(resolved.captions);
   if (!track) throw new Error("No captions or transcripts are available for this video.");
   opts.signal?.throwIfAborted();
   const transcript = await fetchTranscript({
+    signal: opts.signal,
     data: withCookies(opts.cookies, {
       id: opts.item.id,
       languageCode: track.languageCode,
@@ -162,7 +152,7 @@ export async function processTranscriptBulkItem(opts: {
   if (!transcript.cues.length) throw new Error("No transcript cues available to export.");
   opts.signal?.throwIfAborted();
   const build = buildTranscriptZip(
-    resolved.title || opts.item.title || opts.item.id,
+    opts.item.title || resolved.title || opts.item.id,
     opts.item.id,
     transcript.cues,
     {
@@ -176,7 +166,10 @@ export async function processTranscriptBulkItem(opts: {
     },
     opts.outputTemplate,
     {
-      author: resolved.author ?? opts.item.author,
+      author: opts.item.author ?? resolved.author,
+      customFilename: opts.item.customFilename,
+      channelId: opts.item.channelId ?? channelIdFromAuthor(resolved.authorUrl),
+      sanitizationMode: opts.sanitizationMode,
       collectionTitle: opts.item.collectionTitle,
       collectionIndex: opts.item.collectionIndex,
     },
@@ -202,17 +195,7 @@ export function shouldUseOuterTranscriptZip(totalBytes: number, memoryLimitBytes
 function dedupeTranscriptZipFiles(files: TranscriptZipBuild[]): TranscriptZipBuild[] {
   const used = new Set<string>();
   return files.map((file) => {
-    let filename = file.filename;
-    if (used.has(filename.toLowerCase())) {
-      const base = filename.toLowerCase().endsWith(".zip") ? filename.slice(0, -4) : filename;
-      const extension = filename.toLowerCase().endsWith(".zip") ? ".zip" : "";
-      let index = 2;
-      do {
-        filename = `${base}-${index}${extension}`;
-        index += 1;
-      } while (used.has(filename.toLowerCase()));
-    }
-    used.add(filename.toLowerCase());
+    const filename = uniqueTranscriptName(file.filename, used);
     return filename === file.filename ? file : { ...file, filename };
   });
 }
@@ -260,10 +243,10 @@ export async function saveTranscriptZip(
   } = {},
 ): Promise<"picker" | "download" | "tab"> {
   if (opts.signal?.aborted) throw new DOMException("aborted", "AbortError");
-  const written = await writePendingSave(opts.pending, blob);
+  const written = await writePendingSave(opts.pending, blob, opts.signal, filename);
   if (written === "saved") return "picker";
   if (written === "failed") {
-    throw new Error("Couldn’t write to the location you picked. Check free space and try again.");
+    throw new DownloadError("Couldn’t write to the location you picked. Check free space and try again.", "destination");
   }
   if (opts.signal?.aborted) throw new DOMException("aborted", "AbortError");
   if (typeof document === "undefined") throw new Error("Saving files is only available in a browser.");
@@ -314,9 +297,12 @@ function interrupted(scope: MediaCacheScope, signal?: AbortSignal): boolean {
 export async function processBulkTranscriptItems(opts: {
   items: BulkItem[];
   signal?: AbortSignal;
+  /** Stop taking new work, but still save the files already being built. */
+  drainSignal?: AbortSignal;
   scope?: MediaCacheScope;
   cookies?: string;
   outputTemplate?: string;
+  sanitizationMode?: FilenameSanitizationMode;
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void;
   processTranscript?: (input: {
     item: BulkItem;
@@ -340,7 +326,7 @@ export async function processBulkTranscriptItems(opts: {
   const processTranscript =
     opts.processTranscript ??
     ((input: { item: BulkItem; signal?: AbortSignal; outputTemplate?: string; onProgress: (percent: number) => void }) =>
-      processTranscriptBulkItem({ ...input, cookies: opts.cookies }));
+      processTranscriptBulkItem({ ...input, cookies: opts.cookies, sanitizationMode: opts.sanitizationMode }));
   const saveArchive =
     opts.saveArchive ??
     (async (input: { blob: Blob; filename: string; pending?: PendingSave; signal?: AbortSignal }) => {
@@ -348,127 +334,122 @@ export async function processBulkTranscriptItems(opts: {
     });
 
   const builds: TranscriptZipBuild[] = [];
-  for (const item of opts.items) {
-    if (interrupted(scope, opts.signal)) {
-      mutateBulkItem(opts.mutate, item.id, (current) => ({ ...current, status: "ready", progress: 0 }));
-      return;
-    }
-    mutateBulkItem(opts.mutate, item.id, (current) => ({ ...current, status: "downloading", progress: 5, error: null }));
-    let build: TranscriptZipBuild | null = null;
-    let failures = 0;
-    while (!build) {
+  const limit = opts.memoryLimitBytes ?? transcriptBatchMemoryLimit();
+  let buffered = 0;
+  let individual = false;
+  const usedNames = new Set<string>();
+  async function flush() {
+    const plan = planTranscriptBatchSave(builds.splice(0), individual ? 0 : limit);
+    buffered = 0;
+    const outputs = plan.kind === "outer"
+      ? [plan]
+      : plan.files.map((file) => ({ filename: file.filename, bytes: file.bytes, files: [file] }));
+    for (const { filename, bytes, files } of outputs) {
+      if (interrupted(scope, opts.signal)) return false;
+      const pending = beginBuilderSave(filename, scope);
+      const ids = new Set(files.map((file) => file.videoId));
       try {
-        build = await processTranscript({
-          item,
+        await saveArchive({
+          blob: new Blob([bytes], { type: "application/zip" }),
+          filename,
+          pending,
           signal: opts.signal,
-          outputTemplate: opts.outputTemplate,
-          onProgress: (percent) => {
-            const clamped = Math.max(10, Math.min(88, Math.round(percent)));
-            mutateBulkItem(opts.mutate, item.id, (current) =>
-              current.status === "downloading" ? { ...current, progress: clamped } : current,
-            );
-          },
         });
       } catch (err) {
-        if (isUserAbort(err, opts.signal) || interrupted(scope, opts.signal)) {
-          mutateBulkItem(opts.mutate, item.id, (current) => ({ ...current, status: "ready", progress: 0 }));
-          return;
+        void discardPendingSave(pending);
+        const skipped = !(err instanceof DownloadError && err.code === "destination") && isUserAbort(err, opts.signal);
+        // This batch is claimed once per run, so a dismissed picker can
+        // return all unsaved rows to ready without immediately reopening.
+        const status = skipped ? "ready" : "failed";
+        opts.mutate((prev) => prev.map((current) => ids.has(current.id) ? {
+          ...current,
+          status,
+          progress: 0,
+          error: skipped ? null : transcriptError(err),
+          retryCount: skipped ? current.retryCount : current.retryCount + 1,
+        } : current));
+        if (skipped || opts.drainSignal?.aborted) return false;
+        continue;
+      }
+
+      opts.mutate((prev) => prev.map((current) => ids.has(current.id) ? {
+        ...current, status: "completed", progress: 100, filename, error: null,
+      } : current));
+      if (scope !== mediaCacheScope()) return false;
+      const recorded = await recordDownloadArchiveEntry(scope.owner, files.map((file) =>
+        archiveEntryForBulkItem({ id: file.videoId, preset: "transcript" }, file.title, filename),
+      ));
+      if (!recorded) toast.warning("Transcript export finished, but the duplicate archive could not be updated.");
+      if (opts.drainSignal?.aborted) return false;
+    }
+    return true;
+  }
+  const claimed = new Set<string>();
+  const stopWaiting = AbortSignal.any([
+    scope.signal,
+    ...(opts.signal ? [opts.signal] : []),
+    ...(opts.drainSignal ? [opts.drainSignal] : []),
+  ]);
+  try {
+    for (const item of opts.items) {
+      if (interrupted(scope, opts.signal)) return;
+      if (opts.drainSignal?.aborted) break;
+      claimed.add(item.id);
+      mutateBulkItem(opts.mutate, item.id, (current) => ({
+        ...current, status: "downloading", progress: 5, error: null,
+      }));
+      let failures = 0;
+      while (!stopWaiting.aborted) {
+        try {
+          const build = await processTranscript({
+            item,
+            signal: opts.signal,
+            outputTemplate: opts.outputTemplate,
+            onProgress: (percent) => {
+              const clamped = Math.max(10, Math.min(88, Math.round(percent)));
+              mutateBulkItem(opts.mutate, item.id, (current) =>
+                current.status === "downloading" ? { ...current, progress: clamped } : current,
+              );
+            },
+          });
+          if (interrupted(scope, opts.signal)) return;
+          const filename = uniqueTranscriptName(build.filename, usedNames);
+          builds.push({ ...build, filename });
+          buffered += build.bytes.byteLength;
+          mutateBulkItem(opts.mutate, item.id, (current) => ({ ...current, progress: 90 }));
+          break;
+        } catch (err) {
+          if (isUserAbort(err, opts.signal) || interrupted(scope, opts.signal)) return;
+          failures += 1;
+          const willRetry = failures <= maxRetries && !stopWaiting.aborted;
+          mutateBulkItem(opts.mutate, item.id, (current) => ({
+            ...current,
+            status: willRetry ? "downloading" : "failed",
+            progress: willRetry ? 5 : 0,
+            error: transcriptError(err),
+            retryCount: current.retryCount + 1,
+          }));
+          if (!willRetry) break;
+          await waitForQueueDelay(retryBaseDelayMs * failures, stopWaiting);
         }
-        failures += 1;
-        const message = transcriptError(err);
-        const willRetry = failures <= maxRetries;
-        mutateBulkItem(opts.mutate, item.id, (current) => ({
-          ...current,
-          status: willRetry ? "downloading" : "failed",
-          progress: willRetry ? 5 : 0,
-          error: message,
-          retryCount: current.retryCount + 1,
-        }));
-        if (!willRetry) break;
-        await new Promise((resolve) => setTimeout(resolve, retryBaseDelayMs * failures));
       }
+      // Once an outer ZIP no longer fits, release the buffered builds now.
+      // At most one additional (unknown-sized) build can overshoot the limit.
+      if (buffered > limit) individual = true;
+      if (individual && builds.length && !(await flush())) return;
     }
-    if (build) {
-      builds.push(build);
-      mutateBulkItem(opts.mutate, item.id, (current) => ({ ...current, progress: 90 }));
-    }
-  }
+    if (!builds.length || interrupted(scope, opts.signal)) return;
 
-  if (!builds.length || interrupted(scope, opts.signal)) return;
-  const plan = planTranscriptBatchSave(builds, opts.memoryLimitBytes ?? transcriptBatchMemoryLimit());
-
-  const failUnsaved = (ids: Set<string>, err: unknown, pending?: PendingSave) => {
-    const skipped = isUserAbort(err, opts.signal);
-    for (const id of ids) {
-      mutateBulkItem(opts.mutate, id, (current) => ({
-        ...current,
-        status: skipped
-          ? bulkAbortStatus({ pickerCancelled: pending?.pickerCancelled() === true, signal: opts.signal })
-          : "failed",
-        progress: 0,
-        error: skipped ? null : transcriptError(err),
-        retryCount: skipped ? current.retryCount : current.retryCount + 1,
-      }));
-    }
-  };
-
-  if (plan.kind === "outer") {
-    const pending = beginBuilderSave(plan.filename, scope);
-    try {
-      await saveArchive({
-        blob: new Blob([plan.bytes], { type: "application/zip" }),
-        filename: plan.filename,
-        pending,
-        signal: opts.signal,
-      });
-      for (const file of plan.files) {
-        recordDownloadArchiveEntry(
-          scope.owner,
-          archiveEntryForBulkItem({ id: file.videoId, preset: "transcript" }, file.title, plan.filename),
-        );
-        mutateBulkItem(opts.mutate, file.videoId, (current) => ({
-          ...current,
-          status: "completed",
-          progress: 100,
-          filename: plan.filename,
-          error: null,
-        }));
-      }
-    } catch (err) {
-      void discardPendingSave(pending);
-      failUnsaved(new Set(plan.files.map((file) => file.videoId)), err, pending);
-    }
-    return;
-  }
-
-  for (const file of plan.files) {
-    if (interrupted(scope, opts.signal)) {
-      mutateBulkItem(opts.mutate, file.videoId, (current) => ({ ...current, status: "ready", progress: 0 }));
-      continue;
-    }
-    const pending = beginBuilderSave(file.filename, scope);
-    try {
-      await saveArchive({
-        blob: new Blob([file.bytes], { type: "application/zip" }),
-        filename: file.filename,
-        pending,
-        signal: opts.signal,
-      });
-      recordDownloadArchiveEntry(
-        scope.owner,
-        archiveEntryForBulkItem({ id: file.videoId, preset: "transcript" }, file.title, file.filename),
-      );
-      mutateBulkItem(opts.mutate, file.videoId, (current) => ({
-        ...current,
-        status: "completed",
-        progress: 100,
-        filename: file.filename,
-        error: null,
-      }));
-    } catch (err) {
-      void discardPendingSave(pending);
-      failUnsaved(new Set([file.videoId]), err, pending);
-      if (isUserAbort(err, opts.signal) && opts.signal?.aborted) return;
+    await flush();
+  } finally {
+    // Built ZIPs are provisional until their containing file has been saved.
+    // Cover aborts during later builds, retry waits, packaging and OS writes.
+    if (claimed.size) {
+      opts.mutate((prev) => prev.map((row) =>
+        claimed.has(row.id) && row.status === "downloading"
+          ? { ...row, status: "ready", progress: 0, error: null }
+          : row,
+      ));
     }
   }
 }

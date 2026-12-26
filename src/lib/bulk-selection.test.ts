@@ -56,7 +56,7 @@ test("the queue runner never claims unselected ready items", async () => {
     isProcessing: false,
     setIsProcessing: () => undefined,
     setIsPaused: () => undefined,
-    isProcessingRef: { current: true },
+    isProcessingRef: { current: false },
     isPausedRef: { current: false },
     abortControllerRef: { current: null },
     runRef: { current: 0 },
@@ -79,11 +79,19 @@ test("the queue runner never claims unselected ready items", async () => {
 
 test("selection toggle planning inverts one row and shift-expands ranges from the anchor", () => {
   const items = createBulkItems(["jNQXAC9IVRw", "aqz-KE-bpKQ", "5Eqb_-j3FDA", "_bzeabETAAA"], "1080p");
-  const single = planBulkSelectionToggle(items, items[1].id, 1, false, null);
-  assert.deepEqual(single, { indexes: [1], selected: false });
+  const single = planBulkSelectionToggle(items, items[1].id, false, null);
+  assert.deepEqual(single, { ids: new Set([items[1].id]), selected: false });
   items[3].selected = false;
-  const range = planBulkSelectionToggle(items, items[3].id, 3, true, 1);
-  assert.deepEqual(range, { indexes: [1, 2, 3], selected: true });
+  const range = planBulkSelectionToggle(items, items[3].id, true, items[1].id);
+  assert.deepEqual(range, { ids: new Set(items.slice(1).map((item) => item.id)), selected: true });
+});
+
+test("shift-click respects displayed order, hidden rows and a filtered-out anchor", () => {
+  const [a, b, c, d] = createBulkItems(["jNQXAC9IVRw", "aqz-KE-bpKQ", "5Eqb_-j3FDA", "_bzeabETAAA"], "1080p");
+  const displayed = [c, a, d];
+  assert.deepEqual([...planBulkSelectionToggle(displayed, a.id, true, c.id)!.ids], [c.id, a.id]);
+  assert.deepEqual([...planBulkSelectionToggle(displayed, d.id, true, b.id)!.ids], [d.id]);
+  assert.equal(planBulkSelectionToggle(displayed, b.id, true, a.id), null);
 });
 
 test("bulk rows and toolbar expose checkbox, shift-range, and all/none selection controls", () => {

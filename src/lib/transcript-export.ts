@@ -1,4 +1,16 @@
-import { toast } from "@/lib/lazy-toast";
+import { strToU8, zipSync } from "fflate";
+import type { Chapter } from "./chapters.ts";
+import {
+  cuesToAnkiTsv,
+  cuesToAss,
+  cuesToAudacityLabels,
+  cuesToCsv,
+  cuesToLrc,
+  cuesToMarkdown,
+  cuesToStandaloneHtml,
+  type TranscriptSource,
+} from "./transcript-tools.ts";
+import { toast } from "./lazy-toast.ts";
 import {
   AI_PROMPT_TEMPLATES,
   cuesToJson,
@@ -7,8 +19,8 @@ import {
   cuesToTimestampedText,
   cuesToVtt,
   type TranscriptCue,
-} from "@/lib/transcript";
-import { exportNLETimeline, type NLEExportFormat } from "@/lib/nle-export";
+} from "./transcript.ts";
+import { exportNLETimeline, type NLEExportFormat } from "./nle-export.ts";
 import type { ResolvedVideo } from "@/lib/youtube";
 
 function downloadBlob(content: string, mime: string, filename: string) {
@@ -53,21 +65,43 @@ export async function copyTranscript(
   }
 }
 
+const downloads = {
+  txt: { serialize: cuesToTimestampedText, mime: "text/plain;charset=utf-8" },
+  srt: { serialize: cuesToSrt, mime: "application/x-subrip;charset=utf-8" },
+  vtt: { serialize: cuesToVtt, mime: "text/vtt;charset=utf-8" },
+  json: { serialize: cuesToJson, mime: "application/json;charset=utf-8" },
+};
+
+export function serializeTranscriptFile(format: keyof typeof downloads, cues: TranscriptCue[]) {
+  const { serialize, mime } = downloads[format];
+  return { content: serialize(cues), mime };
+}
+
 export function downloadTranscriptFile(
-  format: "txt" | "srt" | "vtt" | "json",
+  format: keyof typeof downloads,
   cues: TranscriptCue[],
   video: ResolvedVideo,
 ) {
   if (!cues.length) return;
-  const packs = {
-    txt: { content: cuesToTimestampedText(cues), mime: "text/plain;charset=utf-8" },
-    srt: { content: cuesToSrt(cues), mime: "application/x-subrip;charset=utf-8" },
-    vtt: { content: cuesToVtt(cues), mime: "text/vtt;charset=utf-8" },
-    json: { content: cuesToJson(cues), mime: "application/json;charset=utf-8" },
-  };
-  const pack = packs[format];
+  const pack = serializeTranscriptFile(format, cues);
   downloadBlob(pack.content, pack.mime, `${safeTitle(video.title)}-transcript.${format}`);
   toast.success(`Downloaded .${format} transcript file!`);
+}
+
+export function buildTranscriptZip(stem: string, cues: TranscriptCue[], video: TranscriptSource, chapters: Chapter[]) {
+  return zipSync({
+    [`${stem}.srt`]: strToU8(cuesToSrt(cues)),
+    [`${stem}.vtt`]: strToU8(cuesToVtt(cues)),
+    [`${stem}.txt`]: strToU8(cuesToPlainText(cues)),
+    [`${stem}.md`]: strToU8(cuesToMarkdown(cues, video, chapters)),
+    [`${stem}.csv`]: strToU8(cuesToCsv(cues)),
+    [`${stem}.ass`]: strToU8(cuesToAss(cues, video.title)),
+    [`${stem}.lrc`]: strToU8(cuesToLrc(cues, video)),
+    [`${stem}.anki.tsv`]: strToU8(cuesToAnkiTsv(cues, video)),
+    [`${stem}.html`]: strToU8(cuesToStandaloneHtml(cues, video)),
+    [`${stem}.labels.txt`]: strToU8(cuesToAudacityLabels(cues)),
+    [`${stem}.json`]: strToU8(cuesToJson(cues)),
+  });
 }
 
 export function exportNleFile(formatId: NLEExportFormat, cues: TranscriptCue[], video: ResolvedVideo, fps: number) {

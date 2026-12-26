@@ -3,6 +3,7 @@
 document.addEventListener("DOMContentLoaded", async () => {
   let activeVideo = null;
   let activeTranscriptCues = [];
+  let transcriptRequest = null;
   let currentSettings = {
     veloServerUrl: "http://127.0.0.1:8080",
     defaultPreset: "1080p",
@@ -107,6 +108,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Drop cached transcript cues when the active video changes so the transcript
   // tab reloads for the new video instead of showing the previous one's text.
   function resetTranscriptState() {
+    transcriptRequest?.abort();
+    transcriptRequest = null;
+    statWords.textContent = "0 words";
+    statReading.textContent = "~0 min read";
     activeTranscriptCues = [];
     if (transcriptSearch) transcriptSearch.value = "";
     if (transcriptCuesList) {
@@ -127,6 +132,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     videoDetected.style.display = "none";
     videoNone.style.display = "block";
     activeVideo = null;
+    resetTranscriptState();
     showTranscriptEmpty("No video detected. Open a YouTube watch page or paste a link.");
   }
 
@@ -250,34 +256,52 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   btnCopyCleanUrl?.addEventListener("click", async () => {
     if (!activeVideo) return;
-    const ok = await copyToClipboard(`https://youtu.be/${activeVideo.id}`);
-    if (ok && btnCopyCleanUrl) {
-      btnCopyCleanUrl.innerHTML = "<span>✓ Copied</span>";
-      setTimeout(() => (btnCopyCleanUrl.innerHTML = "<span>Copy Clean URL</span>"), 1400);
-    }
+    await copyWithFeedback(btnCopyCleanUrl, `https://youtu.be/${activeVideo.id}`);
   });
 
-  btnCopyTsUrl?.addEventListener("click", async () => {
-    if (!activeVideo) return;
-    let sec = 0;
+  function linkTime(raw) {
+    if (!raw) return null;
     try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tab?.id != null && chrome.scripting?.executeScript) {
-        const [{ result }] = await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          func: () => Math.floor(document.querySelector("video")?.currentTime || 0),
-        });
-        if (typeof result === "number" && result > 0) sec = result;
-      }
+      const url = new URL(raw);
+      const hash = url.hash.slice(1);
+      const value = url.searchParams.get("t") ?? url.searchParams.get("start") ??
+        (hash.includes("=") ? new URLSearchParams(hash).get("t") : hash);
+      if (!value) return null;
+      const parts = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/i.exec(value);
+      const seconds = parts
+        ? Number(parts[1] || 0) * 3600 + Number(parts[2] || 0) * 60 + Number(parts[3] || 0)
+        : /^\d+$/.test(value) ? Number(value) : null;
+      return Number.isSafeInteger(seconds) ? seconds : null;
     } catch {
-      // fallback to URL t param or 0
+      return null;
     }
-    const url = sec > 0 ? `https://youtu.be/${activeVideo.id}?t=${sec}` : `https://youtu.be/${activeVideo.id}`;
-    const ok = await copyToClipboard(url);
-    if (ok && btnCopyTsUrl) {
-      btnCopyTsUrl.innerHTML = `<span>✓ Copied${sec > 0 ? ` @${sec}s` : ""}</span>`;
-      setTimeout(() => (btnCopyTsUrl.innerHTML = "<span>Copy Link @ Time</span>"), 1400);
+  }
+
+  async function playbackTime(video) {
+    if (video.sourceUrl) return linkTime(video.sourceUrl);
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.url || extractVideoId(tab.url) !== video.id) return null;
+    try {
+      const response = await chrome.tabs.sendMessage(tab.id, {
+        type: "VELO_PLAYBACK_TIME", id: video.id,
+      });
+      if (response?.id !== video.id) return null;
+      if (Number.isSafeInteger(response.seconds) && response.seconds >= 0) return response.seconds;
+    } catch {
+      // Existing tabs can predate extension installation.
     }
+    return linkTime(tab.url);
+  }
+
+  btnCopyTsUrl?.addEventListener("click", async () => {
+    const video = activeVideo;
+    if (!video) return;
+    const seconds = await playbackTime(video).catch(() => null);
+    if (video !== activeVideo) return;
+    const ok = seconds !== null && await copyToClipboard(`https://youtu.be/${video.id}?t=${seconds}`);
+    btnCopyTsUrl.textContent = ok ? `✓ Copied @${seconds}s`
+      : seconds === null ? "Time unavailable" : "Copy failed";
+    setTimeout(() => (btnCopyTsUrl.textContent = "Copy Link @ Time"), 1800);
   });
 
   btnAddQueue?.addEventListener("click", async () => {
@@ -334,6 +358,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     activeVideo = {
       id,
       url: `https://www.youtube.com/watch?v=${id}`,
+      sourceUrl: val,
       title: `YouTube Video (${id})`,
       author: "YouTube Creator",
       thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
@@ -347,41 +372,56 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // 4. Transcript AI Studio
   async function loadTranscripts(videoId) {
+    if (transcriptRequest) return;
+    const request = new AbortController();
+    transcriptRequest = request;
     transcriptCuesList.innerHTML = `<div class="loading-spinner">Fetching transcript text…</div>`;
     try {
       // Direct YouTube timedtext fetch with ASR fallback
       const lang = currentSettings.defaultLang || "en";
-      let res = await fetch(`https://www.youtube.com/api/timedtext?v=${videoId}&lang=${encodeURIComponent(lang)}&fmt=json3`);
-      if (!res.ok) {
-        res = await fetch(`https://www.youtube.com/api/timedtext?v=${videoId}&lang=${encodeURIComponent(lang)}&kind=asr&fmt=json3`);
+      const url = new URL("https://www.youtube.com/api/timedtext");
+      url.searchParams.set("v", videoId);
+      url.searchParams.set("fmt", "json3");
+      let events;
+      for (const language of new Set([lang, "en"])) {
+        url.searchParams.set("lang", language);
+        for (const kind of ["", "asr"]) {
+          if (kind) url.searchParams.set("kind", kind);
+          else url.searchParams.delete("kind");
+          const res = await fetch(url.href, { signal: request.signal });
+          if (request.signal.aborted) return;
+          if (!res.ok) continue;
+          // An unavailable track can be an empty 200 response.
+          const data = await res.json().catch(() => null);
+          if (request.signal.aborted) return;
+          if (Array.isArray(data?.events) && data.events.length) {
+            events = data.events;
+            break;
+          }
+        }
+        if (events) break;
       }
-      if (!res.ok && lang !== "en") {
-        res = await fetch(`https://www.youtube.com/api/timedtext?v=${videoId}&lang=en&fmt=json3`);
-        if (!res.ok) res = await fetch(`https://www.youtube.com/api/timedtext?v=${videoId}&lang=en&kind=asr&fmt=json3`);
-      }
-      if (!res.ok) throw new Error("No captions returned for that language");
-      const data = await res.json();
-      
+      if (!events) throw new Error("No captions returned for that language");
+
       const parsedCues = [];
-      if (data.events) {
-        data.events.forEach((ev, idx) => {
-          if (!ev.segs) return;
-          const text = ev.segs.map((s) => s.utf8).join("").trim();
-          if (!text || text === "\n") return;
-          const startSec = (ev.tStartMs || 0) / 1000;
-          const m = Math.floor(startSec / 60);
-          const s = Math.floor(startSec % 60);
-          const timeFormatted = `${m}:${String(s).padStart(2, "0")}`;
-          parsedCues.push({ id: idx, start: startSec, startFormatted: timeFormatted, text });
-        });
-      }
+      events.forEach((ev, idx) => {
+        if (!ev.segs) return;
+        const text = ev.segs.map((s) => s.utf8).join("").trim();
+        if (!text) return;
+        const startSec = (ev.tStartMs || 0) / 1000;
+        const m = Math.floor(startSec / 60);
+        const s = Math.floor(startSec % 60);
+        const timeFormatted = `${m}:${String(s).padStart(2, "0")}`;
+        parsedCues.push({ id: idx, start: startSec, startFormatted: timeFormatted, text });
+      });
 
       activeTranscriptCues = parsedCues;
       renderCues(parsedCues);
     } catch {
+      if (request.signal.aborted) return;
       transcriptCuesList.innerHTML = `
         <div class="loading-spinner">
-          <p>Direct captions restricted. Open in Velo AI Studio to parse:</p>
+          <p>Captions unavailable. Try opening Transcript Studio.</p>
           <button id="btn-open-transcript-velo" class="btn btn-sm btn-secondary" style="margin-top: 8px;">
             Open Velo Transcript Studio
           </button>
@@ -390,6 +430,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       document.getElementById("btn-open-transcript-velo")?.addEventListener("click", () => {
         void openVelo(videoQuery(videoId, { tab: "transcript" }));
       });
+    } finally {
+      if (transcriptRequest === request) transcriptRequest = null;
     }
   }
 
@@ -438,13 +480,31 @@ document.addEventListener("DOMContentLoaded", async () => {
         ta.style.opacity = "0";
         document.body.appendChild(ta);
         ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-        return true;
+        try {
+          return document.execCommand("copy");
+        } finally {
+          ta.remove();
+        }
       } catch {
         return false;
       }
     }
+  }
+
+  // Keep the original label across quick retries and ignore late copy results.
+  const copyFeedback = new WeakMap();
+  async function copyWithFeedback(button, text) {
+    const previous = copyFeedback.get(button);
+    if (previous) clearTimeout(previous.timer);
+    const feedback = { label: previous?.label ?? button.innerHTML };
+    copyFeedback.set(button, feedback);
+    const copied = await copyToClipboard(text);
+    if (copyFeedback.get(button) !== feedback) return;
+    button.textContent = copied ? "✓ Copied" : "Copy failed";
+    feedback.timer = setTimeout(() => {
+      button.innerHTML = feedback.label;
+      copyFeedback.delete(button);
+    }, 1500);
   }
 
   // 1-Click AI Prompts
@@ -452,38 +512,30 @@ document.addEventListener("DOMContentLoaded", async () => {
     btn.addEventListener("click", async () => {
       if (!activeTranscriptCues.length || !activeVideo) return;
       const type = btn.getAttribute("data-prompt");
-      const transcriptText = activeTranscriptCues.map((c) => c.text).join(" ");
-      let promptTitle = "";
+      const transcriptText = type === "chapters"
+        ? activeTranscriptCues.map((c) => `${c.startFormatted} ${c.text}`).join("\n")
+        : activeTranscriptCues.map((c) => c.text).join(" ");
       let promptInstr = "";
 
       if (type === "summary") {
-        promptTitle = "EXECUTIVE SUMMARY";
         promptInstr = "Please provide an executive summary, key takeaways, and main themes of this video transcript:";
       } else if (type === "notes") {
-        promptTitle = "STUDY NOTES";
         promptInstr = "Please create structured study notes with bullet points, core concepts, and key definitions from this transcript:";
       } else if (type === "qa") {
-        promptTitle = "Q&A & FAQ";
         promptInstr = "Generate 5-10 insightful questions and answers based on this video transcript:";
       } else if (type === "chapters") {
-        promptTitle = "CHAPTER TIMESTAMPS";
         promptInstr = "Generate YouTube video chapter timestamps (00:00 - Intro, etc.) based on these timestamped sections:";
       }
 
       const fullPrompt = `${promptInstr}\n\nVIDEO: ${activeVideo.title}\n\nTRANSCRIPT:\n${transcriptText}`;
-      await copyToClipboard(fullPrompt);
-      const originalText = btn.innerHTML;
-      btn.innerHTML = "<span>✓ Copied!</span>";
-      setTimeout(() => (btn.innerHTML = originalText), 1500);
+      await copyWithFeedback(btn, fullPrompt);
     });
   });
 
   btnCopyPlain?.addEventListener("click", async () => {
     if (!activeTranscriptCues.length) return;
     const text = activeTranscriptCues.map((c) => c.text).join(" ");
-    await copyToClipboard(text);
-    btnCopyPlain.textContent = "✓ Copied";
-    setTimeout(() => (btnCopyPlain.textContent = "Copy Text"), 1500);
+    await copyWithFeedback(btnCopyPlain, text);
   });
 
   /**
@@ -507,9 +559,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const srt = activeTranscriptCues
       .map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(cueEnd(i))}\n${c.text}\n`)
       .join("\n");
-    await copyToClipboard(srt);
-    btnCopySrt.textContent = "✓ Copied";
-    setTimeout(() => (btnCopySrt.textContent = "Copy .SRT"), 1500);
+    await copyWithFeedback(btnCopySrt, srt);
   });
 
   btnExportVtt?.addEventListener("click", async () => {
@@ -580,11 +630,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const queue = res?.queue || [];
     if (!queue.length) return;
     const text = queue.map((i) => `https://www.youtube.com/watch?v=${i.id}`).join("\n");
-    const ok = await copyToClipboard(text);
-    if (ok && btnCopyQueueUrls) {
-      btnCopyQueueUrls.textContent = "✓ Copied";
-      setTimeout(() => (btnCopyQueueUrls.textContent = "Copy URLs"), 1400);
-    }
+    await copyWithFeedback(btnCopyQueueUrls, text);
   });
 
   btnDownloadQueue?.addEventListener("click", async () => {

@@ -7,6 +7,7 @@
  * third step in this function.
  */
 
+import { DownloadError } from "./download-error.ts";
 import type { MediaSections } from "@/lib/ytdlp-auth";
 import { hasArchivePostprocess, type ArchivePostprocessOptions } from "./archive-postprocess.ts";
 
@@ -42,6 +43,8 @@ function tag(response: Response, via: string): Response {
 export async function streamBuilderDownload(opts: {
   id: string;
   itag: number;
+  exact?: boolean;
+  audioItag?: number;
   cookies?: string;
   pot?: string;
   sections?: MediaSections;
@@ -60,7 +63,11 @@ export async function streamBuilderDownload(opts: {
       opts.signal,
       metadataSessionFromCookies(opts.cookies),
     );
-    if (isMediaResponse(result)) return tag(result, "innertube");
+    if (isMediaResponse(result)) {
+      const response = tag(result, "innertube");
+      response.headers.set("X-Velo-Itag", String(opts.itag));
+      return response;
+    }
     let detail = `innertube ${result.status}`;
     try {
       const data = (await result.clone().json()) as { error?: string };
@@ -77,6 +84,8 @@ export async function streamBuilderDownload(opts: {
     const result = await downloadWithYtdlp({
       id: opts.id,
       itag: opts.itag,
+      exact: opts.exact,
+      audioItag: opts.audioItag,
       cookies: opts.cookies,
       pot: opts.pot,
       sections: opts.sections,
@@ -95,6 +104,7 @@ export async function streamBuilderDownload(opts: {
     try {
       return await step();
     } catch (err) {
+      if (err instanceof DownloadError && err.code === "archive") throw err;
       const msg = err instanceof Error ? err.message : "failed";
       if (opts.signal?.aborted || /^aborted$/i.test(msg)) throw err;
       errors.push(msg);

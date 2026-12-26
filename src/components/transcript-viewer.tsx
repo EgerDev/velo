@@ -43,6 +43,8 @@ type TranscriptViewerProps = {
   onSeek?: (seconds: number) => void;
 };
 
+const EMPTY_CUES: TranscriptCue[] = [];
+
 const NLE_FORMAT_OPTIONS: {
   id: NLEExportFormat;
   name: string;
@@ -95,21 +97,24 @@ export function TranscriptViewer({ videoId, signedIn = false, videoTitle, captio
     tracks.find((c) => c.kind === "manual") ?? tracks[0] ?? null;
   const [selectedTrack, setSelectedTrack] = useState<CaptionTrack | null>(() => defaultTrack(captions));
 
-  // When the video changes, the parent re-renders us with new captions but the
-  // same instance (VideoPanel isn't keyed per video). Re-derive the track
-  // during render so the fetch effect never fires the new videoId against the
-  // previous video's vssId. This is React's "adjust state on prop change".
   const [trackVideoId, setTrackVideoId] = useState(videoId);
   if (videoId !== trackVideoId) {
     setTrackVideoId(videoId);
     setSelectedTrack(defaultTrack(captions));
   }
 
+  const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [cues, setCues] = useState<TranscriptCue[]>([]);
-  const [totalWords, setTotalWords] = useState(0);
-  const [readingMinutes, setReadingMinutes] = useState(1);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof fetchTranscript>> | null>(null);
+  // Never expose old text under a new track label, even on the render before
+  // the effect starts. Export actions all use this same guarded cue list.
+  const current = result && selectedTrack && result.videoId === videoId &&
+    result.languageCode === selectedTrack.languageCode && result.vssId === selectedTrack.vssId
+    ? result : null;
+  const cues = current?.cues ?? EMPTY_CUES;
+  const totalWords = current?.totalWords ?? 0;
+  const readingMinutes = current?.readingMinutes ?? 0;
 
   const [searchQuery, setSearchQuery] = useState("");
   const [showTimestamps, setShowTimestamps] = useState(true);
@@ -137,39 +142,46 @@ export function TranscriptViewer({ videoId, signedIn = false, videoTitle, captio
 
   // Fetch transcript when video or track changes
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     if (!videoId || !selectedTrack) return;
+    const { languageCode, vssId } = selectedTrack;
 
     async function load() {
       setLoading(true);
+      setResult(null);
+      setShowNleMenu(false);
+      setShowAiPrompts(false);
+      setCopiedType(null);
+      setActiveCueId(null);
       setError(null);
       try {
         const res = await fetchTranscript({
+          signal: controller.signal,
           data: withMetadataCookies(signedIn, {
             id: videoId,
-            languageCode: selectedTrack?.languageCode,
-            vssId: selectedTrack?.vssId,
+            languageCode,
+            vssId,
           }),
         });
-        if (!cancelled) {
-          setCues(res.cues);
-          setTotalWords(res.totalWords);
-          setReadingMinutes(res.readingMinutes);
+        if (controller.signal.aborted) return;
+        if (res.videoId !== videoId || res.vssId !== vssId || res.languageCode !== languageCode) {
+          throw new Error("The requested caption track is no longer available.");
         }
+        setResult(res);
       } catch (err) {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setError(err instanceof Error ? err.message : "Failed to load transcript.");
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
 
     void load();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [videoId, selectedTrack, signedIn]);
+  }, [videoId, selectedTrack, signedIn, retry]);
 
   // Deferred so typing stays responsive while a multi-thousand-cue list
   // re-filters and re-renders.
@@ -375,7 +387,7 @@ export function TranscriptViewer({ videoId, signedIn = false, videoTitle, captio
           </div>
 
           {/* Action Buttons */}
-          <div className="flex items-center gap-2 flex-wrap">
+          <fieldset disabled={!cues.length} className="flex min-w-0 items-center gap-2 flex-wrap disabled:opacity-60">
             {/* Timestamp Toggle */}
             <Button
               variant={showTimestamps ? "secondary" : "ghost"}
@@ -512,11 +524,11 @@ export function TranscriptViewer({ videoId, signedIn = false, videoTitle, captio
                 JSON
               </Button>
             </div>
-          </div>
+          </fieldset>
         </div>
 
         {/* AI Prompt Templates Tray (Expandable) */}
-        {showAiPrompts ? (
+        {showAiPrompts && cues.length > 0 ? (
           <div className="mt-2 rounded-lg bg-surface/90 border border-accent/30 p-3.5 rise">
             <div className="flex items-center justify-between mb-2.5">
               <div className="flex items-center gap-1.5">
@@ -561,6 +573,7 @@ export function TranscriptViewer({ videoId, signedIn = false, videoTitle, captio
             <p className="text-[11px] text-subtle">
               Captions may be restricted or auto-translation timed out for this video.
             </p>
+            <Button type="button" size="sm" onClick={() => setRetry((n) => n + 1)}>Retry captions</Button>
           </div>
         ) : !filteredCues.length ? (
           <div className="flex flex-col items-center justify-center p-8 text-center text-muted">

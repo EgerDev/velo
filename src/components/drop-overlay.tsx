@@ -39,7 +39,6 @@ export function DropOverlay(props: {
       const extracted = extractYoutubeLinks(trimmed);
       if (extracted.videoIds.length > 1) {
         props.onDropBulkIds(extracted.videoIds);
-        toast.success(`Queued ${extracted.videoIds.length} dropped YouTube videos in Bulk.`);
         return;
       }
       if (extracted.videoIds.length === 1) {

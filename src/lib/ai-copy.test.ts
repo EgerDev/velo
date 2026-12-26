@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { MODE_TABS } from "./view-mode.ts";
 
 /**
  * Velo copies prompts for external chatbots; it does not transcribe, diarize,
@@ -13,9 +14,10 @@ function sourceOf(path: string): string {
 }
 
 test("the transcript tab does not wear an AI chip", () => {
-  const source = sourceOf("src/components/mode-tabs.tsx");
-  const transcriptRow = source.split("\n").find((line) => line.includes('mode: "transcript"')) ?? "";
-  assert.doesNotMatch(transcriptRow, /chip:\s*"AI"/);
+  const transcript = MODE_TABS.find((tab) => tab.mode === "transcript");
+  assert.ok(transcript);
+  assert.equal(transcript.label, "Transcript");
+  assert.equal("chip" in transcript, false);
 });
 
 test("the command palette does not promise an AI summary", () => {

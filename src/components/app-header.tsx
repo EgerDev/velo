@@ -53,7 +53,7 @@ function HeaderMenu({
 }: {
   label: string;
   icon: ReactNode;
-  children: ReactNode;
+  children: ReactNode | ((close: () => void) => ReactNode);
   align?: "left" | "right";
   onIntent?: () => void;
 }) {
@@ -108,15 +108,19 @@ function HeaderMenu({
       {open ? (
         <div
           id={panelId}
+          data-header-panel
           className={cn(
-            "absolute top-full z-30 mt-2 max-h-[75dvh] overflow-y-auto overscroll-contain max-lg:mx-auto max-lg:inset-x-0 max-w-full w-[min(92vw,26rem)] rounded-xl border border-border bg-surface p-3 shadow-[var(--shadow-panel,0_16px_40px_rgba(0,0,0,0.45))]",
+            "absolute top-full z-30 mt-2 max-h-[75dvh] overflow-y-auto overscroll-contain max-lg:mx-auto max-lg:inset-x-0 max-lg:max-w-full w-[min(92vw,26rem)] rounded-xl border border-border bg-surface p-3 shadow-[var(--shadow-panel,0_16px_40px_rgba(0,0,0,0.45))]",
             align === "right" ? "lg:right-0" : "lg:left-0",
           )}
         >
           <Suspense
             fallback={<p className="px-1 py-6 text-center text-xs text-muted">Loading…</p>}
           >
-            {children}
+            {typeof children === "function" ? children(() => {
+              setOpen(false);
+              triggerRef.current?.focus();
+            }) : children}
           </Suspense>
         </div>
       ) : null}
@@ -167,12 +171,12 @@ export function AppHeader({
           icon={<Clock className="size-4 shrink-0" />}
           onIntent={historyReady ? () => void loadHistoryList() : undefined}
         >
-          {historyReady ? (
+          {(close) => historyReady ? (
             <HistoryList
               downloading={downloading}
-              onOpen={onOpenHistory}
+              onOpen={(item) => { close(); onOpenHistory(item); }}
               onRedownload={onRedownloadHistory}
-              onQueueIds={onQueueIds}
+              onQueueIds={onQueueIds && ((ids) => { close(); onQueueIds(ids); })}
             />
           ) : (
             <p className="px-1 py-6 text-center text-xs text-muted">Loading your library…</p>

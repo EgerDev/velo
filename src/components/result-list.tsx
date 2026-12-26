@@ -103,13 +103,22 @@ export function ResultList({
     });
   }
 
+  async function copyResults(content: string, message: string) {
+    try {
+      await navigator.clipboard.writeText(content);
+      toast.success(message);
+      setShowExport(false);
+    } catch {
+      toast.error("Couldn’t copy. Export the full list as a file instead.");
+    }
+  }
+
   function handleExport(format: ResultExportFormat) {
     if (targetItems.length === 0) return;
     const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "velo-results";
     const out = exportResultsAs(targetItems, format, title);
     if (format === "urls") {
-      void navigator.clipboard.writeText(out.content);
-      toast.success(`Copied ${targetItems.length} URL${targetItems.length === 1 ? "" : "s"}.`);
+      return copyResults(out.content, `Copied ${targetItems.length} URL${targetItems.length === 1 ? "" : "s"}.`);
     } else {
       downloadTextFile(out.content, `${slug}.${out.ext}`, out.mime);
       toast.success(`Exported ${targetItems.length} items as .${out.ext}`);
@@ -125,9 +134,7 @@ export function ResultList({
       tab: "bulk",
       batchIds: targetItems.map((i) => i.id),
     });
-    void navigator.clipboard.writeText(link);
-    toast.success(`Copied shareable Velo batch link (${Math.min(50, targetItems.length)} videos).`);
-    setShowExport(false);
+    void copyResults(link, `Copied a batch link with ${Math.min(50, targetItems.length)} of ${targetItems.length} videos.`);
   }
 
   return (
@@ -179,14 +186,14 @@ export function ResultList({
                     onClick={() => handleExport("urls")}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-fg hover:bg-elevated cursor-pointer"
                   >
-                    <Copy className="size-3 text-muted" /> Copy URL list
+                    <Copy className="size-3 text-muted" /> Copy all {targetItems.length} URLs
                   </button>
                   <button
                     type="button"
                     onClick={handleCopyBatchLink}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-fg hover:bg-elevated cursor-pointer"
                   >
-                    <Link2 className="size-3 text-muted" /> Copy Velo Batch Link
+                    <Link2 className="size-3 text-muted" /> Copy Velo Batch Link ({Math.min(50, targetItems.length)} of {targetItems.length})
                   </button>
                 </div>
               ) : null}

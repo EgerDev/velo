@@ -1,8 +1,10 @@
 import { ChevronDown, Copy, Download, FileCode, FileSpreadsheet, FileText, Link2, ListMusic, Terminal } from "lucide-react";
+import { BATCH_LINK_LIMIT } from "@/lib/bulk-tools";
 import { Button } from "@/components/ui/button";
 
 export function BulkExportMenu(props: {
   open: boolean;
+  selected: number;
   setOpen: (v: boolean | ((p: boolean) => boolean)) => void;
   onScript: () => void;
   onPowerShell: () => void;
@@ -50,13 +52,18 @@ export function BulkExportMenu(props: {
           </button>
           <button
             type="button"
+            disabled={!props.selected}
             onClick={props.onShareLink}
             className="w-full text-left flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-accent/15 hover:text-accent cursor-pointer transition-colors"
           >
             <Link2 className="size-4 text-accent shrink-0" />
             <div>
               <div className="font-medium text-fg">Copy Shareable Batch Link</div>
-              <div className="text-[10px] text-muted">Opens this queue in Velo</div>
+              <div className="text-[10px] text-muted">
+                {props.selected > BATCH_LINK_LIMIT
+                  ? `First ${BATCH_LINK_LIMIT} of ${props.selected} selected. Use JSON for all.`
+                  : `${props.selected} selected videos`}
+              </div>
             </div>
           </button>
           <button
@@ -78,7 +85,7 @@ export function BulkExportMenu(props: {
             <Copy className="size-4 text-accent shrink-0" />
             <div>
               <div className="font-medium text-fg">JSON Metadata</div>
-              <div className="text-[10px] text-muted">Round-trip queue manifest</div>
+              <div className="text-[10px] text-muted">Full queue manifest</div>
             </div>
           </button>
           <button

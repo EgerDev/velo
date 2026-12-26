@@ -21,7 +21,6 @@ export type BulkQueueSnapshot = {
   queueOptions: BulkQueueOptions;
 };
 
-export const BULK_QUEUE_MAX_ITEMS = 1000;
 const QUEUE_KEY_PREFIX = "velo-bulk-queue:";
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const VALID_PRESETS = new Set<BulkQualityPreset>(["4k", "1080p", "720p", "360p", "audio", "transcript"]);
@@ -82,6 +81,7 @@ function normalizeItem(value: unknown): BulkItem | null {
     ...base,
     title: text(raw.title),
     author: text(raw.author),
+    channelId: text(raw.channelId),
     duration: intOrNull(raw.duration),
     durationFormatted: text(raw.durationFormatted),
     thumbnail: text(raw.thumbnail) ?? base.thumbnail,
@@ -93,8 +93,7 @@ function normalizeItem(value: unknown): BulkItem | null {
     error: text(raw.error),
     retryCount: clampInt(raw.retryCount, 0, 0, 99),
     selected: raw.selected !== false,
-    selectedItag: intOrNull(raw.selectedItag),
-    selectedAudioItag: intOrNull(raw.selectedAudioItag),
+    customFilename: text(raw.customFilename),
     collectionTitle: text(raw.collectionTitle),
     collectionIndex: intOrNull(raw.collectionIndex),
     forceRedownload: raw.forceRedownload === true,
@@ -108,7 +107,6 @@ export function normalizeBulkQueueItems(value: unknown): BulkItem[] {
   for (const raw of value) {
     const item = normalizeItem(raw);
     if (item && !byId.has(item.id)) byId.set(item.id, item);
-    if (byId.size >= BULK_QUEUE_MAX_ITEMS) break;
   }
   return [...byId.values()];
 }
@@ -116,6 +114,8 @@ export function normalizeBulkQueueItems(value: unknown): BulkItem[] {
 function normalizeQueueOptions(value: unknown): BulkQueueOptions {
   const raw = value && typeof value === "object" ? value as Record<string, unknown> : {};
   return {
+    sanitizationMode: raw.sanitizationMode === "ascii-slug" || raw.sanitizationMode === "windows-strict"
+      ? raw.sanitizationMode : "standard",
     maxConcurrency: clampInt(raw.maxConcurrency, DEFAULT_BULK_OPTIONS.maxConcurrency, 1, 4),
     staggerDelayMs: clampInt(raw.staggerDelayMs, DEFAULT_BULK_OPTIONS.staggerDelayMs, 0, 10_000),
     maxRetries: clampInt(raw.maxRetries, DEFAULT_BULK_OPTIONS.maxRetries, 0, 5),
@@ -127,7 +127,9 @@ export function serializeBulkQueueSnapshot(snapshot: BulkQueueSnapshot): string 
   return JSON.stringify({
     ...snapshot,
     version: 1,
-    items: snapshot.items.slice(0, BULK_QUEUE_MAX_ITEMS),
+    // Do not persist ephemeral stream choices. Old queue versions may contain
+    // an itag selected for another preset. Re-resolve on the next download.
+    items: snapshot.items.map((row) => ({ ...row, resolvedPreset: undefined })),
   });
 }
 
@@ -169,6 +171,8 @@ export function writePersistedBulkQueue(
   storage = browserStorage(),
 ): boolean {
   try {
+    // browserStorage falls back to memory when localStorage is blocked.
+    if (typeof window !== "undefined" && storage === browserStorage() && storage !== window.localStorage) return false;
     storage.setItem(bulkQueueStorageKey(ownerId), serializeBulkQueueSnapshot(snapshot));
     return true;
   } catch {

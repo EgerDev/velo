@@ -1,3 +1,4 @@
+import { onWorkspaceChange, workspaceScope } from "./workspace-owner.ts";
 import { create } from "zustand";
 import { parseCookieImport } from "./cookies.ts";
 
@@ -5,7 +6,8 @@ type CookieState = {
   raw: string;
   count: number;
   error: string | null;
-  setRaw: (raw: string) => void;
+  owner: ReturnType<typeof workspaceScope> | null;
+  setRaw: (raw: string, owner?: ReturnType<typeof workspaceScope>) => void;
   clear: () => void;
 };
 
@@ -23,27 +25,33 @@ export const useCookieStore = create<CookieState>()((set) => ({
   raw: "",
   count: 0,
   error: null,
-  setRaw: (raw) => {
+  owner: null,
+  setRaw: (raw, owner = workspaceScope()) => {
+    if (owner !== workspaceScope()) return;
     const trimmed = raw.trim();
     if (!trimmed) {
-      set({ raw: "", count: 0, error: null });
+      set({ owner: null, raw: "", count: 0, error: null });
       return;
     }
     try {
       const parsed = parseCookieImport(trimmed);
-      set({ raw: parsed.netscape, count: parsed.count, error: null });
+      set({ owner, raw: parsed.netscape, count: parsed.count, error: null });
     } catch (err) {
       set({
+        owner,
         raw: trimmed,
         count: 0,
         error: err instanceof Error ? err.message : "Could not parse cookies.",
       });
     }
   },
-  clear: () => set({ raw: "", count: 0, error: null }),
+  clear: () => set({ owner: null, raw: "", count: 0, error: null }),
 }));
+
+onWorkspaceChange(() => useCookieStore.getState().clear());
 
 export function cookiesForDownload(signedIn: boolean | null | undefined): string {
   if (signedIn !== true) return "";
-  return useCookieStore.getState().raw;
+  const state = useCookieStore.getState();
+  return state.owner === workspaceScope() ? state.raw : "";
 }

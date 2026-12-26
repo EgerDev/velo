@@ -1,25 +1,23 @@
 import type { ReactNode, RefObject } from "react";
 import { AppHeader } from "@/components/app-header";
 import { LazyCommandPalette } from "@/components/command-palette-loader";
-import { LazyCookieImport } from "@/components/cookie-import-loader";
 import { DropOverlay } from "@/components/drop-overlay";
 import { OfflineBanner } from "@/components/offline-banner";
 import { ShortcutsModal } from "@/components/shortcuts-modal";
 import { ModeTabs } from "@/components/mode-tabs";
 import { GUEST } from "@/lib/guest-copy";
-import type { ViewMode } from "@/lib/view-mode";
+import type { ModeTab, ViewMode } from "@/lib/view-mode";
 import type { HistoryItem } from "@/lib/history-store";
-import type { ModeTab } from "@/components/mode-tabs";
 
 export function HomeLayout(props: {
   downloading: boolean;
+  onCancelSave: () => void;
   hydrated: boolean;
   isPending: boolean;
   signedIn: boolean;
   activeMode: ViewMode;
   modeTabs: readonly ModeTab[];
   toolsBehind: boolean;
-  sessionReveal: number;
   shortcutsOpen: boolean;
   onCloseShortcuts: () => void;
   onOpenShortcuts: () => void;
@@ -33,7 +31,7 @@ export function HomeLayout(props: {
   children: ReactNode;
 }) {
   return (
-    <div className="min-h-dvh pb-[env(safe-area-inset-bottom)]">
+    <>
       <OfflineBanner />
       <a
         href="#download"
@@ -77,7 +75,7 @@ export function HomeLayout(props: {
           window.location.href = "/login";
         }}
       />
-      <main id="download" className="mx-auto w-full max-w-3xl px-4 pb-20 pt-8 sm:px-6 sm:pt-12">
+      <main id="download" className="mx-auto w-full max-w-3xl px-4 pt-8 sm:px-6 sm:pt-12">
         <div className="stagger max-w-xl">
           <p className="flex items-center gap-2 font-mono text-xs font-medium uppercase tracking-[var(--tracking-wide)] text-subtle">
             <span aria-hidden className="inline-block h-3 w-[3px] -skew-x-12 rounded-[1px] bg-accent" />
@@ -94,11 +92,16 @@ export function HomeLayout(props: {
           onChange={props.onMode}
           attention={props.toolsBehind ? "tools" : null}
         />
+        {props.downloading && (
+          <div className="sticky top-16 z-20 mt-3 flex justify-end">
+            <button type="button" onClick={props.onCancelSave}
+              className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm font-medium text-fg shadow-sm hover:bg-elevated">
+              Cancel download
+            </button>
+          </div>
+        )}
         {props.children}
-        <div id="session" className="scroll-mt-24">
-          <LazyCookieImport revealSignal={props.sessionReveal} />
-        </div>
       </main>
-    </div>
+    </>
   );
 }

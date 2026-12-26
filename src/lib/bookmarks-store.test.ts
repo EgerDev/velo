@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { parseWebVttIntoCues } from "./transcript.ts";
 import { test } from "node:test";
 import {
   bookmarksToClipRanges,
@@ -71,4 +72,20 @@ test("bookmarksToClipRanges turns consecutive bookmarks into bounded clip segmen
     { start: 30, end: 80, label: "Part A" },
     { start: 80, end: 100, label: "Part B" },
   ]);
+});
+
+test("bookmark subtitles use the transcript encoder and keep cue payloads intact", () => {
+  const items = [
+    { id: "1", videoId: "v", videoTitle: "V", timestampSec: 1, note: "A & B < C --> D\r\n\r\nend", createdAt: 1 },
+    { id: "2", videoId: "v", videoTitle: "V", timestampSec: 4, note: "<b>literal</b>", createdAt: 2 },
+  ];
+  const vtt = exportBookmarksAs("V", "v", items, "vtt");
+  assert.equal(vtt.mime, "text/vtt;charset=utf-8");
+  assert.match(vtt.content, /A &amp; B &lt; C → D end/);
+  assert.deepEqual(parseWebVttIntoCues(vtt.content).map(({ start, end, text }) => [start, end, text]), [
+    [1, 4, "A & B < C → D end"], [4, 9, "<b>literal</b>"],
+  ]);
+  const srt = exportBookmarksAs("V", "v", items, "srt");
+  assert.match(srt.content, /A & B < C → D end/);
+  assert.equal(srt.content.match(/-->/g)?.length, 2);
 });

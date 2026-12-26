@@ -1,90 +1,130 @@
+import { channelIdFromAuthor } from "./bulk-output.ts";
 import { toast } from "./lazy-toast.ts";
 import {
   createBulkItems,
+  resolveBulkPreset,
   importBatchJson,
   type BulkItem,
   type BulkQualityPreset,
 } from "./bulk-download.ts";
 import { resolveBulkVideos, resolveChannel, resolvePlaylist } from "./resolve-video.ts";
-import { pickBestPreset } from "./youtube.ts";
 import { withMetadataCookies } from "./metadata-payload.ts";
 import { applyDownloadArchiveSkips } from "./bulk-archive.ts";
 import { readDownloadArchive } from "./download-archive.ts";
-import { mediaCacheOwner } from "./media-cache-owner.ts";
+import { mediaCacheScope } from "./media-cache-owner.ts";
 
 export async function resolveBulkMetadata(
   itemsToResolve: BulkItem[],
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void,
   signedIn?: boolean,
   resolveVideos: typeof resolveBulkVideos = resolveBulkVideos,
+  signal?: AbortSignal,
 ) {
+  const scope = mediaCacheScope();
+  const stale = () => signal?.aborted || scope !== mediaCacheScope();
   const ids = itemsToResolve.map((i) => i.id);
-  if (!ids.length) return;
-  mutate((prev) => prev.map((item) =>
-    ids.includes(item.id) && (item.status === "pending" || item.status === "ready" || item.status === "failed")
-      ? { ...item, status: "resolving" }
-      : item,
-  ));
-  try {
-    const results: Awaited<ReturnType<typeof resolveBulkVideos>> = [];
-    // The server function caps one request at 50 ids; collections can now add
-    // hundreds, so chunk instead of failing the whole metadata refresh.
-    for (let offset = 0; offset < ids.length; offset += 50) {
-      const chunk = ids.slice(offset, offset + 50);
-      try {
-        results.push(...await resolveVideos({ data: withMetadataCookies(signedIn, { ids: chunk }) }));
-      } catch (error) {
-        results.push(...chunk.map((id) => ({
-          id,
-          ok: false,
-          error: error instanceof Error ? error.message : "Could not resolve metadata.",
-        })));
-      }
+  if (!ids.length || stale()) return;
+  // Scope alone cannot distinguish remove + re-add of the same video within
+  // one account. A new request supersedes earlier writes to that row.
+  const requested = new Set(ids);
+  const request = Symbol("metadata");
+  mutate((prev) => prev.map((item) => {
+    if (!requested.has(item.id) || item.status === "downloading" || item.status === "completed") return item;
+    return { ...item, metadataRequest: request, status: item.status === "skipped" ? "skipped" : "resolving" };
+  }));
+  // Publish each chunk as soon as it becomes available. Missing rows must
+  // also leave "resolving" so a queue run can retry them individually.
+  for (let offset = 0; offset < ids.length; offset += 50) {
+    if (stale()) return;
+    const chunk = ids.slice(offset, offset + 50);
+    let results: Awaited<ReturnType<typeof resolveBulkVideos>>;
+    try {
+      results = await resolveVideos({ data: withMetadataCookies(signedIn, { ids: chunk }) });
+    } catch (error) {
+      results = chunk.map((id) => ({
+        id,
+        ok: false,
+        error: error instanceof Error ? error.message : "Could not resolve metadata.",
+      }));
     }
-    mutate((prev) =>
-      prev.map((item) => {
-        const match = results.find((r) => r.id === item.id);
-        if (!match) return item;
-        const nextStatus = item.status === "resolving" || item.status === "pending" ? "ready" : item.status;
-        if (match.ok && match.video) {
-          const v = match.video;
-          const targetPreset =
-            v.presets.find(
-              (p) =>
-                p.id === item.preset ||
-                (item.preset === "4k" && (p.id === "2160p" || (p.height != null && p.height >= 2160))) ||
-                (item.preset === "audio" && p.kind === "audio"),
-            ) ?? pickBestPreset(v.presets);
-          return {
-            ...item,
-            title: v.title,
-            author: v.author,
-            duration: v.duration,
-            durationFormatted: v.duration
-              ? `${Math.floor(v.duration / 60)}:${String(v.duration % 60).padStart(2, "0")}`
-              : null,
-            thumbnail: v.thumbnail,
-            status: nextStatus,
-            selectedItag: targetPreset?.itag ?? 137,
-            selectedAudioItag: targetPreset?.audioItag ?? null,
-            sizeFormatted: targetPreset?.size ? `${(targetPreset.size / (1024 * 1024)).toFixed(1)} MB` : null,
-            filename: `${v.title}.${targetPreset?.ext || "mp4"}`,
-          };
-        }
-        return { ...item, status: nextStatus, error: match.error ?? null };
-      }),
-    );
-  } catch {
-    mutate((prev) => prev.map((item) =>
-      ids.includes(item.id) && item.status !== "skipped" && item.status !== "completed" && item.status !== "downloading"
-        ? { ...item, status: "ready" }
-        : item,
-    ));
+    if (stale()) return;
+    const byId = new Map(results.map((result) => [result.id, result]));
+    const chunkIds = new Set(chunk);
+    mutate((prev) => prev.map((item): BulkItem => {
+      if (item.metadataRequest !== request || !chunkIds.has(item.id) ||
+          item.status === "downloading" || item.status === "completed") return item;
+      const match = byId.get(item.id);
+      const next: BulkItem = {
+        ...item,
+        metadataRequest: undefined,
+        status: item.status === "resolving" ? "ready" : item.status,
+      };
+      if (!match?.ok || !match.video) {
+        return { ...next, error: match?.error ?? "Could not resolve metadata." };
+      }
+      const v = match.video;
+      const target = resolveBulkPreset(item.preset, v.presets, v.formats);
+      return {
+        ...next,
+        title: v.title,
+        author: v.author,
+        channelId: channelIdFromAuthor(v.authorUrl),
+        duration: v.duration,
+        durationFormatted: v.duration
+          ? `${Math.floor(v.duration / 60)}:${String(v.duration % 60).padStart(2, "0")}`
+          : null,
+        thumbnail: v.thumbnail,
+        error: null,
+        resolvedPreset: target,
+        selectedItag: target?.itag ?? null,
+        selectedAudioItag: target?.audioItag ?? null,
+        sizeFormatted: target?.size ? `${(target.size / (1024 * 1024)).toFixed(1)} MB` : null,
+        filename: target ? `${v.title}.${target.ext}` : null,
+      };
+    }));
+  }
+}
+
+/** Limit outstanding requests and publish in input order so the first playlist
+ * still owns the index of an overlapping video. */
+export async function expandCollections<T>(
+  requests: Array<{ run: () => Promise<T> }>,
+  stale: () => boolean,
+  consume: (result: PromiseSettledResult<T>, index: number) => void,
+) {
+  const width = 3;
+  for (let i = 0; i < requests.length && !stale(); i += width) {
+    const group = requests.slice(i, i + width);
+    const settled = await Promise.allSettled(group.map(async ({ run }) => run()));
+    if (stale()) return;
+    settled.forEach((result, offset) => consume(result, i + offset));
+  }
+}
+
+/** One expansion per mounted queue. Claim synchronously, before a second
+ * click can observe the rendered disabled state. Keep edits made in flight. */
+export async function submitBulkLinks(
+  pending: { current: boolean },
+  submitted: string,
+  setInput: (update: (current: string) => string) => void,
+  setLoading: (loading: boolean) => void,
+  load: (clearSubmitted: () => void) => Promise<void>,
+) {
+  if (pending.current) return;
+  pending.current = true;
+  setLoading(true);
+  try {
+    await load(() => setInput((current) => current === submitted ? "" : current));
+  } finally {
+    pending.current = false;
+    setLoading(false);
   }
 }
 
 export async function loadBulkLinks(opts: {
   inputText: string;
+  signal?: AbortSignal;
+  currentItems?: () => BulkItem[];
   items: BulkItem[];
   globalPreset: BulkQualityPreset;
   expandPlaylists: boolean;
@@ -92,29 +132,31 @@ export async function loadBulkLinks(opts: {
   playlistLimit: number;
   extracted: { totalUnique: number; playlistIds: string[]; videoIds: string[]; channelInputs: string[] };
   mutate: (fn: (prev: BulkItem[]) => BulkItem[]) => void;
-  setInputText: (v: string) => void;
+  clearSubmitted: () => void;
 }) {
+  const scope = mediaCacheScope();
+  if (opts.signal?.aborted) return;
   if (/^\s*[[{]/.test(opts.inputText)) {
     const { items: imported, error } = importBatchJson(opts.inputText, opts.globalPreset);
     if (error) {
       toast.error(error);
       return;
     }
-    const existing = new Set(opts.items.map((i) => i.id));
+    const existing = new Set((opts.currentItems?.() ?? opts.items).map((i) => i.id));
     const fresh = imported.filter((item) => !existing.has(item.id));
     if (!fresh.length) {
       toast.info("Every video in that manifest is already queued.");
       return;
     }
-    const archived = applyDownloadArchiveSkips(fresh, readDownloadArchive(mediaCacheOwner()));
+    const archived = applyDownloadArchiveSkips(fresh, readDownloadArchive(scope.owner));
     const newItems = archived.items;
     opts.mutate((prev) => [...prev, ...newItems]);
-    opts.setInputText("");
+    opts.clearSubmitted();
     toast.success(`Imported ${newItems.length} video(s) from the manifest.`);
     if (archived.newlySkipped) {
       toast.info(`${archived.newlySkipped} imported item(s) were already downloaded in this browser and are marked skipped.`);
     }
-    void resolveBulkMetadata(newItems, opts.mutate, opts.signedIn);
+    void resolveBulkMetadata(newItems, opts.mutate, opts.signedIn, resolveBulkVideos, opts.signal);
     return;
   }
   if (!opts.extracted.totalUnique && !opts.extracted.playlistIds.length && !opts.extracted.channelInputs.length) {
@@ -133,6 +175,7 @@ export async function loadBulkLinks(opts: {
         label: plId,
         run: () =>
           resolvePlaylist({
+            signal: opts.signal,
             data: withMetadataCookies(opts.signedIn, {
               url: `https://www.youtube.com/playlist?list=${plId}`,
               limit: opts.playlistLimit,
@@ -143,12 +186,13 @@ export async function loadBulkLinks(opts: {
         label: input,
         run: () =>
           resolveChannel({
+            signal: opts.signal,
             data: withMetadataCookies(opts.signedIn, { url: input, limit: opts.playlistLimit }),
           }),
       })),
     ];
-    const settled = await Promise.allSettled(requests.map((request) => request.run()));
-    settled.forEach((res, i) => {
+    const stale = () => !!opts.signal?.aborted || scope !== mediaCacheScope();
+    await expandCollections(requests, stale, (res, i) => {
       if (res.status === "fulfilled") {
         if (res.value.truncated) {
           const total = res.value.totalItems != null ? ` of ${res.value.totalItems}` : "";
@@ -172,6 +216,7 @@ export async function loadBulkLinks(opts: {
         toast.warning(`Could not expand collection: ${requests[i]?.label ?? "unknown"}`);
       }
     });
+    if (stale()) return;
   }
   if (!newVideoIds.length) {
     toast.error(collectionCount > 0 && !opts.expandPlaylists
@@ -179,7 +224,7 @@ export async function loadBulkLinks(opts: {
       : "No video items could be extracted.");
     return;
   }
-  const existingIds = new Set(opts.items.map((i) => i.id));
+  const existingIds = new Set((opts.currentItems?.() ?? opts.items).map((i) => i.id));
   const uniqueNewIds = newVideoIds.filter((id) => !existingIds.has(id));
   if (!uniqueNewIds.length) {
     toast.info("All entered links are already in the queue.");
@@ -189,13 +234,13 @@ export async function loadBulkLinks(opts: {
     ...item,
     ...collectionMetadata.get(item.id),
   }));
-  const archived = applyDownloadArchiveSkips(createdItems, readDownloadArchive(mediaCacheOwner()));
+  const archived = applyDownloadArchiveSkips(createdItems, readDownloadArchive(scope.owner));
   const newItems = archived.items;
   opts.mutate((prev) => [...prev, ...newItems]);
-  opts.setInputText("");
+  opts.clearSubmitted();
   toast.success(`Added ${newItems.length} video(s) to the download queue.`);
   if (archived.newlySkipped) {
     toast.info(`${archived.newlySkipped} item(s) were already downloaded in this browser and are marked skipped.`);
   }
-  void resolveBulkMetadata(newItems, opts.mutate, opts.signedIn);
+  void resolveBulkMetadata(newItems, opts.mutate, opts.signedIn, resolveBulkVideos, opts.signal);
 }

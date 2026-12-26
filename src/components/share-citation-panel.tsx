@@ -1,3 +1,4 @@
+import { useTextCopy } from "@/components/use-text-copy";
 import { useMemo, useState } from "react";
 import { Check, Code2, Copy, Download, Link2, QrCode, Quote } from "lucide-react";
 import { toast } from "@/lib/lazy-toast";
@@ -20,7 +21,7 @@ export function ShareCitationPanel(props: {
   const { video, selected } = props;
   const [includeTimestamp, setIncludeTimestamp] = useState(Boolean(props.defaultTimestampSec));
   const [timestampSec, setTimestampSec] = useState(Math.max(0, Math.floor(props.defaultTimestampSec ?? 0)));
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const { copy, copiedKey, fallback } = useTextCopy(video);
   const [showQr, setShowQr] = useState(false);
   const [qrTarget, setQrTarget] = useState<"youtube" | "velo">("youtube");
   const [showEmbed, setShowEmbed] = useState(false);
@@ -84,10 +85,7 @@ export function ShareCitationPanel(props: {
   }, [showQr, qrTarget, outputs.shortUrl, outputs.deepLink]);
 
   function copyValue(key: string, value: string, label: string) {
-    void navigator.clipboard.writeText(value);
-    setCopiedKey(key);
-    toast.success(`Copied ${label}.`);
-    window.setTimeout(() => setCopiedKey((p) => (p === key ? null : p)), 2000);
+    void copy(key, value, `Copied ${label}.`);
   }
 
   return (
@@ -181,6 +179,8 @@ export function ShareCitationPanel(props: {
           </button>
         ))}
       </div>
+
+      {fallback}
 
       {showEmbed ? (
         <div className="space-y-2.5 rounded-xl border border-border bg-elevated/50 p-3">

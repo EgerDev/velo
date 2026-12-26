@@ -6,7 +6,11 @@
  * - Export formats: yt-dlp script, curl batch, text list, JSON
  */
 
-import { parseVideoId, parsePlaylistId, youtubeWatchUrl } from "./youtube.ts";
+import { audioTracksFromFormats } from "./audio-tracks.ts";
+import { pickMergedPreset } from "./youtube-format.ts";
+import type { FilenameSanitizationMode } from "./output-template.ts";
+import type { VideoFormat, VideoPreset } from "./youtube-types.ts";
+import { buildPresets, parseVideoId, parsePlaylistId, youtubeWatchUrl } from "./youtube.ts";
 import { channelRefKey, channelRefUrl, parseChannelInput } from "./youtube-channel.ts";
 
 export type BulkQualityPreset = "4k" | "1080p" | "720p" | "360p" | "audio" | "transcript";
@@ -25,6 +29,7 @@ export type BulkItem = {
   url: string;
   title: string | null;
   author: string | null;
+  channelId?: string | null;
   duration: number | null;
   durationFormatted: string | null;
   thumbnail: string | null;
@@ -36,6 +41,9 @@ export type BulkItem = {
   downloadUrl: string | null;
   error: string | null;
   retryCount: number;
+  /** Runtime-only. Fresh metadata is required after restoring an older queue. */
+  resolvedPreset?: VideoPreset;
+  metadataRequest?: symbol;
   selectedItag: number | null;
   selectedAudioItag: number | null;
   /** Ordering/source metadata retained so filename templates can number collection items. */
@@ -49,6 +57,90 @@ export type BulkItem = {
   customFilename?: string | null;
   skipReason?: "manual" | "archive" | "picker" | null;
 };
+
+const HEIGHT_LIMITS = { "4k": 2160, "1080p": 1080, "720p": 720, "360p": 360 } as const;
+
+/** Preset names such as "quick" or "hd" are not resolution guarantees. */
+export function resolveBulkPreset(
+  preset: BulkQualityPreset,
+  presets: VideoPreset[],
+  formats: VideoFormat[] = [],
+): VideoPreset | undefined {
+  if (preset === "transcript") return undefined;
+  // Choose the spoken track before choosing its codec family. A dubbed AAC
+  // stream must not displace an original Opus track just because AAC is
+  // preferred for MP4. Rebuild only when the menu includes alternate audio.
+  const tracks = audioTracksFromFormats(formats);
+  const originals = formats.filter((format) => format.kind !== "audio" ||
+    (format.isOriginal && !format.isDubbed && !format.isAutoDubbed && !format.isDescriptive));
+  if (originals.length !== formats.length) {
+    formats = originals;
+    presets = buildPresets(formats);
+  }
+  const withOriginalTrack = (target?: VideoPreset) => {
+    const audioItag = target?.kind === "audio" ? target.itag : target?.audioItag;
+    if (!audioItag || !target) return target;
+    const original = formats.find((format) => format.kind === "audio" && format.itag === audioItag && format.isOriginal);
+    const id = original?.formatId?.replace(/-dashy$/, "");
+    // Bulk metadata deliberately skips enrichment. Returning no resolved
+    // choice makes the worker enrich only a selected multi-track video at
+    // save time. If that also fails, never guess an enumerated track ID.
+    if (tracks.length > 1 && !id) return undefined;
+    if (!original || !id?.startsWith(`${audioItag}-`)) return target;
+    return { ...target, formatTrack: { language: original.language, ids: { [audioItag]: id } } };
+  };
+  if (preset === "audio") return withOriginalTrack(presets.find((candidate) => candidate.kind === "audio"));
+  let best: VideoPreset | undefined;
+  for (const candidate of presets) {
+    if (candidate.kind === "audio" || (!candidate.hasAudio && !candidate.audioItag)) continue;
+    if (!candidate.height || candidate.height > HEIGHT_LIMITS[preset]) continue;
+    if (!best || candidate.height > (best.height ?? 0)) best = candidate;
+  }
+  // The compact preset menu omits some resolutions (e.g. Quick can be
+  // 720p when a 360p file has no known size). Recover those from raw formats.
+  const limit = HEIGHT_LIMITS[preset];
+  const min = (best?.height ?? 0) + 1;
+  if (min <= limit && formats.length) {
+    const raw = pickMergedPreset(formats, preset, (height) => `${height}p`, min, limit);
+    if (raw) return withOriginalTrack(raw);
+  }
+  return withOriginalTrack(best);
+}
+
+/** The same exact stream pair and track must be used for saving and Recent. */
+export function bulkMediaChoice(target: VideoPreset) {
+  const exact = true;
+  return {
+    request: { preset: { ...target, exact }, audioTrack: target.formatTrack },
+    history: { exact, audioItag: target.audioItag, audioTrack: target.formatTrack },
+  };
+}
+
+export function withBulkPreset(item: BulkItem, preset: BulkQualityPreset): BulkItem {
+  if (item.status === "downloading" || item.status === "completed" || item.preset === preset) return item;
+  return {
+    ...item,
+    preset,
+    status: item.status === "failed" || item.status === "skipped" ? "ready" : item.status,
+    progress: 0,
+    error: null,
+    retryCount: 0,
+    skipReason: null,
+    forceRedownload: false,
+    resolvedPreset: undefined,
+    selectedItag: null,
+    selectedAudioItag: null,
+    filename: null,
+    sizeFormatted: null,
+  };
+}
+
+export function bulkFormatFlag(preset: BulkQualityPreset): string {
+  if (preset === "audio") return '-f "bestaudio/best" -x --audio-format m4a';
+  if (preset === "transcript") return "--write-subs --write-auto-subs --sub-lang en --skip-download";
+  const limit = HEIGHT_LIMITS[preset];
+  return `-f "bestvideo[height<=${limit}]+bestaudio/best[height<=${limit}]" --merge-output-format mp4`;
+}
 
 export type BulkExtractionResult = {
   videoIds: string[];
@@ -211,6 +303,7 @@ export function importBatchJson(text: string, defaultPreset: BulkQualityPreset =
     const [item] = createBulkItems([id], coercePreset(record.preset, defaultPreset));
     if (typeof record.title === "string") item.title = record.title;
     if (typeof record.author === "string") item.author = record.author;
+    if (typeof record.customFilename === "string") item.customFilename = record.customFilename;
     item.selected = record.selected !== false;
     byId.set(id, item);
   }
@@ -223,6 +316,7 @@ export function importBatchJson(text: string, defaultPreset: BulkQualityPreset =
  * Configuration for concurrency, staggering, and rate-limit mitigation
  */
 export type BulkQueueOptions = {
+  sanitizationMode?: FilenameSanitizationMode;
   maxConcurrency: number; // default 2 (safe against YouTube 429)
   staggerDelayMs: number; // default 1800ms between starting successive downloads
   maxRetries: number; // default 2
@@ -255,18 +349,7 @@ export function exportYtdlpBatchScript(items: BulkItem[]): string {
 
   for (let i = 0; i < activeItems.length; i++) {
     const item = activeItems[i];
-    const formatFlag =
-      item.preset === "4k"
-        ? '-f "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best" --merge-output-format mp4'
-        : item.preset === "1080p"
-          ? '-f "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best" --merge-output-format mp4'
-          : item.preset === "720p"
-            ? '-f "bestvideo[height<=720]+bestaudio/best[height<=720]/best" --merge-output-format mp4'
-            : item.preset === "audio"
-              ? '-f "bestaudio/best" -x --audio-format m4a'
-              : item.preset === "transcript"
-                ? "--write-subs --write-auto-subs --sub-lang en --skip-download"
-                : "-f best";
+    const formatFlag = bulkFormatFlag(item.preset);
 
     lines.push(`echo "[${i + 1}/${activeItems.length}] Processing ${item.id}..."`);
     lines.push(
@@ -304,6 +387,7 @@ export function exportBatchJson(items: BulkItem[]): string {
     selected: item.selected !== false,
     status: item.status,
     filename: item.filename,
+    customFilename: item.customFilename,
     error: item.error,
   }));
   return JSON.stringify(exportable, null, 2);
@@ -322,19 +406,22 @@ export function calculateQueueStats(items: BulkItem[]) {
   const skipped = items.filter((i) => i.status === "skipped").length;
   const selectedItems = items.filter((i) => i.selected !== false);
   const selected = selectedItems.length;
+  const selectedOutputs = selectedItems.filter((item) => item.status !== "skipped").length;
+  const selectedCompleted = selectedItems.filter((i) => i.status === "completed").length;
+  const selectedFailed = selectedItems.filter((i) => i.status === "failed").length;
   const hasSelectedWork = selectedItems.some(
     (i) =>
       i.status === "pending" || i.status === "resolving" || i.status === "ready" || i.status === "failed",
   );
 
   const totalProgress =
-    total > 0
+    selectedOutputs > 0
       ? Math.round(
-          items.reduce((sum, item) => {
+          selectedItems.reduce((sum, item) => {
             if (item.status === "completed") return sum + 100;
             if (item.status === "failed" || item.status === "skipped") return sum + 0;
             return sum + (item.progress || 0);
-          }, 0) / total,
+          }, 0) / selectedOutputs,
         )
       : 0;
 
@@ -347,8 +434,25 @@ export function calculateQueueStats(items: BulkItem[]) {
     ready,
     skipped,
     selected,
+    selectedOutputs,
+    selectedCompleted,
+    selectedFailed,
     hasSelectedWork,
     totalProgress,
-    isAllDone: total > 0 && completed + failed + skipped === total,
+    isAllDone: selected > 0 && selectedItems.every((item) => ["failed", "completed", "skipped"].includes(item.status)),
   };
+}
+
+/** Pause/drain must not leave a retry, stagger or readiness timer running. */
+export function waitForQueueDelay(delay: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || delay <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(finish, delay);
+    function finish() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    }
+    signal.addEventListener("abort", finish, { once: true });
+  });
 }

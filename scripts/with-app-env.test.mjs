@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -17,8 +17,9 @@ const execFileAsync = promisify(execFile);
 const WRAPPER = join(projectRoot(), "scripts/with-app-env.mjs");
 const PRINT_FLAG = "process.stdout.write(String(process.env.VITE_AUTH_ENABLED));";
 
-function makeWorkspace(appEnvJson) {
+function makeWorkspace(t, appEnvJson) {
   const root = mkdtempSync(join(tmpdir(), "app-env-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   if (appEnvJson !== undefined) {
     mkdirSync(join(root, ".grok"), { recursive: true });
     writeFileSync(join(root, APP_ENV_REL_PATH), appEnvJson);
@@ -41,12 +42,12 @@ test("drops non-VITE keys, non-string values and malformed documents", () => {
   assert.deepEqual(parseAppEnv("null"), {});
 });
 
-test("a missing app-env.json is a clean no-op", () => {
-  assert.deepEqual(readAppEnv(makeWorkspace()), {});
+test("a missing app-env.json is a clean no-op", (t) => {
+  assert.deepEqual(readAppEnv(makeWorkspace(t)), {});
 });
 
-test("reads the app env from a workspace", () => {
-  const root = makeWorkspace('{"VITE_AUTH_ENABLED":"false"}');
+test("reads the app env from a workspace", (t) => {
+  const root = makeWorkspace(t, '{"VITE_AUTH_ENABLED":"false"}');
   assert.deepEqual(readAppEnv(root), { VITE_AUTH_ENABLED: "false" });
 });
 
@@ -59,43 +60,34 @@ test("an explicit process-env override wins over the file", () => {
   assert.equal(merged.PATH, "/usr/bin");
 });
 
-// `.grok/` is gitignored platform state: present in the sandbox, absent in a
-// plain clone. Tests about the shipped file skip rather than fail without it.
-const NO_APP_ENV =
-  !existsSync(join(projectRoot(), ".grok", "app-env.json")) &&
-  "no .grok/app-env.json in this checkout";
+// A plain clone has no platform config. Verify both the clone default and
+// the template contract whenever the platform has provisioned the file.
+const hasAppEnv = existsSync(join(projectRoot(), APP_ENV_REL_PATH));
 
-test("the template ships auth off", { skip: NO_APP_ENV }, () => {
-  assert.deepEqual(readAppEnv(projectRoot()), { VITE_AUTH_ENABLED: "false" });
+test("the checkout has either the auth-off template or no platform overrides", () => {
+  assert.deepEqual(readAppEnv(projectRoot()), hasAppEnv ? { VITE_AUTH_ENABLED: "false" } : {});
 });
 
-test("vite loadEnv resolves the wrapped value", () => {
+test("vite loadEnv resolves the wrapped value", (t) => {
   // What `import.meta.env.VITE_AUTH_ENABLED` becomes: loadEnv prefix-matches
   // process.env, so the wrapper's merge has to land before Vite starts.
   // Do not `import { loadEnv } from "vite"` here — Vite 8 loads rolldown
   // native bindings that SIGSEGV the test worker under qemu-user.
-  const root = makeWorkspace('{"VITE_AUTH_ENABLED":"false"}');
+  const root = makeWorkspace(t, '{"VITE_AUTH_ENABLED":"false"}');
   const merged = mergeAppEnv(readAppEnv(root), { PATH: "/usr/bin" });
   assert.equal(merged.VITE_AUTH_ENABLED, "false");
 });
 
-test("the wrapped command runs with the app env applied", { skip: NO_APP_ENV }, async () => {
-  const { stdout } = await execFileAsync(process.execPath, [
-    WRAPPER,
-    process.execPath,
-    "-e",
-    PRINT_FLAG,
-  ]);
-  assert.equal(stdout, "false");
-});
-
-test("the wrapped command sees an explicit override, not the file value", async () => {
-  const { stdout } = await execFileAsync(
-    process.execPath,
-    [WRAPPER, process.execPath, "-e", PRINT_FLAG],
-    { env: { ...process.env, VITE_AUTH_ENABLED: "true" } },
-  );
-  assert.equal(stdout, "true");
+test("the wrapped command applies the workspace flag and respects an explicit override", async (t) => {
+  const root = makeWorkspace(t, '{"VITE_AUTH_ENABLED":"false"}');
+  const wrapper = join(root, "scripts/with-app-env.mjs");
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(WRAPPER, wrapper);
+  const env = { ...process.env };
+  delete env.VITE_AUTH_ENABLED;
+  const run = (env) => execFileAsync(process.execPath, [wrapper, process.execPath, "-e", PRINT_FLAG], { env });
+  assert.equal((await run(env)).stdout, "false");
+  assert.equal((await run({ ...env, VITE_AUTH_ENABLED: "true" })).stdout, "true");
 });
 
 test("the wrapper propagates the command's exit code", async () => {
@@ -132,5 +124,5 @@ test("the CLI still runs when invoked through a symlinked path", async () => {
     PRINT_FLAG,
   ]);
   // Proof it ran at all; the value itself comes from the (optional) app-env file.
-  assert.equal(stdout, NO_APP_ENV ? "undefined" : "false");
+  assert.equal(stdout, process.env.VITE_AUTH_ENABLED ?? (hasAppEnv ? "false" : "undefined"));
 });

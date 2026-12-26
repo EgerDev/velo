@@ -53,6 +53,7 @@ export function isBuilderPreview(): boolean {
 export function safeDownloadName(name: string): string {
   // eslint-disable-next-line no-control-regex
   const trimmed = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/\s+/g, " ").trim();
-  const base = trimmed.slice(0, 180) || "video";
+  const suffix = trimmed.match(/\.[a-z0-9]{1,10}$/i)?.[0] ?? "";
+  const base = trimmed.length > 180 ? trimmed.slice(0, 180 - suffix.length) + suffix : trimmed || "video";
   return base.endsWith(".") ? `${base}mp4` : base;
 }

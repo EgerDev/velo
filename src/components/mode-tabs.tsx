@@ -1,29 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Bell, FileText, Film, ListPlus, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { ViewMode } from "@/lib/view-mode";
-
-export const MODE_TABS = [
-  { mode: "single", icon: Film, label: "Single video" },
-  { mode: "bulk", icon: ListPlus, label: "Bulk & playlists" },
-  { mode: "transcript", icon: FileText, label: "Transcript" },
-  { mode: "watch", icon: Bell, label: "Channels" },
-  { mode: "tools", icon: RefreshCw, label: "Tools" },
-] as const;
-
-export type ModeTab = (typeof MODE_TABS)[number];
-
-export const TOOLS_CACHE_KEY = "velo-tools-checked";
-
-/** Six-hour cache behind the Tools tab's attention dot. */
-export function rememberToolsCheck(behind: boolean) {
-  try {
-    window.localStorage.setItem(TOOLS_CACHE_KEY, String(Date.now()));
-    window.localStorage.setItem(`${TOOLS_CACHE_KEY}-behind`, behind ? "1" : "0");
-  } catch {
-    /* ignore */
-  }
-}
+import type { ModeTab, ViewMode } from "@/lib/view-mode";
 
 /**
  * Centered segmented control with a gold pill that slides between tabs.

@@ -12,6 +12,8 @@ import {
   importYtdlpArchiveText,
   parseDownloadArchive,
   readDownloadArchive,
+  recordDownloadArchiveEntry,
+  updateDownloadArchive,
   removeDownloadArchiveEntry,
   serializeDownloadArchive,
   writeDownloadArchive,
@@ -153,4 +155,23 @@ test("an oversized future-dated archive still caps and can evict each incoming r
   const { archive: result, added } = importUrlsIntoArchive(archive, "jNQXAC9IVRw aqz-KE-bpKQ", "audio");
   assert.equal(added, 2);
   assert.deepEqual(Object.keys(result.entries), Object.keys(archive.entries).slice(2));
+});
+
+test("archive edits use the latest owner data even if the displayed list predates a download", async () => {
+  const storage = memoryStorage();
+  const owner = "u:archive-edit";
+  const first = { videoId: "a0000000001", presetId: "audio", title: "First", filename: null, downloadedAt: 1 };
+  const second = { ...first, videoId: "b0000000002", title: "Second" };
+  await recordDownloadArchiveEntry(owner, first, storage);
+  const displayed = readDownloadArchive(owner, storage);
+  await recordDownloadArchiveEntry(owner, second, storage);
+  const [key] = Object.keys(displayed.entries);
+  const updated = await updateDownloadArchive(owner, (latest) => removeDownloadArchiveEntry(latest, key), storage);
+  assert.deepEqual(Object.values(updated!.entries), [second]);
+  assert.deepEqual(readDownloadArchive(owner, storage), updated);
+  const failed = await updateDownloadArchive(owner, () => createEmptyDownloadArchive(), {
+    ...storage, setItem: () => { throw new Error("quota"); },
+  });
+  assert.equal(failed, null);
+  assert.deepEqual(readDownloadArchive(owner, storage), updated);
 });

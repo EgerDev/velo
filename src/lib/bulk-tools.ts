@@ -1,5 +1,8 @@
-import type { BulkItem, BulkItemStatus, BulkQualityPreset } from "./bulk-download.ts";
-import { DEFAULT_OUTPUT_TEMPLATE, renderOutputTemplate } from "./output-template.ts";
+import { bulkFormatFlag, withBulkPreset, type BulkItem, type BulkItemStatus, type BulkQualityPreset } from "./bulk-download.ts";
+import { bulkOutputName, uniqueTranscriptName } from "./bulk-output.ts";
+import { applyDownloadArchiveSkips } from "./bulk-archive.ts";
+import type { DownloadArchive } from "./download-archive.ts";
+import { DEFAULT_OUTPUT_TEMPLATE, type FilenameSanitizationMode } from "./output-template.ts";
 
 export type BulkStatusTab = "all" | "pending" | "active" | "completed" | "failed" | "skipped";
 export type BulkSortMode = "manual" | "title" | "author" | "duration-desc" | "duration-asc" | "status";
@@ -246,6 +249,7 @@ export type DryRunRow = {
   id: string;
   preset: BulkQualityPreset;
   resolvedFilename: string;
+  estimatedName: boolean;
   estimatedMb: number | null;
   willSkip: boolean;
   reason: string | null;
@@ -255,21 +259,16 @@ export type DryRunRow = {
 export function buildQueueDryRunPreview(
   items: BulkItem[],
   outputTemplate = DEFAULT_OUTPUT_TEMPLATE,
+  sanitizationMode?: FilenameSanitizationMode,
+  archive?: DownloadArchive,
 ): DryRunRow[] {
-  return items.map((item, idx) => {
-    const ext = item.preset === "audio" ? "m4a" : item.preset === "transcript" ? "srt" : "mp4";
-    const custom = item.customFilename?.trim();
-    const resolvedFilename = custom
-      ? `${custom.replace(/[/\\?%*:|"<>]/g, "_").replace(/\.[a-z0-9]{1,5}$/i, "")}.${ext}`
-      : renderOutputTemplate(outputTemplate, {
-          title: item.title || `video-${item.id}`,
-          id: item.id,
-          author: item.author || "YouTube",
-          ext,
-          preset: item.preset,
-          index: item.collectionIndex ?? idx + 1,
-          playlist: item.collectionTitle ?? null,
-        });
+  const rows = archive ? applyDownloadArchiveSkips(items, archive).items : items;
+  const usedNames = new Set<string>();
+  return rows.map((item) => {
+    const filename = bulkOutputName({ ...item, sanitizationMode }, outputTemplate, item.resolvedPreset?.ext);
+    const estimatedName = item.preset === "transcript"
+      ? !item.title && !item.customFilename
+      : !item.resolvedPreset || !item.title;
     const parsedMb = parseSizeMb(item.sizeFormatted);
     const estimatedMb = parsedMb ?? (item.duration ? Math.round((item.duration / 60) * (PRESET_MB_PER_MIN[item.preset] ?? 15) * 10) / 10 : null);
     const willSkip = item.selected === false || item.status === "completed" || item.status === "skipped";
@@ -283,7 +282,9 @@ export function buildQueueDryRunPreview(
               ? "In download archive"
               : "Skipped"
             : null;
-    return { id: item.id, preset: item.preset, resolvedFilename, estimatedMb, willSkip, reason };
+    const resolvedFilename = !willSkip && item.preset === "transcript"
+      ? uniqueTranscriptName(filename, usedNames) : filename;
+    return { id: item.id, preset: item.preset, resolvedFilename, estimatedName, estimatedMb, willSkip, reason };
   });
 }
 
@@ -297,25 +298,15 @@ export function exportPowerShellBatchScript(items: BulkItem[]): string {
   ];
   for (const item of active) {
     const url = item.url.replace(/'/g, "''");
-    const fmt =
-      item.preset === "audio"
-        ? "-x --audio-format mp3"
-        : item.preset === "transcript"
-          ? "--skip-download --write-subs --write-auto-subs --sub-format srt"
-          : item.preset === "4k"
-            ? '-f "bestvideo[height<=2160]+bestaudio/best"'
-            : item.preset === "720p"
-              ? '-f "bestvideo[height<=720]+bestaudio/best"'
-              : item.preset === "360p"
-                ? '-f "bestvideo[height<=360]+bestaudio/best"'
-                : '-f "bestvideo[height<=1080]+bestaudio/best"';
+    const fmt = bulkFormatFlag(item.preset);
     lines.push(`yt-dlp ${fmt} --sleep-interval 2 --max-sleep-interval 5 '${url}'`);
   }
   return lines.join("\n") + "\n";
 }
 
 /** Build a shareable Velo Bulk deep-link encoding selected video IDs (`?tab=bulk&batch=...`). */
-export function buildShareableBatchLink(origin: string, items: BulkItem[], maxIds = 40): string {
+export const BATCH_LINK_LIMIT = 40;
+export function buildShareableBatchLink(origin: string, items: BulkItem[], maxIds = BATCH_LINK_LIMIT): string {
   const ids = items
     .filter((i) => i.selected !== false)
     .map((i) => i.id)
@@ -375,7 +366,7 @@ export function applySmartQueueRule(
     affectedCount += 1;
     if (rule.action.type === "deselect") return { ...item, selected: false };
     if (rule.action.type === "select") return { ...item, selected: true };
-    return { ...item, preset: rule.action.preset };
+    return withBulkPreset(item, rule.action.preset);
   });
   return { items: next, affectedCount };
 }

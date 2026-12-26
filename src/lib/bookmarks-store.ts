@@ -1,5 +1,7 @@
+import { onWorkspaceData, workspaceKey } from "./workspace-owner.ts";
 import { create } from "zustand";
 import { browserStorage } from "./browser-storage.ts";
+import { cuesToSrt, cuesToVtt, formatTime } from "./transcript.ts";
 import { canonicalizeYoutubeUrl } from "./url-tools.ts";
 
 export type BookmarkTag = "quote" | "clip" | "research" | "music" | "todo";
@@ -26,7 +28,6 @@ export type VideoBookmark = {
 
 export type BookmarkExportFormat = "markdown" | "chapters" | "srt" | "vtt" | "csv" | "json";
 
-const STORAGE_KEY = "velo-bookmarks:v1";
 const MAX_BOOKMARKS = 500;
 
 function formatClock(sec: number): string {
@@ -37,14 +38,6 @@ function formatClock(sec: number): string {
   return h > 0
     ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`
     : `${m}:${String(r).padStart(2, "0")}`;
-}
-
-function formatSubClock(sec: number, sep: "," | "."): string {
-  const s = Math.max(0, Math.floor(sec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const r = s % 60;
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}${sep}000`;
 }
 
 function sanitizeTag(raw: unknown): BookmarkTag | undefined {
@@ -76,7 +69,7 @@ export function sanitizeBookmarks(raw: unknown): VideoBookmark[] {
 
 export function readBookmarks(storage = browserStorage()): VideoBookmark[] {
   try {
-    const raw = storage.getItem(STORAGE_KEY);
+    const raw = storage.getItem(workspaceKey("bookmarks"));
     return raw ? sanitizeBookmarks(JSON.parse(raw)) : [];
   } catch {
     return [];
@@ -85,7 +78,7 @@ export function readBookmarks(storage = browserStorage()): VideoBookmark[] {
 
 export function writeBookmarks(items: VideoBookmark[], storage = browserStorage()): boolean {
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, MAX_BOOKMARKS)));
+    storage.setItem(workspaceKey("bookmarks"), JSON.stringify(items.slice(0, MAX_BOOKMARKS)));
     return true;
   } catch {
     return false;
@@ -138,18 +131,23 @@ export function exportBookmarksAs(
   }
 
   if (format === "srt" || format === "vtt") {
-    const sep = format === "srt" ? "," : ".";
-    const lines: string[] = format === "vtt" ? ["WEBVTT", ""] : [];
-    sorted.forEach((b, idx) => {
-      const nextStart = sorted[idx + 1]?.videoId === b.videoId ? sorted[idx + 1].timestampSec : b.timestampSec + 5;
-      const endSec = Math.max(b.timestampSec + 2, Math.min(b.timestampSec + 10, nextStart));
-      if (format === "srt") lines.push(String(idx + 1));
-      lines.push(`${formatSubClock(b.timestampSec, sep)} --> ${formatSubClock(endSec, sep)}`);
-      lines.push(b.note || `Bookmark ${idx + 1}`);
-      lines.push("");
+    const cues = sorted.map((b, idx) => {
+      const start = b.timestampSec;
+      const next = sorted[idx + 1];
+      const nextStart = next?.videoId === b.videoId ? next.timestampSec : start + 5;
+      const end = Math.max(start + 2, Math.min(start + 10, nextStart));
+      return {
+        id: idx + 1,
+        start,
+        end,
+        startFormatted: formatTime(start),
+        endFormatted: formatTime(end),
+        // A blank line would terminate the cue early.
+        text: b.note.replace(/\s*[\r\n]+\s*/g, " ").trim() || `Bookmark ${idx + 1}`,
+      };
     });
     return {
-      content: lines.join("\n"),
+      content: format === "vtt" ? cuesToVtt(cues) : cuesToSrt(cues),
       ext: format,
       mime: format === "vtt" ? "text/vtt;charset=utf-8" : "application/x-subrip;charset=utf-8",
     };
@@ -256,8 +254,8 @@ export const useBookmarksStore = create<BookmarksState>((set) => ({
       ...(tag ? { tag } : {}),
       createdAt: Date.now(),
     };
-    set((state) => {
-      const next = [bookmark, ...state.items].slice(0, MAX_BOOKMARKS);
+    set(() => {
+      const next = [bookmark, ...readBookmarks()].slice(0, MAX_BOOKMARKS);
       writeBookmarks(next);
       return { items: next };
     });
@@ -265,8 +263,9 @@ export const useBookmarksStore = create<BookmarksState>((set) => ({
   },
   addMany: (entries) => {
     let added = 0;
-    set((state) => {
-      const existingKeys = new Set(state.items.map((b) => `${b.videoId}:${b.timestampSec}:${b.note.toLowerCase()}`));
+    set(() => {
+      const items = readBookmarks();
+      const existingKeys = new Set(items.map((b) => `${b.videoId}:${b.timestampSec}:${b.note.toLowerCase()}`));
       const additions: VideoBookmark[] = [];
       const now = Date.now();
       entries.forEach((entry, idx) => {
@@ -287,16 +286,16 @@ export const useBookmarksStore = create<BookmarksState>((set) => ({
         });
       });
       added = additions.length;
-      if (added === 0) return state;
-      const next = [...additions, ...state.items].slice(0, MAX_BOOKMARKS);
+      if (added === 0) return { items };
+      const next = [...additions, ...items].slice(0, MAX_BOOKMARKS);
       writeBookmarks(next);
       return { items: next };
     });
     return added;
   },
   update: (id, patch) =>
-    set((state) => {
-      const next = state.items.map((b) => {
+    set(() => {
+      const next = readBookmarks().map((b) => {
         if (b.id !== id) return b;
         const nextTag = "tag" in patch ? sanitizeTag(patch.tag) : b.tag;
         const updated: VideoBookmark = {
@@ -315,14 +314,14 @@ export const useBookmarksStore = create<BookmarksState>((set) => ({
       return { items: next };
     }),
   remove: (id) =>
-    set((state) => {
-      const next = state.items.filter((b) => b.id !== id);
+    set(() => {
+      const next = readBookmarks().filter((b) => b.id !== id);
       writeBookmarks(next);
       return { items: next };
     }),
   clearVideo: (videoId) =>
-    set((state) => {
-      const next = state.items.filter((b) => b.videoId !== videoId);
+    set(() => {
+      const next = readBookmarks().filter((b) => b.videoId !== videoId);
       writeBookmarks(next);
       return { items: next };
     }),
@@ -333,3 +332,5 @@ export const useBookmarksStore = create<BookmarksState>((set) => ({
       return { items: next };
     }),
 }));
+
+onWorkspaceData("bookmarks", () => useBookmarksStore.setState({ items: readBookmarks() }));

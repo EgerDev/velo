@@ -1,21 +1,7 @@
+import { installTestDom } from "./test-dom.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { useKeyboardShortcuts } from "./use-keyboard-shortcuts.ts";
-
-type DomGlobals = { window: unknown; document: unknown };
-
-function installDom(dom: { window: { document: Document } }): DomGlobals {
-  const previous: DomGlobals = { window: globalThis.window, document: globalThis.document };
-  Object.defineProperty(globalThis, "window", { value: dom.window, configurable: true });
-  Object.defineProperty(globalThis, "document", { value: dom.window.document, configurable: true });
-  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { value: true, configurable: true });
-  return previous;
-}
-
-function restoreDom(previous: DomGlobals) {
-  Object.defineProperty(globalThis, "window", { value: previous.window, configurable: true });
-  Object.defineProperty(globalThis, "document", { value: previous.document, configurable: true });
-}
 
 test("useKeyboardShortcuts: hook is exported as a function", () => {
   assert.equal(typeof useKeyboardShortcuts, "function");
@@ -24,7 +10,7 @@ test("useKeyboardShortcuts: hook is exported as a function", () => {
 test("useKeyboardShortcuts: Escape already claimed by a popover does not fire onClear", async () => {
   const { JSDOM } = await import("jsdom");
   const dom = new JSDOM("<!doctype html><button id=trigger></button>", { pretendToBeVisual: true });
-  const previous = installDom(dom);
+  const restore = installTestDom(dom);
   try {
     const React = await import("react");
     const { createRoot } = await import("react-dom/client");
@@ -54,14 +40,14 @@ test("useKeyboardShortcuts: Escape already claimed by a popover does not fire on
 
     await React.act(async () => root.unmount());
   } finally {
-    restoreDom(previous);
+    restore();
   }
 });
 
 test("useKeyboardShortcuts: Cmd+K is left to the command palette", async () => {
   const { JSDOM } = await import("jsdom");
   const dom = new JSDOM("<!doctype html><button id=trigger></button>", { pretendToBeVisual: true });
-  const previous = installDom(dom);
+  const restore = installTestDom(dom);
   try {
     const React = await import("react");
     const { createRoot } = await import("react-dom/client");
@@ -86,7 +72,7 @@ test("useKeyboardShortcuts: Cmd+K is left to the command palette", async () => {
 
     await React.act(async () => root.unmount());
   } finally {
-    restoreDom(previous);
+    restore();
   }
 });
 
@@ -96,7 +82,7 @@ test("useKeyboardShortcuts: single-key shortcuts are ignored inside a focused <s
     "<!doctype html><button id=trigger></button><select id=pick><option>1080p</option><option>720p</option></select>",
     { pretendToBeVisual: true },
   );
-  const previous = installDom(dom);
+  const restore = installTestDom(dom);
   try {
     const React = await import("react");
     const { createRoot } = await import("react-dom/client");
@@ -131,6 +117,79 @@ test("useKeyboardShortcuts: single-key shortcuts are ignored inside a focused <s
 
     await React.act(async () => root.unmount());
   } finally {
-    restoreDom(previous);
+    restore();
   }
+});
+
+test("save shortcut ignores text entry, panels, dialogs and key repeat", async () => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM('<button>Save</button><textarea></textarea><input><div contenteditable="true"><span></span></div>');
+  const restore = installTestDom(dom);
+  try {
+    const React = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    let calls = 0;
+    function Harness() {
+      useKeyboardShortcuts({ onDownload: () => { calls++; } });
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await React.act(async () => root.render(React.createElement(Harness)));
+    const chord = (selector: string, repeat = false) => document.querySelector(selector)!.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, repeat, bubbles: true, cancelable: true }),
+    );
+    for (const selector of ["input", "span", "textarea"]) assert.equal(chord(selector), true);
+    assert.equal(chord("button", true), true);
+    document.body.insertAdjacentHTML("beforeend", '<div role="dialog"></div>');
+    assert.equal(chord("button"), true);
+    document.querySelector('[role="dialog"]')!.remove();
+    document.body.insertAdjacentHTML("beforeend", "<div data-header-panel></div>");
+    assert.equal(chord("button"), true);
+    document.querySelector("[data-header-panel]")!.remove();
+    assert.equal(calls, 0);
+    assert.equal(chord("button"), false);
+    assert.equal(calls, 1);
+    await React.act(async () => root.unmount());
+  } finally {
+    restore();
+  }
+});
+
+test("media subtab shortcuts respect modifiers, editors and overlays and restore all DOM flags", async () => {
+  const { JSDOM } = await import("jsdom");
+  const globals = () => ["window", "document", "IS_REACT_ACT_ENVIRONMENT"].map(
+    (key) => Object.getOwnPropertyDescriptor(globalThis, key),
+  );
+  const before = globals();
+  const dom = new JSDOM('<button>Focus</button><div contenteditable="true"><span></span></div>');
+  const restore = installTestDom(dom);
+  try {
+    const React = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const tabs: string[] = [];
+    function Harness() {
+      useKeyboardShortcuts({ onSelectTab: (tab) => tabs.push(tab) });
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await React.act(async () => root.render(React.createElement(Harness)));
+    const press = (key: string, init: KeyboardEventInit = {}, selector = "button") =>
+      document.querySelector(selector)!.dispatchEvent(new dom.window.KeyboardEvent(
+        "keydown", { key, bubbles: true, cancelable: true, ...init },
+      ));
+    press("v");
+    press("A");
+    press("t");
+    press("a", { metaKey: true });
+    press("a", { repeat: true });
+    press("a", { isComposing: true });
+    press("a", {}, "span");
+    document.body.insertAdjacentHTML("beforeend", "<div data-header-panel></div>");
+    press("a");
+    assert.deepEqual(tabs, ["video", "audio", "transcript"]);
+    await React.act(async () => root.unmount());
+  } finally {
+    restore();
+  }
+  assert.deepEqual(globals(), before);
 });

@@ -1,3 +1,4 @@
+import { copyWithNotice } from "@/lib/clipboard";
 import { useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Check, Copy, CopyPlus, Download, Film, ListPlus, Plus, Scissors, Share2, Trash2, Upload } from "lucide-react";
 import { toast } from "@/lib/lazy-toast";
@@ -166,10 +167,9 @@ export function ClipStudioExtras(props: {
   const startPct = Math.min(100, Math.max(0, (props.startSec / duration) * 100));
   const endPct = Math.min(100, Math.max(startPct, (props.endSec / duration) * 100));
 
-  function copyWithFeedback(id: string, text: string, message: string) {
-    void navigator.clipboard.writeText(text);
+  async function copyWithFeedback(id: string, text: string, message: string) {
+    if (!await copyWithNotice(text, message)) return;
     setCopiedId(id);
-    toast.success(message);
     window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500);
   }
 

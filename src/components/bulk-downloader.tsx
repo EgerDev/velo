@@ -3,6 +3,7 @@ import { toast } from "@/lib/lazy-toast";
 import {
   calculateQueueStats,
   createBulkItems,
+  withBulkPreset,
   DEFAULT_BULK_OPTIONS,
   exportBatchJson,
   exportUrlList,
@@ -14,9 +15,8 @@ import {
 } from "@/lib/bulk-download";
 import { BulkView } from "@/components/bulk-view";
 import { processBulkItem } from "@/lib/bulk-process";
-import { processBulkTranscriptItems } from "@/lib/transcript-batch";
 import { startBulkQueue } from "@/lib/bulk-queue-run";
-import { loadBulkLinks, resolveBulkMetadata } from "@/lib/bulk-load";
+import { loadBulkLinks, resolveBulkMetadata, submitBulkLinks } from "@/lib/bulk-load";
 import { cookiesForDownload } from "@/lib/cookie-store";
 import { PLAYLIST_DEFAULT_LIMIT } from "@/lib/playlist-pagination";
 import { useHistoryStore } from "@/lib/history-store";
@@ -24,9 +24,9 @@ import { readPersistedBulkQueue, writePersistedBulkQueue } from "@/lib/bulk-pers
 import { DEFAULT_OUTPUT_TEMPLATE } from "@/lib/output-template";
 import { applyDownloadArchiveSkips } from "@/lib/bulk-archive";
 import { readDownloadArchive } from "@/lib/download-archive";
-import { planBulkSelectionToggle } from "@/lib/bulk-selection";
 import {
   buildShareableBatchLink,
+  BATCH_LINK_LIMIT,
   dedupeBulkItems,
   exportM3u8Playlist,
   exportPowerShellBatchScript,
@@ -42,6 +42,8 @@ import { usePreferencesStore } from "@/lib/preferences-store";
 type BulkDownloaderProps = {
   onSelectSingleVideo?: (url: string) => void;
   initialIds?: string[];
+  enqueueId?: number;
+  onEnqueued?: (id: number, accepted: number) => void;
   /** Lets downloads send the vault cookies — guests always fetch anonymously. */
   signedIn?: boolean;
   /** False while auth is still resolving; deep links must not seed the transient guest owner. */
@@ -55,14 +57,21 @@ const SAMPLE_BATCH = [
   "https://www.youtube.com/shorts/5Eqb_-j3FDA",
 ];
 
-export function BulkDownloader({
+export function BulkDownloader(props: BulkDownloaderProps) {
+  const ownerId = useHistoryStore((state) => state.ownerId);
+  return <OwnerQueue key={ownerId} ownerId={ownerId} {...props} />;
+}
+
+function OwnerQueue({
+  ownerId,
   onSelectSingleVideo,
   initialIds,
+  enqueueId = 0,
+  onEnqueued,
   signedIn,
   accountScopeReady = true,
   expectedOwnerId,
-}: BulkDownloaderProps) {
-  const ownerId = useHistoryStore((state) => state.ownerId);
+}: BulkDownloaderProps & { ownerId: string }) {
   const [inputText, setInputText] = useState("");
   const [items, setItems] = useState<BulkItem[]>([]);
   // Bumped per startQueue so a paused run's workers can't outlive it.
@@ -84,7 +93,11 @@ export function BulkDownloader({
   // update is already queued on this component (a progress tick, or the
   // setIsProcessing right before worker 0 starts), so the pick came back null.
   const itemsRef = useRef<BulkItem[]>([]);
-  const ownerRef = useRef(ownerId);
+  const metadataRef = useRef(new AbortController());
+  const drainControllerRef = useRef<AbortController | null>(null);
+  const [persistFailed, setPersistFailed] = useState(false);
+  const [restoredOwner, setRestoredOwner] = useState(false);
+  const previousSettingsRef = useRef("");
   const snapshotRef = useRef({
     globalPreset: "1080p" as BulkQualityPreset,
     expandPlaylists: true,
@@ -96,22 +109,26 @@ export function BulkDownloader({
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const writeQueueNow = useCallback(() => {
-    writePersistedBulkQueue(ownerRef.current, {
+    const saved = writePersistedBulkQueue(ownerId, {
       version: 1,
       updatedAt: Date.now(),
       items: itemsRef.current,
       ...snapshotRef.current,
     });
-  }, []);
+    setPersistFailed(!saved);
+  }, [ownerId]);
 
   const flushQueuePersist = useCallback(() => {
-    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    // Loading a queue is not an edit. An idle tab must never write an older
+    // snapshot over a queue that another tab has since changed.
+    if (!persistTimerRef.current) return;
+    clearTimeout(persistTimerRef.current);
     persistTimerRef.current = null;
     writeQueueNow();
   }, [writeQueueNow]);
 
   const scheduleQueuePersist = useCallback(() => {
-    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    if (persistTimerRef.current) return;
     // Progress ticks can arrive many times per second across a large queue;
     // coalesce them while still making structural state durable almost immediately.
     persistTimerRef.current = setTimeout(() => {
@@ -128,17 +145,14 @@ export function BulkDownloader({
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const isPausedRef = useRef(isPaused);
-  isPausedRef.current = isPaused;
 
   const isProcessingRef = useRef(isProcessing);
-  isProcessingRef.current = isProcessing;
 
   const extracted = useMemo(() => extractYoutubeLinks(inputText), [inputText]);
   const stats = useMemo(() => calculateQueueStats(items), [items]);
 
   // Live browser tab-title progress & gentle Web Audio chime on batch completion
   const baseTitleRef = useRef<string | null>(null);
-  const wasProcessingRef = useRef(false);
   useEffect(() => {
     if (typeof document === "undefined") return;
     if (baseTitleRef.current === null) baseTitleRef.current = document.title;
@@ -146,16 +160,10 @@ export function BulkDownloader({
       baseTitle: baseTitleRef.current,
       active: isProcessing,
       percent: stats.totalProgress,
-      completed: stats.completed,
-      total: stats.total,
+      completed: stats.selectedCompleted,
+      total: stats.selectedOutputs,
     });
-    if (wasProcessingRef.current && !isProcessing && stats.isAllDone && stats.completed > 0) {
-      if (usePreferencesStore.getState().completionSound) {
-        playCompletionChime(stats.failed > 0 ? "error" : "success");
-      }
-    }
-    wasProcessingRef.current = isProcessing;
-  }, [isProcessing, stats.totalProgress, stats.completed, stats.total, stats.isAllDone, stats.failed]);
+  }, [isProcessing, stats.totalProgress, stats.selectedCompleted, stats.selectedOutputs]);
 
   useEffect(() => {
     return () => {
@@ -166,41 +174,58 @@ export function BulkDownloader({
   }, []);
 
   const resolveMetadataForItems = async (itemsToResolve: BulkItem[]) => {
-    await resolveBulkMetadata(itemsToResolve, mutate, signedIn);
+    await resolveBulkMetadata(itemsToResolve, mutate, signedIn, undefined, metadataRef.current.signal);
   };
 
-  const handleLoadLinks = async () => {
-    await loadBulkLinks({
+  const loadingRef = useRef(false);
+  const [loadingLinks, setLoadingLinks] = useState(false);
+  const handleLoadLinks = () => submitBulkLinks(
+    loadingRef, inputText, setInputText, setLoadingLinks,
+    (clearSubmitted) => loadBulkLinks({
       inputText,
       items,
+      signal: metadataRef.current.signal,
+      currentItems: () => itemsRef.current,
       globalPreset,
       expandPlaylists,
       playlistLimit,
       signedIn,
       extracted,
       mutate,
-      setInputText,
-    });
-  };
+      clearSubmitted,
+    }),
+  );
 
-  // Restore the owner's queue before deep-link seeding. On an account switch,
-  // flush the outgoing owner's pending write first so one person's queue never
-  // lands in the next person's storage slot.
+  // An owner change remounts this queue. The old instance keeps its own
+  // storage key and cancels any outstanding collection or metadata requests.
   useEffect(() => {
-    if (ownerRef.current !== ownerId) flushQueuePersist();
-    ownerRef.current = ownerId;
+    if (metadataRef.current.signal.aborted) metadataRef.current = new AbortController();
     const restored = readPersistedBulkQueue(ownerId);
-    setGlobalPreset(restored?.globalPreset ?? "1080p");
-    setExpandPlaylists(restored?.expandPlaylists ?? true);
-    setPlaylistLimit(restored?.playlistLimit ?? PLAYLIST_DEFAULT_LIMIT);
-    setOutputTemplate(restored?.outputTemplate ?? DEFAULT_OUTPUT_TEMPLATE);
-    setQueueOptions(restored?.queueOptions ?? DEFAULT_BULK_OPTIONS);
-    mutate(() => restored?.items ?? []);
-  }, [ownerId, mutate, flushQueuePersist]);
+    const settings = {
+      globalPreset: restored?.globalPreset ?? "1080p",
+      expandPlaylists: restored?.expandPlaylists ?? true,
+      playlistLimit: restored?.playlistLimit ?? PLAYLIST_DEFAULT_LIMIT,
+      outputTemplate: restored?.outputTemplate ?? DEFAULT_OUTPUT_TEMPLATE,
+      queueOptions: restored?.queueOptions ?? DEFAULT_BULK_OPTIONS,
+    };
+    previousSettingsRef.current = JSON.stringify(settings);
+    setGlobalPreset(settings.globalPreset);
+    setExpandPlaylists(settings.expandPlaylists);
+    setPlaylistLimit(settings.playlistLimit);
+    setOutputTemplate(settings.outputTemplate);
+    setQueueOptions(settings.queueOptions);
+    itemsRef.current = restored?.items ?? [];
+    setItems(itemsRef.current);
+    setRestoredOwner(true);
+  }, [ownerId]);
 
   useEffect(() => {
+    if (!restoredOwner) return;
+    const settings = JSON.stringify(snapshotRef.current);
+    if (previousSettingsRef.current === settings) return;
+    previousSettingsRef.current = settings;
     scheduleQueuePersist();
-  }, [globalPreset, expandPlaylists, playlistLimit, outputTemplate, queueOptions, scheduleQueuePersist]);
+  }, [restoredOwner, globalPreset, expandPlaylists, playlistLimit, outputTemplate, queueOptions, scheduleQueuePersist]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -208,16 +233,19 @@ export function BulkDownloader({
     return () => window.removeEventListener("beforeunload", flushQueuePersist);
   }, [flushQueuePersist]);
 
-  const seededRef = useRef(false);
+  const seededRef = useRef<number | null>(null);
   const resolveMetadataRef = useRef(resolveMetadataForItems);
   resolveMetadataRef.current = resolveMetadataForItems;
   useEffect(() => {
     const ownerReady = accountScopeReady && (!expectedOwnerId || expectedOwnerId === ownerId);
-    if (seededRef.current || !initialIds?.length || !ownerReady) return;
-    seededRef.current = true;
+    if (!restoredOwner || seededRef.current === enqueueId || !initialIds?.length || !ownerReady) return;
+    seededRef.current = enqueueId;
     const existing = new Set(itemsRef.current.map((item) => item.id));
-    const missing = initialIds.filter((id) => !existing.has(id));
-    if (!missing.length) return;
+    const missing = [...new Set(initialIds)].filter((id) => !existing.has(id));
+    if (!missing.length) {
+      onEnqueued?.(enqueueId, 0);
+      return;
+    }
     const created = createBulkItems(missing, globalPreset);
     const archived = applyDownloadArchiveSkips(created, readDownloadArchive(ownerId));
     const seeded = archived.items;
@@ -225,13 +253,15 @@ export function BulkDownloader({
     if (archived.newlySkipped) {
       toast.info(`${archived.newlySkipped} linked item(s) were already downloaded in this browser and are marked skipped.`);
     }
+    onEnqueued?.(enqueueId, seeded.length);
     void resolveMetadataRef.current(seeded);
-  }, [initialIds, globalPreset, mutate, accountScopeReady, expectedOwnerId, ownerId]);
+  }, [restoredOwner, initialIds, enqueueId, onEnqueued, globalPreset, mutate, accountScopeReady, expectedOwnerId, ownerId]);
 
   // Home unmounts this tab on a mode switch; the workers close over refs that
   // outlive the component, so end the run or they keep saving files with no UI.
   useEffect(
     () => () => {
+      metadataRef.current.abort();
       runRef.current++;
       isProcessingRef.current = false;
       abortControllerRef.current?.abort();
@@ -242,47 +272,54 @@ export function BulkDownloader({
 
   const startQueue = async () => {
     setDrainingAfterCurrent(false);
-    await startBulkQueue({
+    const result = await startBulkQueue({
       isProcessing,
       setIsProcessing,
       setIsPaused,
       isProcessingRef,
       isPausedRef,
       abortControllerRef,
+      drainControllerRef,
       runRef,
       itemsRef,
       queueOptions,
       mutate,
-      processItem: (item, scope) => processBulkItem({
+      processItem: (item, scope, context) => processBulkItem({
         item,
         scope,
         signedIn,
-        signal: abortControllerRef.current?.signal,
+        signal: context.signal,
         outputTemplate,
-        mutate,
+        sanitizationMode: queueOptions.sanitizationMode,
+        mutate: context.mutate,
       }),
-      processTranscriptItems: (transcriptItems, scope) => processBulkTranscriptItems({
-        items: transcriptItems,
-        scope,
-        signal: abortControllerRef.current?.signal,
-        mutate,
-        cookies: cookiesForDownload(signedIn),
-        outputTemplate,
-        maxRetries: queueOptions.maxRetries,
-        retryBaseDelayMs: queueOptions.retryBaseDelayMs,
-      }),
+      processTranscriptItems: async (transcriptItems, scope, context) => {
+        const { processBulkTranscriptItems } = await import("@/lib/transcript-batch");
+        await processBulkTranscriptItems({
+          items: transcriptItems,
+          scope,
+          ...context,
+          cookies: cookiesForDownload(signedIn),
+          outputTemplate,
+          sanitizationMode: queueOptions.sanitizationMode,
+          maxRetries: queueOptions.maxRetries,
+          retryBaseDelayMs: queueOptions.retryBaseDelayMs,
+        });
+      },
     });
+    if (result?.completed && !result.pending && usePreferencesStore.getState().completionSound) {
+      playCompletionChime(result.failed ? "error" : "success");
+    }
   };
 
   const pauseQueue = () => {
     setIsPaused(true);
     setDrainingAfterCurrent(false);
-    setIsProcessing(false);
-    // Land the stop in the running workers now rather than a render later.
+    // Stop network work immediately, then keep Resume locked until all
+    // writers settle. A browser close in progress cannot be rolled back.
     isPausedRef.current = true;
-    isProcessingRef.current = false;
     abortControllerRef.current?.abort();
-    toast.info("Batch download queue paused.");
+    toast.info("Pausing the queue. Any final file writes will finish first.");
   };
 
   const pauseAfterCurrent = () => {
@@ -290,6 +327,7 @@ export function BulkDownloader({
     setDrainingAfterCurrent(true);
     // Do NOT abort active transfers — let in-flight download finish, then halt workers.
     isPausedRef.current = true;
+    drainControllerRef.current?.abort();
     toast.info("Will pause gracefully after current file finishes.");
   };
 
@@ -297,16 +335,14 @@ export function BulkDownloader({
     let downgraded = 0;
     mutate((prev) =>
       prev.map((i) => {
-        if (i.status !== "failed") return i;
+        if (i.status !== "failed" || i.selected === false) return i;
         const nextPreset = fallbackBulkPreset(i.preset);
         if (nextPreset !== i.preset) downgraded += 1;
         return {
-          ...i,
-          preset: nextPreset,
+          ...withBulkPreset(i, nextPreset),
           status: "ready",
           error: null,
-          selectedItag: null,
-          selectedAudioItag: null,
+          retryCount: 0,
         };
       }),
     );
@@ -351,10 +387,17 @@ export function BulkDownloader({
   const copyShareBatchLink = async () => {
     if (!items.length) return;
     const origin = typeof window !== "undefined" ? window.location.origin : "https://velo.app";
-    await copyExport(buildShareableBatchLink(origin, items), "Shareable Velo batch link copied!");
+    if (!stats.selected) return;
+    const summary = stats.selected > BATCH_LINK_LIMIT
+      ? `Copied the first ${BATCH_LINK_LIMIT} of ${stats.selected} selected videos. Export JSON for the full queue.`
+      : `Copied a link with ${stats.selected} selected video(s).`;
+    await copyExport(buildShareableBatchLink(origin, items), summary);
   };
 
   const clearQueue = () => {
+    runRef.current++;
+    metadataRef.current.abort();
+    metadataRef.current = new AbortController();
     if (isProcessing) {
       abortControllerRef.current?.abort();
     }
@@ -368,7 +411,7 @@ export function BulkDownloader({
 
   const retryFailed = () => {
     mutate((prev) =>
-      prev.map((i) => (i.status === "failed" ? { ...i, status: "ready", error: null } : i)),
+      prev.map((i) => (i.status === "failed" && i.selected !== false ? { ...i, status: "ready", error: null, retryCount: 0 } : i)),
     );
     void startQueue();
   };
@@ -395,41 +438,18 @@ export function BulkDownloader({
     toast.info("Marked for redownload. Start the queue when ready.");
   };
 
-  const lastSelectionIndexRef = useRef<number | null>(null);
-
   const selectAllItems = (selected: boolean) => {
     mutate((prev) => prev.map((item) => ({ ...item, selected })));
   };
 
-  const toggleItemSelected = (id: string, index: number, shiftKey: boolean) => {
-    const plan = planBulkSelectionToggle(itemsRef.current, id, index, shiftKey, lastSelectionIndexRef.current);
-    if (!plan) return;
-    const indexes = new Set(plan.indexes);
-    mutate((prev) => prev.map((item, itemIndex) =>
-      indexes.has(itemIndex) && item.status !== "downloading" ? { ...item, selected: plan.selected } : item,
+  const toggleItemSelected = (ids: Set<string>, selected: boolean) => {
+    mutate((prev) => prev.map((item) =>
+      ids.has(item.id) && item.status !== "downloading" ? { ...item, selected } : item,
     ));
-    lastSelectionIndexRef.current = index;
   };
 
   const changeItemPreset = (id: string, preset: BulkQualityPreset) => {
-    mutate((prev) =>
-      prev.map((item) => {
-        if (item.id !== id || item.preset === preset || item.status === "downloading" || item.status === "completed") {
-          return item;
-        }
-        return {
-          ...item,
-          preset,
-          status: item.status === "failed" || item.status === "skipped" ? "ready" : item.status,
-          progress: 0,
-          error: null,
-          skipReason: null,
-          forceRedownload: false,
-          selectedItag: null,
-          selectedAudioItag: null,
-        };
-      }),
-    );
+    mutate((prev) => prev.map((item) => item.id === id ? withBulkPreset(item, preset) : item));
   };
 
   const pasteSampleBatch = () => {
@@ -511,23 +531,7 @@ export function BulkDownloader({
   };
 
   const applyPresetToSelected = (preset: BulkQualityPreset) => {
-    mutate((prev) =>
-      prev.map((item) => {
-        if (item.selected === false || item.status === "downloading" || item.status === "completed") {
-          return item;
-        }
-        return {
-          ...item,
-          preset,
-          status: item.status === "failed" || item.status === "skipped" ? "ready" : item.status,
-          progress: 0,
-          error: null,
-          skipReason: null,
-          selectedItag: null,
-          selectedAudioItag: null,
-        };
-      }),
-    );
+    mutate((prev) => prev.map((item) => item.selected === false ? item : withBulkPreset(item, preset)));
     toast.success(`Applied ${preset.toUpperCase()} preset to selected items.`);
   };
 
@@ -536,7 +540,9 @@ export function BulkDownloader({
   };
 
   const importFromFile = (file: File) => {
+    const { signal } = metadataRef.current;
     void file.text().then((text) => {
+      if (signal.aborted) return;
       setInputText(text);
       toast.success(`Loaded ${file.name} into paste box — click "Add to Queue".`);
     });
@@ -545,6 +551,7 @@ export function BulkDownloader({
   return (
     <BulkView
       ownerId={ownerId}
+      persistFailed={persistFailed}
       inputText={inputText}
       setInputText={setInputText}
       showOptions={showOptions}
@@ -561,12 +568,14 @@ export function BulkDownloader({
       playlistLimit={playlistLimit}
       setPlaylistLimit={setPlaylistLimit}
       extracted={extracted}
+      loadingLinks={loadingLinks}
       handleLoadLinks={() => void handleLoadLinks()}
       pasteSampleBatch={pasteSampleBatch}
       importFromFile={importFromFile}
       items={items}
       stats={stats}
       isProcessing={isProcessing}
+      pausing={isPaused && !drainingAfterCurrent}
       drainingAfterCurrent={drainingAfterCurrent}
       startQueue={() => void startQueue()}
       pauseQueue={pauseQueue}

@@ -1,3 +1,4 @@
+import { onWorkspaceChange } from "./workspace-owner.ts";
 import { create } from "zustand";
 import type { HarHeaderReport, HarPlayback, HarWaterfallRow, ParsedHar } from "@/lib/har";
 
@@ -49,3 +50,5 @@ export const useHarStore = create<HarState>()((set, get) => ({
       importedAt: 0,
     }),
 }));
+
+onWorkspaceChange(() => useHarStore.getState().clear());

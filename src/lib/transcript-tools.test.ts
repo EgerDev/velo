@@ -26,6 +26,7 @@ import {
   mergeBilingualCues,
   parseLocalSubtitleFile,
   redactTranscriptCues,
+  redactTranscriptTracks,
   shiftCueTimings,
   splitHighlightSegments,
   summarizeSubtitleLint,
@@ -162,6 +163,7 @@ test("Anki TSV, standalone HTML, Audacity labels, and diffTranscriptCues emit ex
   const tsv = cuesToAnkiTsv(CUES, video);
   assert.ok(tsv.includes("\t"));
   assert.ok(tsv.includes("velo Dev_Channel"));
+  assert.equal(cuesToAnkiTsv(CUES, { id: video.id, title: video.title, author: video.author }), tsv);
 
   const html = cuesToStandaloneHtml(CUES, video);
   assert.ok(html.includes("<!doctype html>"));
@@ -255,4 +257,46 @@ test("subtitle summary preserves every issue count without retaining details", (
   assert.equal(issues[0].detail, "1.8 chars/s (> 1)");
   assert.deepEqual(summarizeSubtitleLint(cues, opts), { ...counts, issueCount: issues.length });
   assert.equal(summarizeSubtitleLint([]).passed, true);
+});
+
+test("redact both subtitle tracks before all export formats, including prompts and NLE", async () => {
+  const { AI_PROMPT_TEMPLATES, cuesToJson, cuesToPlainText, cuesToSrt, cuesToTimestampedText, cuesToVtt } = await import("./transcript.ts");
+  const { exportNLETimeline } = await import("./nle-export.ts");
+  const { renderCustomPrompt } = await import("./prompt-store.ts");
+  const video = { id: "abcdefghijk", author: "Test", title: "Demo", url: "https://youtu.be/abcdefghijk" };
+  const raw = "synthetic@example.test";
+  const base = [{ ...CUES[0], text: "Primary " + raw }];
+  const alt = [{ ...CUES[0], text: "Secondary " + raw }];
+  const { primary, translation, total } = redactTranscriptTracks(base, alt, { emails: true });
+  assert.equal(total, 2);
+  assert.equal(primary.redactionCount, 1);
+  assert.equal(translation.redactionCount, 1);
+  const cues = mergeBilingualCues(primary.cues, translation.cues);
+  assert.equal(cues[0].text, "Primary [REDACTED]\nSecondary [REDACTED]");
+  const text = cuesToPlainText(cues);
+  const outputs = [
+    text, cuesToTimestampedText(cues), cuesToSrt(cues), cuesToVtt(cues), cuesToJson(cues),
+    cuesToCsv(cues), cuesToAnkiTsv(cues, video), cuesToStandaloneHtml(cues, video), cuesToMarkdown(cues, video),
+    cuesToLrc(cues, video), cuesToAss(cues), cuesToAudacityLabels(cues),
+    ...AI_PROMPT_TEMPLATES.map((template) => template.prompt(video.title, text)),
+    renderCustomPrompt({ id: "1", name: "A", description: "", body: "{transcript}" }, { ...video, transcript: text }),
+    ...(["davinci", "premiere", "audacity", "fcpxml"] as const).map((format) => exportNLETimeline(format, cues).content),
+  ];
+  for (const output of outputs) assert.ok(!output.includes(raw));
+  assert.equal(mergeBilingualCues(base, alt)[0].text, "Primary " + raw + "\nSecondary " + raw);
+});
+
+test("local timestamps remain readable without links in paragraphs, chapters and both Anki layouts", () => {
+  const local = { source: "local" as const, id: "local-sub", title: "Demo", author: "Local Subtitle Import", url: "" };
+  const cues = [CUES[0], { ...CUES[2], text: "Front\nTranslation" }];
+  const md = cuesToMarkdown(cues, local);
+  const chapters = cuesToMarkdown(cues, local, [{ index: 0, start: 0, end: 14, startFormatted: "0:00", title: "Intro" }]);
+  const html = cuesToStandaloneHtml(cues, local);
+  const anki = cuesToAnkiTsv(cues, local);
+  for (const content of [md, chapters, html, anki]) assert.doesNotMatch(content, /https?:|href=|local-sub/);
+  assert.ok(md.includes("**0:00**"));
+  assert.ok(chapters.includes("## 0:00 Intro"));
+  assert.ok(html.includes('<span class="ts">0:00</span>'));
+  assert.ok(anki.includes("Demo — Local Subtitle Import @ 0:00\t"));
+  assert.ok(anki.includes("Translation (Demo @ 0:10)"));
 });

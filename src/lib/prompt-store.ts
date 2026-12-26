@@ -1,3 +1,4 @@
+import { onWorkspaceData, workspaceKey } from "./workspace-owner.ts";
 import { create } from "zustand";
 import { browserStorage } from "./browser-storage.ts";
 
@@ -9,7 +10,6 @@ export type CustomPromptTemplate = {
   body: string;
 };
 
-const STORAGE_KEY = "velo-custom-prompts:v1";
 const MAX_PROMPTS = 40;
 
 export function renderCustomPrompt(
@@ -48,7 +48,7 @@ export function sanitizeCustomPrompts(raw: unknown): CustomPromptTemplate[] {
 
 export function readCustomPrompts(storage = browserStorage()): CustomPromptTemplate[] {
   try {
-    const raw = storage.getItem(STORAGE_KEY);
+    const raw = storage.getItem(workspaceKey("prompts"));
     return raw ? sanitizeCustomPrompts(JSON.parse(raw)) : [];
   } catch {
     return [];
@@ -57,7 +57,7 @@ export function readCustomPrompts(storage = browserStorage()): CustomPromptTempl
 
 export function writeCustomPrompts(items: CustomPromptTemplate[], storage = browserStorage()): boolean {
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, MAX_PROMPTS)));
+    storage.setItem(workspaceKey("prompts"), JSON.stringify(items.slice(0, MAX_PROMPTS)));
     return true;
   } catch {
     return false;
@@ -80,16 +80,16 @@ export const useCustomPromptsStore = create<PromptStoreState>((set) => ({
       description: entry.description.trim().slice(0, 120) || "Custom prompt template",
       body: entry.body.trim().slice(0, 4000),
     };
-    set((state) => {
-      const next = [item, ...state.prompts].slice(0, MAX_PROMPTS);
+    set(() => {
+      const next = [item, ...readCustomPrompts()].slice(0, MAX_PROMPTS);
       writeCustomPrompts(next);
       return { prompts: next };
     });
     return item;
   },
   remove: (id) =>
-    set((state) => {
-      const next = state.prompts.filter((p) => p.id !== id);
+    set(() => {
+      const next = readCustomPrompts().filter((p) => p.id !== id);
       writeCustomPrompts(next);
       return { prompts: next };
     }),
@@ -100,3 +100,5 @@ export const useCustomPromptsStore = create<PromptStoreState>((set) => ({
       return { prompts: next };
     }),
 }));
+
+onWorkspaceData("prompts", () => useCustomPromptsStore.setState({ prompts: readCustomPrompts() }));

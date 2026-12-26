@@ -2,6 +2,7 @@
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { chromium } from "playwright";
+import { GROK_EXTENSIONS_SCRIPT_SRC } from "./grok-pwa-shared.mjs";
 import { checkedOutputPath, checkedUrl } from "./browser-guard.mjs";
 import { computeBrandWarnings } from "./brand-check.mjs";
 import {
@@ -15,9 +16,11 @@ import {
   bodyTextPrefix,
   derivedPaths,
   exitCodeFor,
+  extensionsWarnings,
   normalizeBodyText,
   normalizedBodyTextHash,
   parseSmokeArgs,
+  splitConsoleErrors,
 } from "./browser-smoke-verdict.mjs";
 
 const args = parseSmokeArgs(process.argv.slice(2), process.env);
@@ -27,6 +30,7 @@ if (args.error) {
 }
 
 const url = checkedUrl(args.url);
+const extensionsMode = args.fixture ? "local fixture" : "real host";
 const outPng = checkedOutputPath(args.outPng, ["/workspace"]);
 const derived = derivedPaths(outPng);
 const mobilePng = checkedOutputPath(derived.mobilePng, ["/workspace"]);
@@ -100,12 +104,45 @@ try {
 
   const viewports = {};
   for (const vp of VIEWPORTS) {
-    const errors = { consoleErrors: [], pageErrors: [] };
+    const errors = { console: [], pageErrors: [] };
     const page = await browser.newPage({
       viewport: { width: vp.width, height: vp.height },
     });
+    // Chromium withholds the ordinary response event for some blocked loads.
+    // Only retain delivery headers for the specific platform asset.
+    const extensions = { url: GROK_EXTENSIONS_SCRIPT_SRC, requested: false };
+    if (args.fixture) {
+      await page.route(GROK_EXTENSIONS_SCRIPT_SRC, (route) =>
+        route.fulfill({ contentType: "application/javascript", body: "/* local smoke fixture */" }),
+      );
+    }
+    const session = await page.context().newCDPSession(page);
+    await session.send("Network.enable");
+    let assetRequest;
+    session.on("Network.requestWillBeSent", ({ requestId, request }) => {
+      if (request.url !== extensions.url) return;
+      extensions.requested = true;
+      assetRequest = requestId;
+    });
+    function recordResponse(status, headers) {
+      extensions.status = status;
+      extensions.headers = Object.fromEntries(Object.entries(headers).filter(([key]) =>
+        /^(content-type|cross-origin-resource-policy|access-control-allow-origin|cf-mitigated|x-content-type-options)$/i.test(key),
+      ).map(([key, value]) => [key.toLowerCase(), value]));
+    }
+    session.on("Network.responseReceivedExtraInfo", ({ requestId, statusCode, headers }) => {
+      if (requestId === assetRequest) recordResponse(statusCode, headers);
+    });
+    session.on("Network.responseReceived", ({ requestId, response }) => {
+      if (requestId === assetRequest) recordResponse(response.status, response.headers);
+    });
+    session.on("Network.loadingFailed", ({ requestId, errorText, blockedReason }) => {
+      if (requestId === assetRequest) Object.assign(extensions, { errorText, blockedReason });
+    });
     page.on("console", (msg) => {
-      if (msg.type() === "error") errors.consoleErrors.push(msg.text());
+      if (msg.type() === "error") {
+        errors.console.push({ text: msg.text(), url: msg.location().url });
+      }
     });
     page.on("pageerror", (err) => errors.pageErrors.push(String(err?.message || err)));
     // `domcontentloaded`, not `networkidle`: Vite keeps an HMR websocket open, so
@@ -126,6 +163,7 @@ try {
     });
     await page.screenshot({ path: vp.screenshot, fullPage: false });
     await page.close();
+    const { consoleErrors, externalErrors } = splitConsoleErrors(errors.console, extensions, args);
 
     viewports[vp.name] = {
       width: vp.width,
@@ -137,7 +175,9 @@ try {
       bodyTextHash: normalizedBodyTextHash(bodyText),
       bodyTextPrefix: bodyTextPrefix(bodyText),
       horizontalOverflow,
-      consoleErrors: errors.consoleErrors,
+      extensions,
+      consoleErrors,
+      externalErrors,
       pageErrors: errors.pageErrors,
       screenshot: vp.screenshot,
     };
@@ -152,7 +192,10 @@ try {
       buildAuthEnabled: buildAuthEnabled(),
     }),
   );
-  const verdict = { url, viewports, brandWarnings, authWarnings, verdictFile: outJson };
+  const externalWarnings = extensionsWarnings(viewports);
+  const verdict = {
+    url, extensionsMode, viewports, brandWarnings, authWarnings, externalWarnings, verdictFile: outJson,
+  };
   if (baselineRequested) {
     const { divergesFromBaseline, reasons } = compareAgainstBaseline(verdict);
     verdict.divergesFromBaseline = divergesFromBaseline;
@@ -161,13 +204,13 @@ try {
 
   writeFileSync(outJson, JSON.stringify(verdict, null, 2));
   console.log(JSON.stringify(verdict, null, 2));
-  for (const w of [...brandWarnings, ...authWarnings]) console.error(w);
+  for (const w of [...brandWarnings, ...authWarnings, ...externalWarnings]) console.error(w);
   // Set the code rather than aborting the process so the `finally` browser
   // teardown always runs (agents typically smoke twice per turn; leaking
   // Chromium accumulates across retries).
   process.exitCode = exitCodeFor(viewports);
 } catch (err) {
-  const failure = { ok: false, url, error: String(err?.message || err) };
+  const failure = { ok: false, url, extensionsMode, error: String(err?.message || err) };
   try {
     writeFileSync(outJson, JSON.stringify(failure, null, 2));
   } catch (writeErr) {

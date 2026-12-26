@@ -9,7 +9,8 @@ import { createSpeedProbe, formatSpeed } from "./speed-probe.ts";
 import { isVideoOnlyItag } from "./ytdlp-auth.ts";
 import { mediaCacheScope } from "./media-cache-owner.ts";
 import { linkAbort } from "./abort-link.ts";
-import { nameForBlob } from "./media-name.ts";
+import type { BuilderRequest } from "./builder-request.ts";
+import { nameForBlob, deliveredItag, deliveredAudioItag, confirmDeliveredFormat, validateExactQuality, validateMediaContainer, type DeliveredFile } from "./media-name.ts";
 import { readBodyToBlob } from "./read-body.ts";
 import {
   hasArchivePostprocess,
@@ -23,6 +24,7 @@ export type BuilderDownloadDeps = {
   makeHeaders?: () => Headers | Promise<Headers>;
   mintPoToken?: (videoId: string) => Promise<string>;
   fetchSameHop?: (opts: {
+    allowHlsFallback?: boolean;
     videoId: string;
     itag: number;
     pot?: string | null;
@@ -52,16 +54,22 @@ function assertMedia(blob: Blob, type: string | null): Blob {
   return blob;
 }
 
+type BuilderMedia = { blob: Blob; itag: number; audioItag?: number; title?: string };
+
 async function fetchServerItag(opts: {
   videoId: string;
   itag: number;
+  exact?: boolean;
+  height?: number | null;
+  fps?: number | null;
+  audioItag?: number;
   cookies?: string;
   pot?: string;
   signal?: AbortSignal;
   onBytes?: (loaded: number, total: number) => void;
   postprocess?: Partial<ArchivePostprocessOptions>;
   audioTrack?: AudioTrackSelection | null;
-}, deps: BuilderDownloadDeps = {}): Promise<Blob> {
+}, deps: BuilderDownloadDeps = {}): Promise<BuilderMedia> {
   const headers = await (deps.makeHeaders ?? defaultHeaders)();
   const postprocess = hasArchivePostprocess(opts.postprocess)
     ? normalizeArchivePostprocess(opts.postprocess)
@@ -72,26 +80,39 @@ async function fetchServerItag(opts: {
     body: JSON.stringify({
       id: opts.videoId,
       itag: opts.itag,
+      exact: opts.exact,
+      audioItag: opts.exact ? opts.audioItag : undefined,
       cookies: opts.cookies || "",
       pot: opts.pot || "",
       postprocess,
       audioTrack: opts.audioTrack ?? undefined,
-    }),
+    } satisfies BuilderRequest),
     signal: opts.signal,
     redirect: "error",
   });
   if (!response.ok) throw await errorFromResponse(response, "Builder");
-  const { blob } = await readBodyToBlob(response, opts.onBytes);
-  return assertMedia(blob, response.headers.get("content-type"));
+  try {
+    opts.signal?.throwIfAborted();
+    const itag = deliveredItag(response.headers, opts.itag, opts.exact);
+    const audioItag = deliveredAudioItag(response.headers, opts.audioItag, opts.exact);
+    validateExactQuality(response.headers, opts);
+    const title = confirmDeliveredFormat(response.headers, opts.itag, itag, opts.audioItag, audioItag);
+    const { blob, total, loaded } = await readBodyToBlob(response, opts.onBytes);
+    if (total > 0 && loaded < total) throw new Error("Download ended early. Try again.");
+    return { blob: await validateMediaContainer(assertMedia(blob, response.headers.get("content-type"))), itag, audioItag, title };
+  } catch (err) {
+    await response.body?.cancel().catch(() => undefined);
+    throw err;
+  }
 }
 
 function raceBlobs(
-  tasks: { run: (signal: AbortSignal) => Promise<Blob> }[],
+  tasks: { run: (signal: AbortSignal) => Promise<BuilderMedia> }[],
   parent?: AbortSignal,
-): Promise<Blob> {
+): Promise<BuilderMedia> {
   const abort = new AbortController();
   const detach = linkAbort(parent, abort);
-  return new Promise<Blob>((resolve, reject) => {
+  return new Promise<BuilderMedia>((resolve, reject) => {
     const errors: string[] = [];
     let open = tasks.length;
     let won = false;
@@ -116,6 +137,11 @@ function raceBlobs(
         },
         (err) => {
           if (abort.signal.aborted && won) return;
+          if (err instanceof Error && err.name === "AbortError") {
+            reject(err);
+            abort.abort();
+            return;
+          }
           errors.push(err instanceof Error ? err.message : "failed");
           open -= 1;
           if (!won && open === 0) reject(new Error(errors.slice(0, 3).join(" · ")));
@@ -128,6 +154,10 @@ function raceBlobs(
 export async function fetchBuilderBlob(opts: {
   videoId: string;
   itag: number;
+  exact?: boolean;
+  height?: number | null;
+  fps?: number | null;
+  audioItag?: number;
   cookies?: string;
   pot?: string;
   signal?: AbortSignal;
@@ -135,9 +165,9 @@ export async function fetchBuilderBlob(opts: {
   onProgress?: (label: string, percent: number) => void;
   postprocess?: Partial<ArchivePostprocessOptions>;
   audioTrack?: AudioTrackSelection | null;
-}, deps: BuilderDownloadDeps = {}): Promise<Blob> {
+}, deps: BuilderDownloadDeps = {}): Promise<BuilderMedia> {
   const server = { run: (signal: AbortSignal) => fetchServerItag({ ...opts, signal }, deps) };
-  if (isVideoOnlyItag(opts.itag) || hasArchivePostprocess(opts.postprocess) || opts.audioTrack) {
+  if (opts.exact || opts.audioItag || isVideoOnlyItag(opts.itag) || hasArchivePostprocess(opts.postprocess) || opts.audioTrack) {
     return server.run(opts.signal ?? new AbortController().signal);
   }
   const fetchSameHopBlob = deps.fetchSameHop ?? (await import("@/lib/bypass")).fetchSameHopBlob;
@@ -147,12 +177,13 @@ export async function fetchBuilderBlob(opts: {
       {
         run: (signal) =>
           fetchSameHopBlob({
+            allowHlsFallback: false,
             videoId: opts.videoId,
             itag: opts.itag,
             pot: opts.pot,
             signal,
             onProgress: (label, percent) => opts.onProgress?.(label, percent),
-          }).then((blob) => assertMedia(blob, blob.type)),
+          }).then(validateMediaContainer).then((blob) => ({ blob: assertMedia(blob, blob.type), itag: opts.itag })),
       },
     ],
     opts.signal,
@@ -172,7 +203,7 @@ export async function downloadViaBuilder(opts: {
   onSteps?: (steps: HybridStep[]) => void;
   postprocess?: Partial<ArchivePostprocessOptions>;
   audioTrack?: AudioTrackSelection | null;
-}, deps: BuilderDownloadDeps = {}): Promise<void> {
+}, deps: BuilderDownloadDeps = {}): Promise<DeliveredFile> {
   const scope = opts.pendingSave?.scope ?? mediaCacheScope();
   scope.signal.throwIfAborted();
   const itag = opts.itag ?? opts.preset?.itag;
@@ -196,9 +227,13 @@ export async function downloadViaBuilder(opts: {
     scope.signal.throwIfAborted();
     const probe = createSpeedProbe();
     let lastEmit = 0;
-    const blob = await fetchBuilderBlob({
+    const { blob, itag: actual, audioItag, title } = await fetchBuilderBlob({
       videoId: opts.videoId,
       itag,
+      exact: opts.preset?.exact,
+      height: opts.preset?.height,
+      fps: opts.preset?.fps,
+      audioItag: opts.preset?.audioItag,
       cookies: opts.cookies,
       pot,
       postprocess: opts.postprocess,
@@ -229,22 +264,25 @@ export async function downloadViaBuilder(opts: {
     }, deps);
     steps[0] = {
       id: "builder",
-      label: opts.preset?.audioItag
-        ? `${opts.preset.height ?? 1080}p hop — video+AAC muxed on this origin`
-        : "Matching hop — player and file share one IP",
+      label: "File ready",
       status: "ok",
-      detail: opts.preset?.audioItag ? "137+aac" : "saved",
+      detail: title || `Format ${actual}`,
     };
     opts.onProgress?.({ label: "Saving file", percent: 100, steps });
     if (opts.signal?.aborted) throw new Error("aborted");
     const name = nameForBlob(opts.filename || `${fileBasename(opts.title || "video")}.mp4`, blob);
+    const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
     const save = deps.save ?? saveMediaBlob;
     await save(blob, name, opts.pendingSave, {
       videoId: opts.videoId,
-      itag,
+      itag: actual,
       scope,
-      cacheVariant: downloadCacheVariant({ postprocess: opts.postprocess, audioTrack: opts.audioTrack }),
+      cacheVariant: downloadCacheVariant({
+        postprocess: opts.postprocess, audioTrack: opts.audioTrack,
+        exact: opts.preset?.exact, audioItag, ext,
+      }),
     }, opts.signal);
+    return { itag: actual, audioItag, ext, title };
   } catch (err) {
     steps[0] = {
       id: "builder",

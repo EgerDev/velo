@@ -50,11 +50,10 @@ async function throttle(email: string): Promise<void> {
   }
 }
 
-/** Whether the login page should offer the sign-in-link option at all. */
-export const signInLinkStatus = createServerFn({ method: "GET" }).handler(async () => {
-  const available = await availability();
+/** Only expose the methods the login page actually supports. */
+export const getLoginMethods = createServerFn({ method: "GET" }).handler(async () => {
   const { federatedAuthConfigured } = await import("@/lib/auth/server");
-  return { federatedAuthConfigured, enabled: available.enabled, restricted: available.allowlist.length > 0 };
+  return { federatedAuthConfigured };
 });
 
 const emailSchema = z

@@ -160,19 +160,44 @@ export function cuesToParagraphs(cues: TranscriptCue[], gapSec = 2.5): Array<{ s
   return paragraphs;
 }
 
+type ExportVideo = {
+  title: string;
+  author: string;
+  id: string;
+  url: string;
+  source?: "local" | "youtube";
+};
+
+// Studio always tags its source. Older Anki callers supplied just the video ID.
+export type TranscriptSource = Required<ExportVideo>;
+type AnkiVideo = Omit<ExportVideo, "url"> & { url?: string };
+
+function isLocal(video: AnkiVideo) {
+  return video.source === "local" || video.url === "" || !/^[\w-]{11}$/.test(video.id);
+}
+
+function timestampUrl(video: AnkiVideo, start: number): string | null {
+  if (isLocal(video)) return null;
+  return `https://youtu.be/${video.id}?t=${Math.floor(start)}`;
+}
+
 /** Export transcript as readable Markdown, grouped by chapters when available. */
 export function cuesToMarkdown(
   cues: TranscriptCue[],
-  video: { id: string; title: string; author: string; url: string },
+  video: ExportVideo,
   chapters: Chapter[] = [],
 ): string {
-  const lines: string[] = [
-    `# ${video.title}`,
-    "",
-    `- **Channel:** ${video.author}`,
-    `- **Source:** ${video.url}`,
-    "",
-  ];
+  const lines = [`# ${video.title}`, ""];
+  if (isLocal(video)) {
+    lines.push(`- **Source:** ${video.author}`, "");
+  } else {
+    lines.push(`- **Channel:** ${video.author}`, `- **Source:** ${video.url}`, "");
+  }
+
+  function timestamp({ start, startFormatted }: { start: number; startFormatted: string }) {
+    const url = timestampUrl(video, start);
+    return url ? `[${startFormatted}](${url})` : startFormatted;
+  }
 
   if (chapters.length > 0) {
     // A chapter boundary partitions ordered cues. Preserve the original
@@ -193,7 +218,7 @@ export function cuesToMarkdown(
         chapterCues = cues.filter((c) => c.start >= ch.start && c.start < nextStart);
       }
       if (!chapterCues.length) continue;
-      lines.push(`## [${ch.startFormatted}](https://youtu.be/${video.id}?t=${Math.floor(ch.start)}) ${ch.title}`, "");
+      lines.push(`## ${timestamp(ch)} ${ch.title}`, "");
       for (const p of cuesToParagraphs(chapterCues)) {
         lines.push(p.text, "");
       }
@@ -202,7 +227,7 @@ export function cuesToMarkdown(
   }
 
   for (const p of cuesToParagraphs(cues)) {
-    lines.push(`**[${p.startFormatted}](https://youtu.be/${video.id}?t=${Math.floor(p.start)})** ${p.text}`, "");
+    lines.push(`**${timestamp(p)}** ${p.text}`, "");
   }
   return lines.join("\n").trim() + "\n";
 }
@@ -644,19 +669,17 @@ export function formatSpeakerTurns(cues: TranscriptCue[]): { cues: TranscriptCue
 }
 
 /** Export transcript cues as Anki-ready tab-separated flashcards (`Front\tBack\tTags`). */
-export function cuesToAnkiTsv(
-  cues: TranscriptCue[],
-  video: { id: string; title: string; author: string },
-): string {
+export function cuesToAnkiTsv(cues: TranscriptCue[], video: AnkiVideo): string {
   const tag = video.author.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "youtube";
   const rows: string[] = [];
   for (const cue of cues) {
     const lines = cue.text.split("\n").map((l) => l.replace(/\t/g, " ").trim()).filter(Boolean);
     if (!lines.length) continue;
     const front = lines[0];
+    const url = timestampUrl(video, cue.start);
     const back = lines.length > 1
-      ? `${lines.slice(1).join(" / ")} (${video.title} @ ${cue.startFormatted} — https://youtu.be/${video.id}?t=${Math.floor(cue.start)})`
-      : `${video.title} — ${video.author} @ ${cue.startFormatted} (https://youtu.be/${video.id}?t=${Math.floor(cue.start)})`;
+      ? `${lines.slice(1).join(" / ")} (${video.title} @ ${cue.startFormatted}${url ? ` — ${url}` : ""})`
+      : `${video.title} — ${video.author} @ ${cue.startFormatted}${url ? ` (${url})` : ""}`;
     rows.push(`${front}\t${back}\tvelo ${tag}`);
   }
   return rows.join("\n") + "\n";
@@ -669,14 +692,21 @@ function escapeHtml(s: string): string {
 /** Export transcript as a clean standalone print-ready HTML document with clickable deep-link timestamps. */
 export function cuesToStandaloneHtml(
   cues: TranscriptCue[],
-  video: { id: string; title: string; author: string; url: string },
+  video: ExportVideo,
 ): string {
   const paras = cuesToParagraphs(cues);
+  const sourceLink = isLocal(video)
+    ? ""
+    : ` · <a href="${escapeHtml(video.url)}">${escapeHtml(video.url)}</a>`;
   const body = paras
-    .map(
-      (p) =>
-        `<p><a class="ts" href="https://youtu.be/${escapeHtml(video.id)}?t=${Math.floor(p.start)}">${escapeHtml(p.startFormatted)}</a> ${escapeHtml(p.text)}</p>`,
-    )
+    .map((p) => {
+      const url = timestampUrl(video, p.start);
+      const label = escapeHtml(p.startFormatted);
+      const timestamp = url
+        ? `<a class="ts" href="${escapeHtml(url)}">${label}</a>`
+        : `<span class="ts">${label}</span>`;
+      return `<p>${timestamp} ${escapeHtml(p.text)}</p>`;
+    })
     .join("\n    ");
   return `<!doctype html>
 <html lang="en">
@@ -693,7 +723,7 @@ export function cuesToStandaloneHtml(
 </head>
 <body>
   <h1>${escapeHtml(video.title)}</h1>
-  <div class="meta">${escapeHtml(video.author)} · <a href="${escapeHtml(video.url)}">${escapeHtml(video.url)}</a></div>
+  <div class="meta">${escapeHtml(video.author)}${sourceLink}</div>
   <main>
     ${body}
   </main>
@@ -997,6 +1027,13 @@ export function redactTranscriptCues(
     return text === cue.text ? cue : { ...cue, text };
   });
   return { cues: next, redactionCount };
+}
+
+/** Redact the source tracks before alignment. Timing edits can expose new overlaps later. */
+export function redactTranscriptTracks(base: TranscriptCue[], secondary: TranscriptCue[], options: RedactOptions) {
+  const primary = redactTranscriptCues(base, options);
+  const translation = redactTranscriptCues(secondary, options);
+  return { primary, translation, total: primary.redactionCount + translation.redactionCount };
 }
 
 export type TranscriptEntities = {

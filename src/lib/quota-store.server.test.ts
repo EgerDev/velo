@@ -3,8 +3,9 @@ import { readFile } from "node:fs/promises";
 import { beforeEach, test } from "node:test";
 import { freshTestDatabase } from "../../scripts/pglite-test-db.mjs";
 import type { QueryResultRow } from "pg";
-import { GUEST_PLAN, IP_PLAN } from "./guest-limit.server.ts";
-import type { QuotaPlan } from "./quota-math.ts";
+import { GUEST_PLAN, IP_PLAN, META_PLAN } from "./guest-limit.server.ts";
+import type { ProxyDatabase } from "./user-proxy-repository-db.server.ts";
+import type { QuotaPlan, Spend } from "./quota-math.ts";
 import { refundTokensShared, sweepQuotaRows, takeTokensShared } from "./quota-store.server.ts";
 
 beforeEach(() => {
@@ -159,136 +160,84 @@ test("a backwards clock step does not refill a drained bucket (durable)", async 
   assert.equal((await takeTokensShared(key, GUEST_PLAN, 1, now + 1000, database)).ok, false);
 });
 
-// ── PG16 race model ─────────────────────────────────────────────────────────
-// Minimal model of the PostgreSQL 16 behaviors the shared store relies on,
-// driven by two genuinely interleaved connections:
-//   - `select … for update` locks EXISTING rows only (a missing row cannot be
-//     locked, so both connections can pass through that window);
-//   - the unique index makes a bare INSERT of an existing key fail (23505);
-//   - `insert … on conflict (key) do update` resolves the clash by updating.
-type Row = { tokens: number; updatedAt: number; spends: Array<{ at: number; cost: number }> };
+test("50 metadata debits use two statements each and persist every spend once", async () => {
+  const db = await fixture();
+  let statements = 0;
+  const measured: ProxyDatabase = {
+    query: async () => { throw new Error("expected a transaction"); },
+    transaction: (run) => db.transaction((tx) => run({
+      query: async <Row extends QueryResultRow>(text: string, params: readonly unknown[] = []) => {
+        statements++;
+        const { rows } = await tx.query<Row>(text, [...params]);
+        return { rows };
+      },
+    })),
+  };
+  const ids = [];
+  for (let i = 0; i < 50; i++) {
+    const result = await takeTokensShared("meta:count", META_PLAN, 1, 1_800_007_300_000, measured);
+    assert.equal(result.ok, true);
+    ids.push(result.spendId);
+  }
+  assert.equal(statements, 100);
+  assert.equal(new Set(ids).size, 50);
+  const { rows } = await db.query<{ spends: Spend[] }>("select spends from velo_quota_state where key = 'meta:count'");
+  assert.deepEqual(rows[0].spends.map((spend) => spend.id), ids);
+});
 
-function makePg16Fixture() {
+// Model two PG connections. An upsert on the same key waits until the
+// previous transaction commits, and RETURNING sees the committed row.
+test("two interleaved connections cold-start one key without losing a charge", async () => {
+  type Row = { tokens: number; updated_at: Date; spends: Spend[] };
   const rows = new Map<string, Row>();
-  const lockChains = new Map<string, Promise<void>>();
-  const held = new Map<symbol, Array<string>>();
-  // Test-controlled hold: the FIRST absent-row `select … for update` parks
-  // here so the other connection can run to completion before it resumes —
-  // the exact interleaving window Postgres leaves open, and the one the
-  // original implementation lost (bare insert → 23505 → HTTP 500).
-  let hold: { promise: Promise<void>; release: () => void; armed: boolean } | null = null;
-
-  function acquire(key: string, tx: symbol): Promise<void> {
-    const chain = lockChains.get(key) ?? Promise.resolve();
-    const next = chain.then(() => undefined);
-    lockChains.set(key, next);
-    held.get(tx)!.push(key);
-    return next;
-  }
-
-  function release(tx: symbol): void {
-    const keys = held.get(tx) ?? [];
-    held.delete(tx);
-    for (const key of keys) {
-      const chain = lockChains.get(key);
-      // Rebuild the chain without this holder is unnecessary: each holder
-      // appended a `.then` segment when it acquired, so the chain simply
-      // resolves for whoever appended after it.
-      void chain;
-    }
-    lockChains.delete("");
-  }
-
-  const database = {
-    async query<Row extends QueryResultRow>(): Promise<{ rows: readonly Row[] }> {
-      return { rows: [] as Row[] };
-    },
-    transaction<Result>(run: (client: { query: <Row extends QueryResultRow>(text: string, params?: readonly unknown[]) => Promise<{ rows: readonly Row[] }> }) => Promise<Result>): Promise<Result> {
-      const tx = Symbol("tx");
-      held.set(tx, []);
-      const client = {
-        async query<Row extends QueryResultRow>(text: string, params: readonly unknown[] = []): Promise<{ rows: readonly Row[] }> {
-          if (text.startsWith("select") && text.includes("for update")) {
+  let lock = Promise.resolve();
+  const database: ProxyDatabase = {
+    query: async () => { throw new Error("expected a transaction"); },
+    async transaction(run) {
+      let release: (() => void) | undefined;
+      try {
+        return await run({
+          async query<Result extends QueryResultRow>(text: string, params: readonly unknown[] = []) {
             const key = String(params[0]);
-            await acquire(key, tx);
-            const row = rows.get(key);
-            if (!row) {
-              // Absent rows cannot be locked under PG16 — park once so the
-              // other connection observes the same window and races ahead.
-              if (!hold) {
-                let releaseFn!: () => void;
-                if (!hold) {
-                  const promise = new Promise<void>((resolve) => {
-                    releaseFn = resolve;
-                  });
-                  setTimeout(releaseFn, 10_000); // never wedge the suite
-                  hold = { promise, release: releaseFn, armed: true };
-                }
+            if (text.startsWith("insert")) {
+              assert.match(text, /on conflict \(key\) do update/);
+              assert.match(text, /returning tokens, updated_at, spends/);
+              const previous = lock;
+              lock = new Promise<void>((resolve) => { release = resolve; });
+              await previous;
+              if (!rows.has(key)) {
+                rows.set(key, {
+                  tokens: Number(params[2]),
+                  updated_at: params[3] as Date,
+                  spends: JSON.parse(String(params[4])),
+                });
               }
-              await hold.promise;
+              return { rows: [structuredClone(rows.get(key))] as unknown as Result[] };
             }
-            const snapshot = row ? [{ tokens: row.tokens, updated_at: new Date(row.updatedAt), spends: structuredClone(row.spends) }] : [];
-            return { rows: snapshot as unknown as Row[] };
-          }
-          if (text.startsWith("insert")) {
-            const key = String(params[0]);
-            const onConflict = text.includes("on conflict (key)");
-            if (rows.has(key) && !onConflict) {
-              const failure = new Error('duplicate key value violates unique constraint "velo_quota_state_pkey"') as Error & { code: string };
-              failure.code = "23505";
-              throw failure;
-            }
-            if (!rows.has(key)) {
-              rows.set(key, {
-                tokens: Number(params[2]),
-                updatedAt: new Date(params[3] as unknown as Date).getTime(),
-                spends: JSON.parse(String(params[4])),
-              });
-            }
-            return { rows: [] as unknown as Row[] };
-          }
-          if (text.startsWith("update")) {
-            const key = String(params[0]);
-            const row = rows.get(key);
-            if (row) {
-              row.tokens = Number(params[1]);
-              row.updatedAt = new Date(params[2] as unknown as Date).getTime();
-              row.spends = JSON.parse(String(params[3]));
-            }
-            return { rows: [] as unknown as Row[] };
-          }
-          if (text.startsWith("delete")) return { rows: [] as unknown as Row[] };
-          throw new Error(`fixture: unhandled sql: ${text.slice(0, 40)}`);
-        },
-      };
-      return run(client).finally(() => release(tx));
+            assert.ok(release, "update must hold the upsert lock");
+            assert.match(text, /^update velo_quota_state/);
+            rows.set(key, {
+              tokens: Number(params[1]),
+              updated_at: params[2] as Date,
+              spends: JSON.parse(String(params[3])),
+            });
+            return { rows: [] };
+          },
+        });
+      } finally {
+        release?.();
+      }
     },
   };
-  return {
-    database,
-    releaseHold: () => hold?.release(),
-    rows,
-  };
-}
-
-test("two interleaved connections cold-start one key without insert-conflict 500s (PG16 semantics)", async () => {
-  const fixture = makePg16Fixture();
-  const pending = Promise.all([
-    takeTokensShared("guest:cold", GUEST, 1, 1_800_000_500_000, fixture.database),
-    takeTokensShared("guest:cold", GUEST, 1, 1_800_000_500_001, fixture.database),
+  const [a, b] = await Promise.all([
+    takeTokensShared("guest:cold", GUEST, 1, 1_800_007_300_000, database),
+    takeTokensShared("guest:cold", GUEST, 1, 1_800_007_300_000, database),
   ]);
-  // The first connection parked on the absent-row window; the second one has
-  // now run to completion. Let both resume and settle.
-  await new Promise((r) => setTimeout(r, 50));
-  fixture.releaseHold();
-  const [a, b] = await pending;
   assert.equal(a.ok, true);
   assert.equal(b.ok, true);
-  const row = fixture.rows.get("guest:cold");
-  // Exactly two charges; the ~1ms between the two takes contributes a tiny
-  // real refill fraction (same math as production), so compare with it.
-  assert.ok(Math.abs((row?.tokens ?? 0) - (GUEST.capacity - 2)) < 0.001, `both takes charge exactly once (tokens=${row?.tokens})`);
-  assert.equal(row?.spends.length, 2);
+  const row = rows.get("guest:cold");
+  assert.equal(row?.tokens, GUEST.capacity - 2);
+  assert.deepEqual(row?.spends.map((spend) => spend.id), [a.spendId, b.spendId]);
 });
 
 test("the shared proxy/quota pool drains idle-client errors instead of crashing the worker", async () => {

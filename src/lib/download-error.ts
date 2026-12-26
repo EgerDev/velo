@@ -8,6 +8,8 @@ export type DownloadErrorCode =
   | "cookies"
   | "private"
   | "network"
+  | "archive"
+  | "destination"
   | "reload"
   | "unknown";
 
@@ -87,6 +89,7 @@ export function classifyDownloadError(
     );
   }
 
+  if (bodyCode === "archive") return as("archive");
   if (bodyCode === "rate") return as("rate");
   if (bodyCode === "queue" || bodyCode === "busy") return as("queue");
   if (
@@ -214,6 +217,10 @@ export function downloadHint(code: DownloadErrorCode, guest = false, retryAfterS
       return "The extractor found metadata but no bytes. Retry, or pick a lower quality.";
     case "network":
       return "A CORS relay dropped. Wait a few seconds, then Save once.";
+    case "archive":
+      return "Try again later or turn off chapter splitting.";
+    case "destination":
+      return "Choose a writable folder with enough free space.";
     case "reload":
       return "Reloading fetches the latest app files; your history is kept.";
     default:
@@ -223,5 +230,5 @@ export function downloadHint(code: DownloadErrorCode, guest = false, retryAfterS
 
 export function shouldEscalateSave(err: unknown): boolean {
   const code = classifyDownloadError(err).code;
-  return code !== "rate" && code !== "queue" && code !== "reload";
+  return code !== "archive" && code !== "destination" && code !== "rate" && code !== "queue" && code !== "reload";
 }

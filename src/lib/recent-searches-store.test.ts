@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { useRecentSearchesStore } from "./recent-searches-store.ts";
+import { hydrateRecentSearches, useRecentSearchesStore, writeRecentSearches } from "./recent-searches-store.ts";
 
 test("recent searches store records natural queries, skips raw URLs, deduplicates, and clears", () => {
   useRecentSearchesStore.getState().clear();
@@ -17,4 +17,18 @@ test("recent searches store records natural queries, skips raw URLs, deduplicate
 
   useRecentSearchesStore.getState().clear();
   assert.deepEqual(useRecentSearchesStore.getState().items, []);
+});
+
+test("returning searches are read after hydration while the server snapshot stays empty", () => {
+  const before = useRecentSearchesStore.getState().items;
+  try {
+    writeRecentSearches(["Returning"]);
+    assert.deepEqual(useRecentSearchesStore.getInitialState().items, []);
+    hydrateRecentSearches();
+    assert.deepEqual(useRecentSearchesStore.getState().items, ["Returning"]);
+    assert.deepEqual(useRecentSearchesStore.getInitialState().items, []);
+  } finally {
+    writeRecentSearches(before);
+    hydrateRecentSearches();
+  }
 });

@@ -1,20 +1,23 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { ViewMode } from "@/lib/view-mode";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { MODE_TABS, type ViewMode } from "@/lib/view-mode";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
+import { LazyCookieImport } from "@/components/cookie-import-loader";
 import { HomeLayout } from "@/components/home-layout";
-import { HomeModes } from "@/components/home-modes";
+import { HomeModes, HomeTools } from "@/components/home-modes";
 import { HomeSingle, type FallbackPrompt } from "@/components/home-single";
 import { parseVideoId, pickBestPreset, type ResolvedVideo, type VideoPreset } from "@/lib/youtube";
-import { type DownloadProgress, type OfferedFile } from "@/lib/download-client";
+import { type DownloadProgress } from "@/lib/download-client";
 import { accountOwnerId, useHistoryHydrated, useHistoryStore, type HistoryItem } from "@/lib/history-store";
 import { useAccountScope } from "@/lib/use-account-scope";
-import { MODE_TABS } from "@/components/mode-tabs";
 import { anyBehind } from "@/lib/tool-versions";
 import { useToolsBadge } from "@/lib/use-tools-badge";
 import { useKeyboardShortcuts } from "@/lib/use-keyboard-shortcuts";
 import { mapExtensionPreset, readDraftUrl, useDraftUrl, writeDraftUrl, type ResultsView } from "@/lib/home-draft";
-import { lookupVideo, redownloadHistoryItem, runHomeDownload } from "@/lib/home-actions";
+import { type HomeSave, isCommitting, lookupVideo, redownloadHistoryItem, runHomeDownload, watchFromVideo } from "@/lib/home-actions";
+import { parseTimestampParam, parseUrlTimestamp } from "@/lib/url-tools";
+import { useEffectAction } from "@/lib/use-effect-action";
+import { toast } from "@/lib/lazy-toast";
 import { deepLinkFromSearchParams } from "@/lib/share-target";
 import {
   archiveOptionsForPresetKind,
@@ -29,8 +32,32 @@ export const Route = createFileRoute("/")({ component: Home });
 
 function Home() {
   const { user, isPending } = useCurrentUserState();
-  const signedIn = Boolean(user);
   useAccountScope(user?.id, isPending);
+  const opened = useRef(false);
+  const [sessionReveal, setSessionReveal] = useState(0);
+  const hydratedOwner = useHistoryStore((s) => s.ownerId);
+  const owner = isPending ? "pending" : accountOwnerId(user?.id);
+  // Remount all personal panels and their local state on owner changes. Only
+  // the first resolved session may consume the original navigation.
+  return (
+    <div className="min-h-dvh pb-[env(safe-area-inset-bottom)]">
+      <HomeWorkspace key={owner} owner={owner} signedIn={Boolean(user)}
+        isPending={isPending || hydratedOwner !== owner} opened={opened}
+        revealSession={() => setSessionReveal((n) => n + 1)} />
+      <div id="session" className="mx-auto max-w-3xl scroll-mt-24 px-4 pb-20 sm:px-6">
+        <LazyCookieImport revealSignal={sessionReveal} />
+      </div>
+    </div>
+  );
+}
+
+function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
+  owner: string;
+  signedIn: boolean;
+  isPending: boolean;
+  opened: { current: boolean };
+  revealSession: () => void;
+}) {
   const [video, setVideo] = useState<ResolvedVideo | null>(null);
   const [results, setResults] = useState<ResultsView | null>(null);
   const [presetId, setPresetId] = useState<string | null>(null);
@@ -40,65 +67,118 @@ function Home() {
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
-  const [offer, setOffer] = useState<OfferedFile[] | null>(null);
+  const [clipStart, setClipStart] = useState<number | null>(null);
+  const deferredSingle = useRef<{ url: string; params: URLSearchParams } | null>(null);
+  const watchRequests = useRef(new Map<string, AbortController>());
   const [viewMode, setViewMode] = useState<ViewMode>("single");
   const { toolsBehind, setToolsBehind } = useToolsBadge(signedIn);
   const modeTabs = signedIn ? MODE_TABS : MODE_TABS.filter((tab) => tab.mode !== "tools");
   const activeMode: ViewMode = viewMode === "tools" && !signedIn ? "single" : viewMode;
-  const [sessionReveal, setSessionReveal] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [batchIds, setBatchIds] = useState<string[]>([]);
-  const wantedPresetRef = useRef<string | null>(null);
-  const autoDownloadRef = useRef(false);
+  const [batches, setBatches] = useState<Array<{ id: number; ids: string[] }>>([]);
+  const nextBatchId = useRef(0);
+  const batch = batches[0];
+
+  function enqueue(ids: string[]) {
+    const request = { id: ++nextBatchId.current, ids };
+    setBatches((pending) => [...pending, request]);
+  }
+
+  function onEnqueued(id: number, accepted: number) {
+    if (!mounted.current || batch?.id !== id) return;
+    setBatches((pending) => pending.filter((request) => request.id !== id));
+    toast.info(`Added ${accepted} of ${batch.ids.length} to the queue.`);
+  }
+  const initialNavigation = useRef(!opened.current);
+  const autoTarget = useRef<ResolvedVideo | null>(null);
+  const modeRef = useRef<ViewMode>("single");
   const preferredLangRef = useRef<string | null>(null);
   const requestRef = useRef(0);
-  const abortRef = useRef<AbortController | null>(null);
+  const abortRef = useRef<HomeSave | null>(null);
+  const mounted = useRef(false);
   const urlRef = useRef("");
   const statusRef = useRef(status);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   statusRef.current = status;
 
-  useEffect(() => {
-    if (typeof window !== "undefined") {
+  useLayoutEffect(() => {
+    const requests = requestRef;
+    const watches = watchRequests.current;
+    mounted.current = true;
+    useDraftUrl.setState({ url: "" });
+    return () => {
+      mounted.current = false;
+      ++requests.current;
+      autoTarget.current = null;
+      const previous = abortRef.current;
+      abortRef.current = null;
+      previous?.abort();
+      for (const request of watches.values()) request.abort();
+      watches.clear();
+    };
+  }, []);
+
+  function switchMode(mode: ViewMode) {
+    if (mode === "single" && deferredSingle.current) {
+      // Transcript Studio owns its initial lookup. Only resolve Single if opened.
+      const { url, params } = deferredSingle.current;
+      deferredSingle.current = null;
+      void lookup(url, params);
+    }
+    modeRef.current = mode;
+    if (mode !== "single") autoTarget.current = null;
+    setViewMode(mode);
+  }
+
+  const openWorkspace = useEffectAction(() => {
+    if (initialNavigation.current) {
+      const firstOpen = !opened.current;
+      opened.current = true;
       const params = new URLSearchParams(window.location.search);
       const tab = params.get("tab");
       const batchParam = params.get("batch");
       if (tab === "bulk" || tab === "transcript" || tab === "watch" || tab === "tools") {
-        setViewMode(tab);
+        switchMode(tab);
       } else if (batchParam) {
-        setViewMode("bulk");
+        switchMode("bulk");
       }
-      if (batchParam) {
+      if (firstOpen && batchParam) {
         const ids = batchParam
           .split(",")
           .map((part) => parseVideoId(part.trim()))
           .filter((id): id is string => Boolean(id));
-        if (ids.length) setBatchIds(ids);
+        if (ids.length) enqueue(ids);
       }
       if (params.get("cookie_sync") === "1") {
-        setSessionReveal((n) => n + 1);
+        revealSession();
       }
-      const presetParam = params.get("preset") || (params.get("tab") === "audio" ? "audio" : null);
-      if (presetParam) wantedPresetRef.current = mapExtensionPreset(presetParam);
-      if (params.get("lang")) preferredLangRef.current = params.get("lang");
-      if (params.get("auto") === "1") autoDownloadRef.current = true;
-
       const deepLink = deepLinkFromSearchParams(params);
-      if (deepLink && !urlRef.current) {
-        updateUrl(deepLink);
-        void lookup(deepLink);
+      if (deepLink) {
+        if (tab === "transcript") {
+          updateUrl(deepLink);
+          preferredLangRef.current = params.get("lang");
+          // A later manual switch can recover format and timing, never an automatic save.
+          params.delete("auto");
+          deferredSingle.current = { url: deepLink, params };
+        } else {
+          void lookup(deepLink, params);
+        }
         return;
       }
     }
-    const saved = readDraftUrl();
-    if (saved && !urlRef.current) updateUrl(saved);
-    return () => abortRef.current?.abort();
-  }, []);
+    const saved = readDraftUrl(owner);
+    if (saved) updateUrl(saved);
+  });
+
+  useEffect(() => {
+    if (!isPending) openWorkspace();
+  }, [owner, isPending, openWorkspace]);
 
   function updateUrl(next: string) {
+    if (!mounted.current || isPending) return;
     urlRef.current = next;
     useDraftUrl.setState({ url: next });
-    writeDraftUrl(next);
+    writeDraftUrl(next, owner);
   }
 
   const hydrated = useHistoryHydrated();
@@ -126,11 +206,33 @@ function Home() {
     );
   }, [audioTracks, audioTrackKey]);
 
+  const startAutoDownload = useEffectAction(runDownload);
   useEffect(() => {
-    if (!autoDownloadRef.current || !video || !selected || downloading) return;
-    autoDownloadRef.current = false;
-    void runDownload(video, selected);
-  }, [video, selected, downloading]);
+    if (!autoTarget.current) return;
+    const target = autoTarget.current;
+    autoTarget.current = null;
+    if (target === video && selected && !downloading && !isPending && modeRef.current === "single") {
+      startAutoDownload(target, selected);
+    }
+  }, [video, selected, downloading, isPending, startAutoDownload]);
+
+  function clearLookup() {
+    ++requestRef.current;
+    deferredSingle.current = null;
+    autoTarget.current = null;
+    preferredLangRef.current = null;
+    setStatus("idle");
+    setFallbackPrompt(null);
+  }
+
+  function cancelSave() {
+    const run = abortRef.current;
+    if (!run || isCommitting(run)) return;
+    abortRef.current = null;
+    run.abort();
+    setProgress({ label: "Save cancelled", percent: 0, terminal: "cancelled" });
+    setDownloading(false);
+  }
 
   useKeyboardShortcuts({
     onFocusSearch: () => {
@@ -138,17 +240,28 @@ function Home() {
       searchInputRef.current?.select();
     },
     onDownload: () => {
-      if (video && selected && !downloading) {
-        void runDownload(video, selected);
+      if (modeRef.current !== "single" || activeMode !== "single" || isPending || shortcutsOpen ||
+          status !== "idle" || downloading || abortRef.current || !video || !selected) return;
+      // The panel may still be loading or showing a different subtab.
+      const button = document.querySelector<HTMLButtonElement>("[data-primary-save]");
+      if (button?.getClientRects().length && !button.disabled) button.click();
+    },
+    onSelectTab: (tab) => {
+      if (modeRef.current !== "single" || activeMode !== "single" || isPending || !video || shortcutsOpen) return;
+      const button = document.querySelector<HTMLButtonElement>(`[data-video-tab="${tab}"]`);
+      if (button?.getClientRects().length) {
+        button.click();
+        button.focus();
       }
     },
-    onSwitchMode: (mode) => setViewMode(mode),
+    onSwitchMode: switchMode,
     onToggleHelp: () => setShortcutsOpen((open) => !open),
     onClear: () => {
       if (shortcutsOpen) {
         setShortcutsOpen(false);
         return;
       }
+      clearLookup();
       if (video || results) {
         setVideo(null);
         setResults(null);
@@ -160,8 +273,9 @@ function Home() {
     },
   });
 
-  function applyVideo(result: ResolvedVideo, preferredItag?: number) {
+  function applyVideo(result: ResolvedVideo, preferredItag?: number, wanted?: string | null, start: number | null = null) {
     setVideo(result);
+    setClipStart(start);
     const prefs = usePreferencesStore.getState();
     const baseArchive = defaultArchivePostprocessOptions(result.captions);
     setArchiveOptions({
@@ -172,7 +286,6 @@ function Home() {
       removeSponsorblock: prefs.defaultRemoveSponsorblock || baseArchive.removeSponsorblock,
     });
     setAudioTrackKey(null);
-    const wanted = wantedPresetRef.current;
     const preferred =
       (preferredItag != null
         ? result.presets.find((p) => p.itag === preferredItag) ??
@@ -183,11 +296,17 @@ function Home() {
       pickSmartPreset(result.presets, prefs) ??
       pickBestPreset(result.presets);
     setPresetId(preferred?.id ?? null);
-    setOffer(null);
     setProgress(null);
   }
 
-  async function lookup(raw?: string) {
+  async function lookup(raw?: string, navigation?: URLSearchParams) {
+    if (!mounted.current || isPending) return;
+    clearLookup();
+    const input = (raw ?? urlRef.current).trim();
+    const requestedId = parseVideoId(input);
+    const start = parseUrlTimestamp(input) ?? parseTimestampParam(navigation?.get("t") ?? navigation?.get("start"));
+    const wanted = navigation?.get("preset") || (navigation?.get("tab") === "audio" ? "audio" : null);
+    preferredLangRef.current = navigation?.get("lang") ?? null;
     await lookupVideo({
       raw,
       signedIn,
@@ -197,17 +316,22 @@ function Home() {
       video,
       results,
       updateUrl,
-      applyVideo,
+      applyVideo: (result) => {
+        const matched = requestedId === result.id && urlRef.current === input;
+        if (matched && navigation?.get("auto") === "1" && modeRef.current === "single") {
+          autoTarget.current = result;
+        }
+        applyVideo(result, undefined, matched && wanted ? mapExtensionPreset(wanted) : null, matched ? start : null);
+      },
       setStatus,
       setError,
-      setOffer,
       setResults,
       setVideo,
     });
   }
 
   const [fallbackPrompt, setFallbackPrompt] = useState<FallbackPrompt | null>(null);
-  const visibleFallback = !isPending && fallbackPrompt?.scope.owner === accountOwnerId(user?.id)
+  const visibleFallback = !isPending && fallbackPrompt?.scope.owner === owner
     && !fallbackPrompt.scope.signal.aborted ? fallbackPrompt : null;
 
   async function runDownload(
@@ -238,14 +362,32 @@ function Home() {
     });
   }
 
-  async function openHistory(item: HistoryItem) {
-    updateUrl(item.url);
-    await lookup(item.url);
+  function openSingle(url: string) {
+    deferredSingle.current = null;
+    switchMode("single");
+    void lookup(url);
+  }
+
+  async function watchChannel(url: string, author?: string) {
+    if (isPending || !mounted.current) return;
+    if (watchRequests.current.has(url)) return;
+    const request = new AbortController();
+    watchRequests.current.set(url, request);
+    try {
+      await watchFromVideo(url, author, signedIn, request.signal);
+    } catch (err) {
+      if (!request.signal.aborted) toast.error(err instanceof Error ? err.message : "Couldn’t watch this channel.");
+    } finally {
+      watchRequests.current.delete(url);
+    }
   }
 
   async function redownloadHistory(item: HistoryItem) {
+    if (isPending) return;
+    clearLookup();
     await redownloadHistoryItem({
       item,
+      requestRef,
       signedIn,
       abortRef,
       updateUrl,
@@ -257,20 +399,22 @@ function Home() {
   }
 
   const reviewSession = () => {
-    setSessionReveal((value) => value + 1);
+    revealSession();
     document.getElementById("session")?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
 
   const queueIdsIntoBulk = (videoIds: string[]) => {
+    if (!mounted.current || isPending) return;
     const clean = videoIds.filter(Boolean);
     if (!clean.length) return;
-    setBatchIds(clean);
-    setViewMode("bulk");
+    enqueue(clean);
+    switchMode("bulk");
   };
 
   const openInTranscript = (videoUrl: string) => {
+    clearLookup();
     updateUrl(videoUrl);
-    setViewMode("transcript");
+    switchMode("transcript");
   };
 
   return (
@@ -282,38 +426,47 @@ function Home() {
       activeMode={activeMode}
       modeTabs={modeTabs}
       toolsBehind={toolsBehind}
-      sessionReveal={sessionReveal}
       shortcutsOpen={shortcutsOpen}
       onOpenShortcuts={() => setShortcutsOpen(true)}
       onCloseShortcuts={() => setShortcutsOpen(false)}
       searchInputRef={searchInputRef}
-      onOpenHistory={(item) => void openHistory(item)}
+      onOpenHistory={(item) => openSingle(item.url)}
       onRedownloadHistory={(item) => void redownloadHistory(item)}
       onQueueIds={queueIdsIntoBulk}
-      onDropSingleUrl={(droppedUrl) => {
-        updateUrl(droppedUrl);
-        setViewMode("single");
-        void lookup(droppedUrl);
-      }}
-      onMode={setViewMode}
+      onDropSingleUrl={openSingle}
+      onMode={switchMode}
       onReviewSession={reviewSession}
+      onCancelSave={cancelSave}
     >
-      {activeMode !== "single" ? (
+      {signedIn && !isPending ? (
+        <HomeTools
+          visible={activeMode === "tools"}
+          owner={owner}
+          onStatus={(check) => setToolsBehind(anyBehind(check.rows))}
+        />
+      ) : null}
+      {isPending ? (
+        <div className="panel mt-8 h-20 animate-pulse" role="status" aria-label="Loading workspace" />
+      ) : activeMode === "tools" ? null : activeMode !== "single" ? (
         <HomeModes
           mode={activeMode}
           url={useDraftUrl.getState().url}
           preferredLang={preferredLangRef.current}
-          batchIds={batchIds}
+          batch={batch}
+          onEnqueued={onEnqueued}
           signedIn={signedIn}
           accountScopeReady={!isPending}
-          expectedOwnerId={accountOwnerId(user?.id)}
-          onOpenVideo={(singleUrl) => {
-            updateUrl(singleUrl);
-            setViewMode("single");
-            void lookup(singleUrl);
+          expectedOwnerId={owner}
+          onOpenVideo={(url) => {
+            const deferred = deferredSingle.current;
+            const id = parseVideoId(url);
+            if (activeMode === "transcript" && id && deferred && parseVideoId(deferred.url) === id) {
+              switchMode("single");
+            } else {
+              openSingle(url);
+            }
           }}
           onQueueIds={queueIdsIntoBulk}
-          onToolsStatus={(check) => setToolsBehind(anyBehind(check.rows))}
         />
       ) : (
         <HomeSingle
@@ -327,7 +480,8 @@ function Home() {
           selected={selected}
           downloading={downloading}
           progress={progress}
-          offer={offer}
+          initialClipStart={clipStart}
+          onWatchChannel={watchChannel}
           results={results}
           fallbackPrompt={visibleFallback}
           archiveOptions={archiveOptions}
@@ -335,23 +489,25 @@ function Home() {
           audioTracks={audioTracks}
           audioTrackKey={audioTrackKey ?? selectedAudioTrack?.key ?? null}
           onAudioTrackKey={setAudioTrackKey}
-          onUrl={updateUrl}
+          onUrl={(next) => {
+            if (next !== urlRef.current) clearLookup();
+            updateUrl(next);
+          }}
           onLookup={(raw) => void lookup(raw)}
           onClearError={() => {
             setError(null);
             setStatus("idle");
             updateUrl("");
           }}
-          onDownload={(target, preset, usedFallback, postprocess) =>
-            void runDownload(target, preset, usedFallback, undefined, undefined, postprocess)}
+          onDownload={(target, preset, usedFallback, postprocess, track) =>
+            void runDownload(target, preset, usedFallback, undefined, undefined, postprocess, track)}
           onDownloadClip={(target, preset, range) => void runDownload(target, preset, false, undefined, range)}
           onSelectPreset={setPresetId}
           onResetVideo={() => {
+            clearLookup();
             setVideo(null);
-            setOffer(null);
             setProgress(null);
           }}
-          onCloseOffer={() => setOffer(null)}
           onFallback={setFallbackPrompt}
           onQueueIds={queueIdsIntoBulk}
           onOpenTranscript={openInTranscript}

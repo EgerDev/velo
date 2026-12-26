@@ -4,7 +4,8 @@ import { mintPoToken, resolvePlayback } from "@/lib/resolve-video";
 import { isBuilderPreview, isSandboxHost } from "@/lib/builder-env";
 import { saveMediaBlob, type PendingSave } from "@/lib/builder-save";
 import { mediaCacheScope } from "@/lib/media-cache-owner";
-import { nameForBlob } from "@/lib/media-name";
+import { downloadCacheVariant } from "@/lib/download-variant";
+import { nameForBlob, validateMediaContainer, type DeliveredFile } from "@/lib/media-name";
 import { isAudioItag, isVideoOnlyItag } from "@/lib/ytdlp-auth";
 import { linkAbort } from "@/lib/abort-link";
 import { isImaUrl } from "@/lib/ima";
@@ -159,6 +160,7 @@ export async function hybridFetchBlob(opts: {
   videoId: string;
   itag: number;
   audioItag?: number;
+  expectedMuxAudio?: number;
   fallbackUrl?: string;
   cookies?: string;
   signal?: AbortSignal;
@@ -209,6 +211,7 @@ export async function hybridFetchBlob(opts: {
       run: async (signal) => {
         const { fetchSameHopBlob } = await import("@/lib/bypass");
         return fetchSameHopBlob({
+          allowHlsFallback: false,
           videoId,
           itag,
           pot,
@@ -221,7 +224,7 @@ export async function hybridFetchBlob(opts: {
     patchStep(steps, "bypass", { status: "skip", detail: "video-only — yt-dlp muxes audio" }, onSteps);
   }
   if (!muxLeg) {
-    attempts.push({ id: "ytdlp", run: (signal) => ytdlpBlob(videoId, itag, cookies, pot, signal) });
+    attempts.push({ id: "ytdlp", run: (signal) => ytdlpBlob(videoId, itag, cookies, pot, signal, opts.expectedMuxAudio) });
   } else {
     patchStep(steps, "ytdlp", { status: "skip", detail: "caller muxes — exact itag, not 137+140/18" }, onSteps);
   }
@@ -254,13 +257,14 @@ export async function hybridFetchBlob(opts: {
   } else {
     patchStep(steps, "relay", { status: "skip", detail: "skipped in Grok preview — CDN links navigate the iframe" }, onSteps);
   }
-  return raceFirstBlob(steps, onSteps, attempts, signal);
+  return raceFirstBlob(steps, onSteps, attempts, signal).then(validateMediaContainer);
 }
 
 export async function downloadViaHybrid(opts: {
   videoId: string;
   itag: number;
   audioItag?: number;
+  expectedMuxAudio?: number;
   filename: string;
   fallbackUrl?: string;
   cookies?: string;
@@ -268,13 +272,18 @@ export async function downloadViaHybrid(opts: {
   pendingSave?: PendingSave;
   onProgress?: (label: string, percent: number) => void;
   onSteps?: StepHandler;
-}): Promise<void> {
+}): Promise<DeliveredFile> {
   const scope = opts.pendingSave?.scope ?? mediaCacheScope();
   scope.signal.throwIfAborted();
   const blob = await hybridFetchBlob(opts);
   if (opts.signal?.aborted) throw new Error("aborted");
   opts.onProgress?.("Saving file", 100);
-  await saveMediaBlob(blob, nameForBlob(opts.filename, blob), opts.pendingSave, { videoId: opts.videoId, itag: opts.itag, scope }, opts.signal);
+  const name = nameForBlob(opts.filename, blob);
+  const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+  await saveMediaBlob(blob, name, opts.pendingSave, {
+    videoId: opts.videoId, itag: opts.itag, scope, cacheVariant: downloadCacheVariant({ ext, audioItag: opts.expectedMuxAudio }),
+  }, opts.signal);
+  return { itag: opts.itag, audioItag: opts.expectedMuxAudio, ext };
 }
 
 export { downloadViaHybrid as downloadViaBypass };

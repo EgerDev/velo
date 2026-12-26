@@ -24,7 +24,7 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers, enabled = true)
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
           target.isContentEditable ||
-          target.getAttribute("role") === "textbox");
+          target.getAttribute?.("role") === "textbox");
 
       // 1. Esc: Clear / Escape (if typing, blur input first)
       if (e.key === "Escape") {
@@ -39,8 +39,12 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers, enabled = true)
         return;
       }
 
+      if (isInput || e.defaultPrevented || e.repeat || e.isComposing ||
+          target?.closest?.('[contenteditable]:not([contenteditable="false"]), [role="textbox"]') ||
+          document.querySelector('[data-header-panel], dialog[open], [role="dialog"]:not([hidden]), [aria-modal="true"], [role="alertdialog"]')) return;
+
       // 2. '/' (when not typing) focuses search; Cmd+K belongs to the command palette.
-      if (e.key === "/" && !isInput) {
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         handlers.onFocusSearch?.();
         return;
@@ -48,13 +52,11 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers, enabled = true)
 
       // 3. Cmd+Enter / Ctrl+Enter: Trigger Download
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        if (e.altKey || e.shiftKey) return;
         e.preventDefault();
         handlers.onDownload?.();
         return;
       }
-
-      // Ignore single character shortcuts if user is typing in an input
-      if (isInput) return;
 
       // The single-key shortcuts below own a bare keypress only. With a modifier
       // held they belong to the browser (Cmd/Ctrl+1/2/3 switch tabs, Cmd+A is

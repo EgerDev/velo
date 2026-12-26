@@ -19,7 +19,7 @@ test("no cookies reads as no session, not a broken one", () => {
   assert.match(status.detail, /No YouTube cookies saved/);
 });
 
-test("a healthy jar is ready and names its expiry", () => {
+test("a parseable jar is labeled saved without claiming a live session", () => {
   const future = secs(NOW) + 90 * 24 * 60 * 60;
   const status = describeSessionStatus(
     jar([
@@ -31,6 +31,8 @@ test("a healthy jar is ready and names its expiry", () => {
   );
   assert.equal(status.level, "ready");
   assert.equal(status.count, 3);
+  assert.equal(status.label, "Session saved");
+  assert.match(status.detail, /SID expires/);
 });
 
 test("an expired SID is reported as expired, not ready", () => {

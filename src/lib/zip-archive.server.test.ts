@@ -90,3 +90,72 @@ test("stored ZIP entries carry the full CRC across chunk boundaries and reset fo
     offset += 46 + zip.readUInt16LE(offset + 28) + zip.readUInt16LE(offset + 30) + zip.readUInt16LE(offset + 32);
   }
 });
+
+test("ZIP output errors are caught without an unhandled rejection in strict Node", {
+  skip: process.platform !== "linux",
+}, async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "velo-zip-full-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "source");
+  await writeFile(path, Buffer.alloc(516_000));
+  const module = new URL("./zip-archive.server.ts", import.meta.url).href;
+  const code = `
+    import { writeZipArchive } from ${JSON.stringify(module)};
+    import assert from "node:assert/strict";
+    await assert.rejects(
+      writeZipArchive("/dev/full", [{ path: ${JSON.stringify(path)}, name: "chapter.mp4" }]),
+      { code: "ENOSPC" },
+    );
+  `;
+  execFileSync(process.execPath, ["--unhandled-rejections=strict", "--input-type=module", "-e", code]);
+});
+
+test("a missing chapter rejects the archive and removes its partial output", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "velo-zip-partial-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "source");
+  const dest = join(dir, "partial.zip");
+  await writeFile(path, Buffer.alloc(8192));
+  await assert.rejects(writeZipArchive(dest, [
+    { path, name: "one.mp4" },
+    { path: join(dir, "missing"), name: "two.mp4" },
+  ]), { code: "ENOENT" });
+  await assert.rejects(readFile(dest), { code: "ENOENT" });
+});
+
+test("the mux job signal interrupts ZIP writes and removes the partial archive", async (t) => {
+  const { stat, truncate } = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "velo-zip-abort-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const input = join(dir, "chapter-01 - Fixture.mp4");
+  const output = join(dir, "media-chapters.zip");
+  await writeFile(input, "");
+  await truncate(input, 32 * 1024 * 1024);
+  const job = new AbortController();
+  const result = muxOutputFilename(dir, "media.mp4", { splitChapters: true }, job.signal);
+  const rejected = assert.rejects(result, { name: "AbortError" });
+  // Wait on the actual first write instead of racing a fixed timeout.
+  for (let i = 0; i < 5000; i++) {
+    if ((await stat(output).catch(() => null))?.size) break;
+  }
+  const size = (await stat(output)).size;
+  job.abort();
+  await rejected;
+  assert.ok(size > 0 && size < 32 * 1024 * 1024);
+  await assert.rejects(stat(output), { code: "ENOENT" });
+});
+
+test("a local ZIP write failure stays terminal across the HTTP boundary", async (t) => {
+  const { mkdir } = await import("node:fs/promises");
+  const { DownloadError, errorFromResponse, shouldEscalateSave } = await import("./download-error.ts");
+  const dir = await mkdtemp(join(tmpdir(), "velo-zip-error-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, "chapter-01 - Fixture.mp4"), "chapter");
+  await mkdir(join(dir, "media-chapters.zip"));
+  const error = await muxOutputFilename(dir, "media.mp4", { splitChapters: true }).catch((e: unknown) => e);
+  assert.ok(error instanceof DownloadError);
+  assert.equal(error.code, "archive");
+  const response = Response.json({ code: error.code, error: error.message }, { status: 500 });
+  assert.equal(shouldEscalateSave(await errorFromResponse(response)), false);
+});

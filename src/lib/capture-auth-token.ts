@@ -9,11 +9,6 @@ function storeBearer(token: string) {
   }
 }
 
-export function applySessionBearer(token: string) {
-  if (typeof window === "undefined") return;
-  storeBearer(token);
-}
-
 /** Better Auth's bearer plugin returns the session on `set-auth-token`. */
 export function captureAuthToken(response: Response | undefined) {
   if (!response || typeof window === "undefined") return;
@@ -119,7 +114,7 @@ const AUTH_ERRORS: Array<{ test: (message: string) => boolean; info: AuthErrorIn
       code: "credentials",
       title: "Email or password is wrong",
       detail: "Velo could not match that login.",
-      action: "Check caps lock, or use a sign-in link.",
+      action: "Check your email address and password, including Caps Lock.",
     },
   },
   {
@@ -155,7 +150,7 @@ const AUTH_ERRORS: Array<{ test: (message: string) => boolean; info: AuthErrorIn
       code: "session",
       title: "Session did not start",
       detail: "The account lookup worked but no cookie/token was minted.",
-      action: "Try Google, X, or email again.",
+      action: "Try signing in again.",
     },
   },
 ];
@@ -169,7 +164,7 @@ export function describeAuthError(raw: string): AuthErrorInfo {
     code: "unknown",
     title: "Sign-in failed",
     detail: raw || "Something went wrong.",
-    action: "Try another method. Downloads still work as a guest.",
+    action: "Try again. Downloads still work as a guest.",
   };
 }
 

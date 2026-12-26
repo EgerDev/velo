@@ -1,3 +1,5 @@
+import { browserStorage } from "./browser-storage.ts";
+import { onWorkspaceData, workspaceKey } from "./workspace-owner.ts";
 import { create } from "zustand";
 import type { BulkQualityPreset } from "./bulk-download";
 
@@ -10,13 +12,11 @@ export type QueueSnapshot = {
   titles: Record<string, string>;
 };
 
-const STORAGE_KEY = "velo.queue_snapshots.v1";
 const MAX_SNAPSHOTS = 25;
 
 function readSnapshots(): QueueSnapshot[] {
-  if (typeof window === "undefined") return [];
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = browserStorage().getItem(workspaceKey("snapshots"));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((s) => s && typeof s.id === "string" && Array.isArray(s.videoIds)) : [];
@@ -26,21 +26,21 @@ function readSnapshots(): QueueSnapshot[] {
 }
 
 function writeSnapshots(list: QueueSnapshot[]) {
-  if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(list.slice(0, MAX_SNAPSHOTS)));
+    browserStorage().setItem(workspaceKey("snapshots"), JSON.stringify(list.slice(0, MAX_SNAPSHOTS)));
+    return true;
   } catch {
-    // ignore quota errors
+    return false;
   }
 }
 
 type QueueSnapshotsState = {
   snapshots: QueueSnapshot[];
-  saveSnapshot: (input: { name: string; preset: BulkQualityPreset; videoIds: string[]; titles?: Record<string, string> }) => QueueSnapshot;
+  saveSnapshot: (input: { name: string; preset: BulkQualityPreset; videoIds: string[]; titles?: Record<string, string> }) => QueueSnapshot | null;
   removeSnapshot: (id: string) => void;
 };
 
-export const useQueueSnapshotsStore = create<QueueSnapshotsState>((set, get) => ({
+export const useQueueSnapshotsStore = create<QueueSnapshotsState>((set) => ({
   snapshots: readSnapshots(),
   saveSnapshot(input) {
     const snap: QueueSnapshot = {
@@ -51,14 +51,16 @@ export const useQueueSnapshotsStore = create<QueueSnapshotsState>((set, get) => 
       videoIds: [...new Set(input.videoIds)],
       titles: input.titles ?? {},
     };
-    const next = [snap, ...get().snapshots].slice(0, MAX_SNAPSHOTS);
-    writeSnapshots(next);
+    const next = [snap, ...readSnapshots()].slice(0, MAX_SNAPSHOTS);
+    if (!writeSnapshots(next)) return null;
     set({ snapshots: next });
     return snap;
   },
   removeSnapshot(id) {
-    const next = get().snapshots.filter((s) => s.id !== id);
+    const next = readSnapshots().filter((s) => s.id !== id);
     writeSnapshots(next);
     set({ snapshots: next });
   },
 }));
+
+onWorkspaceData("snapshots", () => useQueueSnapshotsStore.setState({ snapshots: readSnapshots() }));

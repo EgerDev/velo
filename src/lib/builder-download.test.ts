@@ -140,3 +140,52 @@ test("downloads without a track selection omit audioTrack from the request body"
   assert.equal(bodies.length, 1);
   assert.equal("audioTrack" in (bodies[0] ?? {}), false);
 });
+
+test("each independent archive action serializes a valid builder request without active subtitles", async () => {
+  const { builderRequestSchema } = await import("./builder-request.ts");
+  const switches = ["embedMetadata", "embedChapters", "embedThumbnail", "removeSponsorblock", "splitChapters"] as const;
+  for (const key of switches) {
+    let accepted = false;
+    await downloadViaBuilder({
+      videoId: "aaaaaaaaaaa",
+      filename: key === "splitChapters" ? "fixture.zip" : "fixture.mp4",
+      itag: 18,
+      postprocess: { [key]: true, subtitleLang: "en" },
+    }, {
+      makeHeaders: () => new Headers(),
+      mintPoToken: async () => "",
+      fetchImpl: async (_, init) => {
+        const request = builderRequestSchema.parse(JSON.parse(String(init?.body)));
+        assert.equal(request.postprocess?.[key], true);
+        assert.equal(request.postprocess?.subtitleLang, null);
+        accepted = true;
+        const response = mediaResponse();
+        if (key === "splitChapters") response.headers.set("content-type", "application/zip");
+        return response;
+      },
+      save: async () => "download",
+    });
+    assert.equal(accepted, true, key);
+  }
+});
+
+test("an HLS transport stream cannot win a failed 720p MP4 race", async () => {
+  const bytes = new Uint8Array(4096);
+  bytes[0] = bytes[188] = bytes[376] = 0x47;
+  for (const type of ["video/mp2t", "video/mp4"]) {
+    let saved = false;
+    await assert.rejects(downloadViaBuilder({
+      videoId: "aaaaaaaaaaa", itag: 22, filename: "movie.mp4",
+    }, {
+      makeHeaders: () => new Headers(),
+      mintPoToken: async () => "",
+      fetchImpl: async () => { throw new Error("offline"); },
+      fetchSameHop: async (opts) => {
+        assert.equal(opts.allowHlsFallback, false);
+        return new Blob([bytes], { type });
+      },
+      save: async () => { saved = true; return "download"; },
+    }), /transport stream/);
+    assert.equal(saved, false);
+  }
+});

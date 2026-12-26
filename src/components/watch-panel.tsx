@@ -27,7 +27,9 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { youtubeWatchUrl } from "@/lib/youtube";
 import { downloadTextFile } from "@/lib/download-file";
+import { createWatchRefresh, type FeedState } from "@/lib/watch-refresh";
 import { newSince, type ChannelFeed, type FeedVideo } from "@/lib/watch-feed";
+import { workspaceScope } from "@/lib/workspace-owner";
 import { useWatchStore, type WatchAutoRefreshMinutes, type WatchedChannel } from "@/lib/watch-store";
 import {
   buildUnifiedTimeline,
@@ -46,13 +48,8 @@ type WatchPanelProps = {
   onQueueIds?: (videoIds: string[]) => void;
 };
 
-type FeedState =
-  | { status: "loading" }
-  | { status: "error"; message: string }
-  | { status: "ready"; videos: FeedVideo[] };
-
-async function fetchFeed(params: string): Promise<ChannelFeed> {
-  const response = await fetch(`/api/feed?${params}`, { headers: { accept: "application/json" } });
+async function fetchFeed(params: string, signal?: AbortSignal): Promise<ChannelFeed> {
+  const response = await fetch(`/api/feed?${params}`, { signal, headers: { accept: "application/json" } });
   const body = await response.json();
   if (!response.ok) throw new Error(body?.error ?? `Feed error ${response.status}`);
   return body as ChannelFeed;
@@ -105,53 +102,46 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
   const [refreshingAll, setRefreshingAll] = useState(false);
   const importFileRef = useRef<HTMLInputElement>(null);
 
-  const loadOne = useCallback(async (channelId: string): Promise<FeedVideo[]> => {
-    setFeeds((prev) => ({ ...prev, [channelId]: { status: "loading" } }));
-    try {
-      const data = await fetchFeed(`channelId=${encodeURIComponent(channelId)}`);
-      setFeeds((prev) => ({ ...prev, [channelId]: { status: "ready", videos: data.videos } }));
-      return data.videos;
-    } catch (err) {
-      setFeeds((prev) => ({
-        ...prev,
-        [channelId]: { status: "error", message: err instanceof Error ? err.message : "Feed unavailable." },
-      }));
-      return [];
-    }
-  }, []);
-
-  const refreshAll = useCallback(
-    async (notifyNew = false) => {
-      if (!channels.length) return;
-      setRefreshingAll(true);
-      let newlyFound = 0;
-      try {
-        await Promise.all(
-          channels.map(async (ch) => {
-            const videos = await loadOne(ch.channelId);
-            newlyFound += newSince(videos, ch.lastSeenMs).length;
-          }),
-        );
-        if (notifyNew && notificationsEnabled && newlyFound > 0 && typeof Notification !== "undefined" && Notification.permission === "granted") {
-          new Notification("Velo Channel Watch", {
-            body: `${newlyFound} new upload${newlyFound === 1 ? "" : "s"} across your watched channels.`,
-          });
-        }
-      } finally {
-        setRefreshingAll(false);
-      }
-    },
-    [channels, loadOne, notificationsEnabled],
-  );
-
-  // Load any channel that hasn't been fetched yet.
+  const [loader] = useState(() => createWatchRefresh(
+    async (id, signal) => (await fetchFeed(`channelId=${encodeURIComponent(id)}`, signal)).videos,
+    setFeeds,
+  ));
+  const mounted = useRef(false);
   useEffect(() => {
-    for (const ch of channels) {
-      if (!feeds[ch.channelId]) {
-        void loadOne(ch.channelId);
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      loader.clear();
+    };
+  }, [loader]);
+  useEffect(() => {
+    loader.sync(channels.map((ch) => ch.channelId));
+  }, [channels, loader]);
+
+  const refreshAll = useCallback(async (notifyNew = false) => {
+    const scope = workspaceScope();
+    const ids = useWatchStore.getState().channels.map((ch) => ch.channelId);
+    if (!ids.length) return;
+    setRefreshingAll(true);
+    try {
+      const results = await loader.refreshAll(ids);
+      if (!mounted.current || scope !== workspaceScope() || !notifyNew ||
+          typeof Notification === "undefined" || Notification.permission !== "granted") return;
+      const ready: Record<string, FeedVideo[]> = {};
+      for (const id of ids) {
+        if (results[id]?.status === "ready") ready[id] = results[id].videos;
       }
+      await useWatchStore.getState().notifyUploads(ready, (count) => {
+        new Notification("Velo Channel Watch", {
+          body: `${count} new upload${count === 1 ? "" : "s"} across your watched channels.`,
+        });
+      }, () => mounted.current);
+    } catch {
+      toast.error("Couldn’t deliver or save channel alerts.");
+    } finally {
+      if (mounted.current && scope === workspaceScope()) setRefreshingAll(false);
     }
-  }, [channels, feeds, loadOne]);
+  }, [loader]);
 
   // Opt-in auto-refresh polling timer. A hidden tab with notifications off has
   // nobody to show the result to, so it skips and catches up when it is shown.
@@ -177,7 +167,7 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
   const videosByChannel = useMemo(() => {
     const map: Record<string, FeedVideo[]> = {};
     for (const [id, st] of Object.entries(feeds)) {
-      if (st.status === "ready") map[id] = st.videos;
+      map[id] = st.videos;
     }
     return map;
   }, [feeds]);
@@ -201,37 +191,31 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
     () =>
       buildUnifiedTimeline(channels, videosByChannel, {
         tag: selectedTag,
+        viewMode,
         onlyNew,
         query,
         hideShorts,
         keywordAlerts,
         dismissedVideoIds: dismissedSet,
       }),
-    [channels, videosByChannel, selectedTag, onlyNew, query, hideShorts, keywordAlerts, dismissedSet],
+    [channels, videosByChannel, selectedTag, viewMode, onlyNew, query, hideShorts, keywordAlerts, dismissedSet],
   );
 
-  const allNewIds = useMemo(() => {
-    const ids: string[] = [];
-    const seen = new Set<string>();
-    for (const ch of filteredChannels) {
-      if (ch.muted) continue;
-      const fresh = newSince(videosByChannel[ch.channelId] ?? [], ch.lastSeenMs);
-      for (const v of fresh) {
-        if (!dismissedSet.has(v.id) && !seen.has(v.id)) {
-          seen.add(v.id);
-          ids.push(v.id);
-        }
-      }
-    }
-    return ids;
-  }, [filteredChannels, videosByChannel, dismissedSet]);
+  const allNewIds = useMemo(
+    () => [...new Set(timeline.filter((v) => v.isNew).map((v) => v.id))],
+    [timeline],
+  );
+
+  const failedChannels = filteredChannels.filter((ch) => !ch.muted && feeds[ch.channelId]?.status === "error");
 
   async function addChannel(raw: string) {
     const value = raw.trim();
     if (!value || adding) return;
+    const scope = workspaceScope();
     setAdding(true);
     try {
       const feed = await fetchFeed(`channel=${encodeURIComponent(value)}`);
+      if (scope !== workspaceScope()) return;
       if (!feed.channelId) throw new Error("Couldn’t resolve that channel.");
       if (channels.some((c) => c.channelId === feed.channelId)) {
         toast.message("Already watching that channel.");
@@ -241,19 +225,21 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
           title: feed.channelTitle ?? "Channel",
           lastSeenMs: feed.videos[0]?.publishedMs ?? Date.now(),
         });
-        setFeeds((prev) => ({ ...prev, [feed.channelId!]: { status: "ready", videos: feed.videos } }));
+        loader.seed(feed.channelId, feed.videos);
         toast.success(`Watching ${feed.channelTitle ?? "channel"}`);
       }
       setInput("");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Couldn’t add that channel.");
+      if (scope === workspaceScope()) toast.error(err instanceof Error ? err.message : "Couldn’t add that channel.");
     } finally {
       setAdding(false);
     }
   }
 
   async function handleImportSubscriptions(file: File) {
+    const scope = workspaceScope();
     const text = await file.text();
+    if (scope !== workspaceScope()) return;
     const lower = file.name.toLowerCase();
     const isXml = lower.endsWith(".opml") || lower.endsWith(".xml") || /<opml/i.test(text);
     const isJsonLike = lower.endsWith(".json") || lower.endsWith(".db") || /^\s*[{[]/.test(text);
@@ -284,7 +270,9 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
       toast.error("Browser notifications are not supported here.");
       return;
     }
+    const scope = workspaceScope();
     const perm = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+    if (scope !== workspaceScope()) return;
     if (perm !== "granted") {
       toast.error("Notification permission denied.");
       return;
@@ -297,10 +285,10 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
     const newestByChannel: Record<string, number> = {};
     for (const ch of channels) {
       const vids = videosByChannel[ch.channelId] ?? [];
-      newestByChannel[ch.channelId] = vids[0]?.publishedMs ?? Date.now();
+      if (vids.length) newestByChannel[ch.channelId] = vids[0].publishedMs;
     }
     markAllSeen(newestByChannel);
-    toast.success("Marked all channels as seen.");
+    toast.success("Marked loaded uploads as seen.");
   }
 
   return (
@@ -471,7 +459,6 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
                       className="h-8 gap-1 text-xs"
                       onClick={() => {
                         onQueueIds(allNewIds);
-                        toast.success(`Queued ${allNewIds.length} new upload${allNewIds.length === 1 ? "" : "s"} to Bulk.`);
                       }}
                     >
                       <ListPlus className="size-3.5" />
@@ -525,6 +512,12 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
             </div>
           </div>
         ) : null}
+
+        {channels.length > 0 && (
+          <p className="text-[11px] text-muted">
+            Keep Channel watch open for auto-refresh and alerts. Muted channels and dismissed uploads are excluded from the timeline, new upload queues and alerts.
+          </p>
+        )}
 
         {/* Tag Filter Chips + Timeline Search */}
         {channels.length > 0 && (allTags.length > 0 || viewMode === "timeline") ? (
@@ -661,6 +654,11 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
             </span>
             {allNewIds.length > 0 ? <span className="font-mono text-accent">{allNewIds.length} new</span> : null}
           </div>
+          {failedChannels.length > 0 && (
+            <p role="status" className="border-b border-border px-3.5 py-2 text-xs text-warn">
+              Refresh failed for {failedChannels.map((ch) => ch.title).join(", ")}. Showing previous uploads where available.
+            </p>
+          )}
           {timeline.length === 0 ? (
             <p className="px-4 py-8 text-center text-xs text-muted">No uploads match your current filter.</p>
           ) : (
@@ -710,7 +708,6 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
                       type="button"
                       onClick={() => {
                         onQueueIds([video.id]);
-                        toast.success(`Queued "${video.title}" to Bulk.`);
                       }}
                       title="Send to Bulk Queue"
                       aria-label={`Queue ${video.title} to Bulk`}
@@ -730,7 +727,8 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
             <ChannelCard
               key={channel.channelId}
               channel={channel}
-              feed={feeds[channel.channelId] ?? { status: "loading" }}
+              feed={feeds[channel.channelId] ?? { status: "loading", videos: [] }}
+              dismissed={dismissedSet}
               editingTags={editingTagsId === channel.channelId}
               tagsDraft={tagsDraft}
               setTagsDraft={setTagsDraft}
@@ -748,7 +746,7 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
                 toast.success("Updated channel tags & note.");
               }}
               onCancelTags={() => setEditingTagsId(null)}
-              onRefresh={() => void loadOne(channel.channelId)}
+              onRefresh={() => void loader.load(channel.channelId)}
               onToggleMute={() => toggleMute(channel.channelId)}
               onTogglePin={() => togglePin(channel.channelId)}
               onMarkSeen={(ms) => markSeen(channel.channelId, ms)}
@@ -766,6 +764,7 @@ export function WatchPanel({ onSelectVideo, onQueueIds }: WatchPanelProps) {
 function ChannelCard(props: {
   channel: WatchedChannel;
   feed: FeedState;
+  dismissed: Set<string>;
   editingTags: boolean;
   tagsDraft: string;
   setTagsDraft: (v: string) => void;
@@ -783,8 +782,8 @@ function ChannelCard(props: {
   onQueueIds?: (ids: string[]) => void;
 }) {
   const { channel, feed } = props;
-  const videos = useMemo(() => (feed.status === "ready" ? feed.videos : []), [feed]);
-  const fresh = newSince(videos, channel.lastSeenMs);
+  const videos = feed.videos;
+  const fresh = newSince(videos, channel.lastSeenMs).filter((v) => !props.dismissed.has(v.id));
   const newestMs = videos[0]?.publishedMs ?? channel.lastSeenMs;
   const cadence = useMemo(() => computeChannelCadence(videos), [videos]);
 
@@ -800,6 +799,11 @@ function ChannelCard(props: {
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           {channel.pinned ? <Pin className="size-3 shrink-0 text-accent" /> : null}
           <span className="truncate text-sm font-medium text-fg">{channel.title}</span>
+          {feed.status === "error" && (
+            <span className="rounded-full border border-warn/40 px-1.5 py-0.5 text-[10px] text-warn">
+              {videos.length ? "Out of date" : "Unavailable"}
+            </span>
+          )}
           {channel.muted ? (
             <span className="rounded-full border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-subtle">
               Muted
@@ -835,13 +839,13 @@ function ChannelCard(props: {
           <button
             type="button"
             onClick={props.onToggleMute}
-            title={channel.muted ? "Unmute channel in timeline" : "Mute channel from timeline"}
+            title={channel.muted ? "Unmute channel" : "Mute in timeline, new upload queues and alerts"}
             aria-label={channel.muted ? `Unmute ${channel.title}` : `Mute ${channel.title}`}
             className="rounded p-1 text-subtle hover:bg-surface hover:text-fg cursor-pointer"
           >
             {channel.muted ? <VolumeX className="size-3.5 text-warn" /> : <Volume2 className="size-3.5" />}
           </button>
-          {fresh.length > 0 && props.onQueueIds ? (
+          {!channel.muted && fresh.length > 0 && props.onQueueIds ? (
             <Button
               variant="ghost"
               size="sm"
@@ -917,8 +921,11 @@ function ChannelCard(props: {
           Loading latest…
         </p>
       ) : feed.status === "error" ? (
-        <p className="px-3.5 py-3 text-xs text-subtle">{feed.message}</p>
-      ) : (
+        <p role="status" className="px-3.5 py-3 text-xs text-warn">
+          Refresh failed. {feed.message} {videos.length > 0 && "Showing previous uploads."}
+        </p>
+      ) : null}
+      {videos.length > 0 && (
         <ul className="divide-y divide-border/60">
           {videos.slice(0, 6).map((video) => {
             const isNew = video.publishedMs > channel.lastSeenMs;

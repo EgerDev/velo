@@ -166,8 +166,12 @@ export function exportCollectionJson(collection: VideoCollection): string {
   return JSON.stringify(collection, null, 2);
 }
 
+export function collectionShareIds(collection: VideoCollection, maxIds = 40): string[] {
+  return collection.items.map((v) => v.id).filter((id) => /^[a-zA-Z0-9_-]{11}$/.test(id)).slice(0, maxIds);
+}
+
 export function buildCollectionShareLink(origin: string, collection: VideoCollection, maxIds = 40): string {
   const base = origin.replace(/\/+$/, "");
-  const ids = collection.items.slice(0, maxIds).map((v) => v.id);
+  const ids = collectionShareIds(collection, maxIds);
   return `${base}/?tab=bulk&batch=${encodeURIComponent(ids.join(","))}`;
 }

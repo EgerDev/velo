@@ -1,3 +1,4 @@
+import { copyWithNotice } from "@/lib/clipboard";
 import { useMemo, useState } from "react";
 import {
   Archive,
@@ -139,8 +140,7 @@ export function VideoDescriptionPanel(props: {
               key={tag}
               type="button"
               onClick={() => {
-                void navigator.clipboard.writeText(tag);
-                toast.success(`Copied ${tag}`);
+                void copyWithNotice(tag, `Copied ${tag}`);
               }}
               className="rounded-full border border-border bg-elevated/60 px-2 py-0.5 font-mono text-[11px] text-muted hover:text-fg hover:border-accent/40 cursor-pointer"
             >
@@ -268,8 +268,7 @@ export function VideoDescriptionPanel(props: {
               size="sm"
               className="h-6 px-2 text-[11px] text-muted hover:text-fg"
               onClick={() => {
-                void navigator.clipboard.writeText(props.video.description ?? "");
-                toast.success("Description copied.");
+                void copyWithNotice(props.video.description ?? "", "Description copied.");
               }}
             >
               <Copy className="size-3 mr-1" />
@@ -355,8 +354,7 @@ export function VideoDescriptionPanel(props: {
               className="h-6 px-2 text-[11px] text-muted hover:text-fg"
               disabled={activeLinks.length === 0}
               onClick={() => {
-                void navigator.clipboard.writeText(activeLinks.map((l) => l.url).join("\n"));
-                toast.success(`Copied ${activeLinks.length} link${activeLinks.length === 1 ? "" : "s"}.`);
+                void copyWithNotice(activeLinks.map((l) => l.url).join("\n"), `Copied ${activeLinks.length} link${activeLinks.length === 1 ? "" : "s"}.`);
               }}
             >
               <Copy className="size-3 mr-1" />

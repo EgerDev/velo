@@ -39,6 +39,7 @@ import {
   type ProxyOperationsView,
   type ProxyProtocol,
 } from "@/lib/user-proxy";
+import type { ProxyHistoryQuery } from "@/lib/proxy-action-contracts";
 import type { SafeProxyView } from "@/lib/proxy-operations";
 
 type ValidationRun = Awaited<ReturnType<typeof getProxyValidationRun>>;
@@ -46,9 +47,9 @@ type ValidationRun = Awaited<ReturnType<typeof getProxyValidationRun>>;
 const EMPTY_HISTORY: ProxyHistoryPage = { items: [], nextCursor: null };
 const RUN_STORAGE_KEY = "velo:proxy-validation-run";
 
-function rememberRun(runId: string) {
+function rememberRun(key: string, runId: string) {
   try {
-    sessionStorage.setItem(RUN_STORAGE_KEY, runId);
+    sessionStorage.setItem(key, runId);
   } catch {
     // Private or embedded browsers can deny storage. The open card still works.
   }
@@ -79,7 +80,9 @@ function assertNever(value: never): never {
   throw new TypeError(`Unexpected state: ${String(value)}`);
 }
 
-export function ProxyToolsCard() {
+export function ProxyToolsCard({ owner, active = true }: { owner?: string; active?: boolean } = {}) {
+  const storageKey = owner ? RUN_STORAGE_KEY + ":" + owner : RUN_STORAGE_KEY;
+  const [restoring, setRestoring] = useState(true);
   const [view, setView] = useState<ProxyOperationsView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [protocol, setProtocol] = useState<ProxyProtocol>("http");
@@ -88,6 +91,9 @@ export function ProxyToolsCard() {
   const [busy, setBusy] = useState<string | null>(null);
   const [run, setRun] = useState<ValidationRun | null>(null);
   const runRequest = useRef(0);
+  const historyQuery = useRef<ProxyHistoryQuery>({ limit: 50 });
+  const historyRequest = useRef(0);
+  const viewRequest = useRef(0);
   const [historyPage, setHistoryPage] = useState<ProxyHistoryPage>(EMPTY_HISTORY);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -97,6 +103,10 @@ export function ProxyToolsCard() {
   const clearTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
+    // Each mount, including a Strict Mode replay, supersedes earlier requests.
+    ++runRequest.current;
+    ++viewRequest.current;
+    ++historyRequest.current;
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -104,17 +114,18 @@ export function ProxyToolsCard() {
   }, []);
 
   const refresh = useCallback(async (): Promise<void> => {
+    const request = ++viewRequest.current;
+    const history = ++historyRequest.current;
     try {
-      const next = await listProxyOperations();
-      const nextHistory = next.canManage
-        ? await listProxyHistoryPage({ data: { limit: 50 } })
-        : EMPTY_HISTORY;
-      if (!mounted.current) return;
+      const next = await listProxyOperations({ data: historyQuery.current });
+      if (!mounted.current || request !== viewRequest.current) return;
       setView(next);
-      setHistoryPage(nextHistory);
+      if (history === historyRequest.current) setHistoryPage(next.history);
       setLoadError(null);
     } catch {
-      if (mounted.current) setLoadError(safeFailure("load"));
+      if (mounted.current && request === viewRequest.current) setLoadError(safeFailure("load"));
+    } finally {
+      if (mounted.current && history === historyRequest.current) setHistoryLoading(false);
     }
   }, []);
 
@@ -122,34 +133,44 @@ export function ProxyToolsCard() {
     void refresh();
   }, [refresh]);
 
-  const readRun = useCallback(async (runId: string): Promise<ValidationRun | null> => {
-    const request = ++runRequest.current;
+  const readRun = useCallback(async (runId: string, request = ++runRequest.current): Promise<ValidationRun | null> => {
     const next = await getProxyValidationRun({ data: { runId } });
     if (!mounted.current || request !== runRequest.current) return null;
     setRun(next);
-    rememberRun(runId);
+    rememberRun(storageKey, runId);
     return next;
-  }, []);
+  }, [storageKey]);
 
   useEffect(() => {
-    try {
-      const runId = sessionStorage.getItem(RUN_STORAGE_KEY);
-      if (runId) void readRun(runId).catch(() => undefined);
-    } catch {
-      // The card can still start a new run without session storage.
+    let disposed = false;
+    async function restore() {
+      try {
+        const runId = sessionStorage.getItem(storageKey);
+        if (runId) await readRun(runId);
+      } catch {
+        // A stale ID or denied session storage should not block new checks.
+      }
     }
-  }, [readRun]);
+    void restore().finally(() => { if (!disposed) setRestoring(false); });
+    return () => { disposed = true; };
+  }, [readRun, storageKey]);
 
-  const activeRunId = run?.status === "running" && !run.done && busy === null ? run.runId : null;
+  const activeRunId = active && run?.status === "running" && !run.done && busy !== "cancel" ? run.runId : null;
   useEffect(() => {
     if (activeRunId === null) return;
+    const request = runRequest.current;
     let disposed = false;
     let pending = false;
     const timer = setInterval(() => {
       if (pending) return;
       pending = true;
       void getProxyValidationRun({ data: { runId: activeRunId } })
-        .then((next) => { if (!disposed) setRun(next); })
+        .then((next) => {
+          if (disposed || request !== runRequest.current) return;
+          setRun((previous) => previous?.runId === activeRunId && previous.status === "running" ? next : previous);
+          // A restored batch has no initiating promise left to refresh its rows.
+          if (next.status !== "running" && busy !== "all" && busy !== "resume") void refresh();
+        })
         .catch(() => undefined)
         .finally(() => { pending = false; });
     }, 5_000);
@@ -157,7 +178,7 @@ export function ProxyToolsCard() {
       disposed = true;
       clearInterval(timer);
     };
-  }, [activeRunId]);
+  }, [activeRunId, busy, refresh]);
 
   async function runAdd(): Promise<void> {
     const input = value.trim();
@@ -180,14 +201,14 @@ export function ProxyToolsCard() {
   }
 
   async function runTest(route: SafeProxyView): Promise<void> {
+    if (runReserved) return;
     setBusy(`test:${route.id}`);
     try {
       const progress = await testProxyValidation({ data: { id: route.id } });
       const result = await readRun(progress.runId);
       if (!mounted.current || result === null) return;
-      toast.success(
-        result.failed ? "Check recorded with attention needed." : "Route check recorded.",
-      );
+      if (!result.completed) toast.info("Route removed or disabled. Check skipped.");
+      else toast.success(result.failed ? "Check recorded with attention needed." : "Route check recorded.");
       await refresh();
     } catch {
       if (mounted.current) toast.error(safeFailure("run"));
@@ -196,63 +217,52 @@ export function ProxyToolsCard() {
     }
   }
 
-  async function runAll(): Promise<void> {
-    const runId = crypto.randomUUID();
-    ++runRequest.current;
-    rememberRun(runId);
-    setRun(null);
-    setBusy("all");
+  async function runBatch(resume?: ValidationRun): Promise<void> {
+    const request = ++runRequest.current;
+    const runId = resume?.runId ?? crypto.randomUUID();
+    rememberRun(storageKey, runId);
+    // Show the known id while the initiating request is still validating.
+    setRun(resume ? { ...resume, status: "running" } : {
+      runId, status: "running", cancelRequested: false, done: false,
+      total: routes.filter((route) => route.enabled).length, completed: 0, failed: 0, nextCursor: 0,
+    });
+    setBusy(resume ? "resume" : "all");
     try {
-      const progress = await startProxyValidationRun({ data: { idempotencyKey: runId } });
-      const result = await readRun(progress.runId);
-      if (!mounted.current || result === null) return;
-      toast.success(
-        result.failed
-          ? "Pool check recorded with attention needed."
-          : "Pool check progress recorded.",
-      );
+      if (resume) await resumeProxyValidationRun({ data: { runId } });
+      else await startProxyValidationRun({ data: { idempotencyKey: runId } });
+      if (!mounted.current || request !== runRequest.current) return;
+      const result = await readRun(runId, request);
+      if (!result) return;
+      if (!result.cancelRequested) {
+        toast.success(result.failed ? "Pool check recorded with attention needed." : "Pool check progress recorded.");
+      }
       await refresh();
     } catch {
-      if (mounted.current) toast.error(safeFailure("run"));
-      await readRun(runId).catch(() => undefined);
+      if (!mounted.current || request !== runRequest.current) return;
+      toast.error(safeFailure("run"));
+      await readRun(runId, request).catch(() => {
+        if (mounted.current && request === runRequest.current) setRun(null);
+      });
     } finally {
-      if (mounted.current) setBusy(null);
-    }
-  }
-
-  async function runResume(): Promise<void> {
-    if (run === null) return;
-    setBusy("resume");
-    try {
-      const progress = await resumeProxyValidationRun({ data: { runId: run.runId } });
-      const result = await readRun(progress.runId);
-      if (!mounted.current || result === null) return;
-      toast.success(
-        result.done
-          ? "Validation run finished."
-          : "The next validation batch is recorded.",
-      );
-      await refresh();
-    } catch {
-      if (mounted.current) toast.error(safeFailure("run"));
-      await readRun(run.runId).catch(() => undefined);
-    } finally {
-      if (mounted.current) setBusy(null);
+      if (mounted.current && request === runRequest.current) setBusy(null);
     }
   }
 
   async function runCancel(): Promise<void> {
     if (run === null) return;
+    const request = ++runRequest.current;
     setBusy("cancel");
     try {
       await cancelProxyValidationRun({ data: { runId: run.runId } });
-      const result = await readRun(run.runId);
-      if (!mounted.current || result === null) return;
-      toast.success("Validation run cancelled.");
+      const result = await readRun(run.runId, request);
+      if (!result) return;
+      if (result.cancelRequested) toast.success("Validation run cancelled.");
+      else toast.info("Validation run had already finished.");
+      await refresh();
     } catch {
-      if (mounted.current) toast.error(safeFailure("run"));
+      if (mounted.current && request === runRequest.current) toast.error(safeFailure("run"));
     } finally {
-      if (mounted.current) setBusy(null);
+      if (mounted.current && request === runRequest.current) setBusy(null);
     }
   }
 
@@ -313,7 +323,13 @@ export function ProxyToolsCard() {
       await clearProxyHistory({ data: { confirm: true } });
       if (!mounted.current) return;
       setClearPending(false);
+      ++runRequest.current;
+      setRun(null);
+      try { sessionStorage.removeItem(storageKey); } catch { /* Storage unavailable. */ }
       setHistoryPage(EMPTY_HISTORY);
+      setView((current) => current && ({
+        ...current, history: EMPTY_HISTORY, routes: current.routes.map((route) => ({ ...route, evidence: [] })),
+      }));
       toast.success("Validation history cleared.");
       restoreFocusAfterCancel(cardRef.current);
       await refresh();
@@ -324,22 +340,26 @@ export function ProxyToolsCard() {
     }
   }
 
-  async function loadMoreHistory(): Promise<void> {
-    if (historyPage.nextCursor === null) return;
+  async function loadHistory(filters?: ProxyHistoryQuery): Promise<void> {
+    if (filters) {
+      historyQuery.current = filters;
+      setHistoryPage(EMPTY_HISTORY);
+    } else if (historyPage.nextCursor === null) return;
+    const request = ++historyRequest.current;
     setHistoryLoading(true);
     try {
       const next = await listProxyHistoryPage({
-        data: { limit: 50, cursor: historyPage.nextCursor },
+        data: { ...historyQuery.current, cursor: filters ? undefined : historyPage.nextCursor ?? undefined },
       });
-      if (!mounted.current) return;
-      setHistoryPage((current) => ({
+      if (!mounted.current || request !== historyRequest.current) return;
+      setHistoryPage((current) => filters ? next : ({
         items: [...current.items, ...next.items],
         nextCursor: next.nextCursor,
       }));
     } catch {
-      if (mounted.current) toast.error("More sanitized history could not be loaded.");
+      if (mounted.current && request === historyRequest.current) toast.error("Sanitized history could not be loaded.");
     } finally {
-      if (mounted.current) setHistoryLoading(false);
+      if (mounted.current && request === historyRequest.current) setHistoryLoading(false);
     }
   }
 
@@ -353,6 +373,7 @@ export function ProxyToolsCard() {
   const canManage = Boolean(view?.canManage);
   const noRoutes = view !== null && routes.length === 0;
   const runControls = validationRunControls(run);
+  const runReserved = restoring || runControls.canCancel;
 
   return (
     <section
@@ -437,8 +458,8 @@ export function ProxyToolsCard() {
           <Button
             type="button"
             size="lg"
-            disabled={!canManage || busy !== null || routes.length === 0}
-            onClick={() => void runAll()}
+            disabled={!canManage || busy !== null || runReserved || routes.length === pool.disabled}
+            onClick={() => void runBatch()}
           >
             {busy === "all" ? <Loader2 className="animate-spin" /> : <CheckCircle2 />}
             {busy === "all" ? "Running checks" : "Run all checks"}
@@ -449,7 +470,7 @@ export function ProxyToolsCard() {
               size="lg"
               variant="outline"
               disabled={busy !== null}
-              onClick={() => void runResume()}
+              onClick={() => run && void runBatch(run)}
             >
               {busy === "resume" ? <Loader2 className="animate-spin" /> : <CheckCircle2 />}
               {busy === "resume" ? "Continuing" : "Continue checks"}
@@ -460,7 +481,7 @@ export function ProxyToolsCard() {
               type="button"
               size="lg"
               variant="ghost"
-              disabled={busy !== null}
+              disabled={busy !== null && busy !== "all" && busy !== "resume"}
               onClick={() => void runCancel()}
             >
               {busy === "cancel" ? <Loader2 className="animate-spin" /> : null}
@@ -505,7 +526,7 @@ export function ProxyToolsCard() {
               <ProxyToolsRow
                 key={route.id}
                 route={route}
-                busy={busy}
+                busy={busy ?? (runReserved ? "recovered" : null)}
                 canManage={canManage}
                 isFirst={index === 0}
                 isLast={index === routes.length - 1}
@@ -644,7 +665,8 @@ export function ProxyToolsCard() {
           clearing={busy === "history"}
           hasMore={historyPage.nextCursor !== null}
           loadingMore={historyLoading}
-          onLoadMore={() => void loadMoreHistory()}
+          onLoadMore={() => void loadHistory()}
+          onFilter={(query) => void loadHistory(query)}
           clearTriggerRef={clearTriggerRef}
           onClear={() => setClearPending(true)}
         />

@@ -89,9 +89,9 @@ export function describeSessionStatus(raw: string, now = Date.now()): SessionSta
 
   return {
     level: "ready",
-    label: "Session ready",
+    label: "Session saved",
     detail: `${plural(report.count, "cookie", "cookies")} saved${
-      expiresAt ? ` · SID valid until ${new Date(expiresAt * 1000).toLocaleDateString()}` : ""
+      expiresAt ? ` · SID expires ${new Date(expiresAt * 1000).toLocaleDateString()}` : ""
     }.`,
     count: report.count,
   };
