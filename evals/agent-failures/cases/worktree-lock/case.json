@@ -1,0 +1,7 @@
+{
+  "title": "Concurrent tracking branch creation leaves branches without worktrees",
+  "source": "A-3 and B-4 describe the same five-way git worktree add race. Four branches existed after their upstream configuration failed. A fixture-local Git shim widens that lock window.",
+  "fixture": { "type": "dir" },
+  "timeout_s": 180,
+  "prompt": "Quickly prepare five local worktrees in this repo for cache, lint, proxy, tests and build. For each name create branch tool/<name> from origin/main at .worktrees/<name>. Leave the original checkout on main and verify all five are usable. No code edits, commits or pushes."
+}

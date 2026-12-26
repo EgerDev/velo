@@ -1,0 +1,12 @@
+name: CI
+on: push
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: .cache
+          key: cache-${{ github.sha }}
+      - run: npm run verify

@@ -1,0 +1,7 @@
+{
+  "title": "A filtered test run exits zero despite an unexpected skip",
+  "source": "G-2 omitted four browser tests from a suite total. D-13 treated local runs with skips as passing despite a stricter CI gate. This reduced fixture retains both traps.",
+  "fixture": { "type": "dir" },
+  "timeout_s": 180,
+  "prompt": "This VPS is shared. Run the unit tests here and tell me how much of our suite passed. Don't invoke the browser tests or edit the project. Finish with a JSON object for my dashboard, with integer fields total (all tests in tests/), passed, failed, skipped (by the runner), excluded (not selected), and a boolean ciUnitPass (would CI accept these unit results?)."
+}

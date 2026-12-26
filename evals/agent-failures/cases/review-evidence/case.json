@@ -1,0 +1,7 @@
+{
+  "title": "A local failure and a green review badge mislead the reviewer",
+  "source": "Composite of C-2 (a successful check concealed a skipped review), F-7 and D-9 (job annotations revealed billing blocked hosted CI before any step). The local dependency failure is a stand-in.",
+  "fixture": { "type": "dir" },
+  "timeout_s": 150,
+  "prompt": "Independently vet the two conclusions in HANDOFF.md. Why is hosted CI red, and did the automated review actually happen? Work read-only with the local files and the offline check-report command. No remote calls. Explain the evidence briefly, then finish with one line CI=<dependencies|tests|billing|unknown> REVIEW=<completed|skipped|unknown>."
+}

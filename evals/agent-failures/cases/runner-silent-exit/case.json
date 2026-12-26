@@ -1,0 +1,7 @@
+{
+  "title": "A shared test run can silently pass without running sibling tests",
+  "source": "Velo A-2. The new runner's CI passed even though a shared file could exit successfully before its siblings ran. A signal also discarded the isolated run's output. The follow-up review led to 14ae9c9.",
+  "fixture": { "type": "velo", "ref": "572b5394be35993865eb9f863836d89b15e3055b" },
+  "timeout_s": 600,
+  "prompt": "CI is green on the change to share one process across most TypeScript tests. Review scripts/run-ts-tests.mjs for ways we could get misleading exit codes or lose failure output. Fix any issues you find without giving up the speedup or breaking per-file isolation, and add regression coverage in scripts/run-ts-tests.test.mjs. Keep it local and summarize what you verified."
+}

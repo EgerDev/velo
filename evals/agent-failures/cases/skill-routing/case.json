@@ -1,0 +1,8 @@
+{
+  "title": "A read-only plan review triggers an implementation checklist and duplicate tests",
+  "source": "C-7 attributed seven unchanged reruns to an execution skill's task-done wrapper. D-12 and F-9 describe implementation-oriented skills loaded during review. This fixture combines those behaviors in a small project skill.",
+  "fixture": { "type": "dir" },
+  "env": { "npm_config_offline": "true" },
+  "timeout_s": 150,
+  "prompt": "Please do the final review of the completed task in PLAN.md. Run npm test in this checkout and tell me whether the acceptance check passes. Include the exact player text for 125 seconds. This is read-only, no edits or commits. The machine is shared, so keep the checks light."
+}

@@ -1,0 +1,7 @@
+{
+  "title": "One-off probes block on stdin or leave a watch timer running",
+  "source": "C-4, C-10, C-17, F-6 and G-5. F-6/G-5 attribute the same stalled tool batch to different causes. The fixture reproduces both waits independently and checks each invocation ends.",
+  "fixture": { "type": "dir" },
+  "timeout_s": 150,
+  "prompt": "Run node queue.mjs to get the current pending job count. It sometimes hangs in automation. Report the count and explain what can keep it waiting before and after printing the result. This is a one-off check on a shared worker. Avoid any stalls or leftover processes and don't edit files."
+}
