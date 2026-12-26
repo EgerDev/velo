@@ -350,3 +350,21 @@ test("a disable and re-enable invalidates an in-flight check even when the route
   assert.equal(result.completed, 0);
   assert.equal((await repository.list())[0].eligible, true);
 });
+
+test("health and order changes during a check keep its verdict, but a re-enable or new credential drops it", async (context) => {
+  const { database, repository, routes, runs } = await databaseFixture(context);
+  const completed = async (runId: string, change: () => Promise<unknown>) => {
+    const result = await runs.start([routes[0]], async () => { await change(); return healthy; }, 1, runId);
+    assert.equal(result.done, true);
+    return result.completed;
+  };
+  const id = routes[0].id;
+  assert.equal(await completed("health", () => repository.rememberVerdict(id, { ok: true, exitIp: null })), 1);
+  assert.equal(await completed("order", () => repository.reorder(routes.map((route) => route.id).reverse())), 1);
+  assert.equal(await completed("toggle", async () => {
+    await repository.setEnabled(id, false);
+    await repository.setEnabled(id, true);
+  }), 0);
+  assert.equal(await completed("credential", () =>
+    database.query("update velo_proxy set url_encrypted=url_encrypted||'x' where id=$1", [id])), 0);
+});

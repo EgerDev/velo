@@ -255,3 +255,45 @@ test("an exact 1080p60 stream rejects conflicting height, frame rate and contain
   await run(1080, 60, webm, "video/x-matroska");
   assert.deepEqual(names, ["fixture.mp4", "fixture.mkv"]);
 });
+
+test("a raw video save pairs with audio the selected dub offers", async () => {
+  const { formatAsPreset, pairWithTrack } = await import("./home-format.ts");
+  const { ytdlpFormatSelector } = await import("./ytdlp-auth.ts");
+  const { ytdlpJsonToFormats } = await import("./ytdlp-formats.ts");
+  const formats = ytdlpJsonToFormats([
+    { format_id: "299", height: 1080, fps: 60, vcodec: "avc1", ext: "mp4" },
+    { format_id: "140", acodec: "mp4a", ext: "m4a" },
+  ]);
+  const raw = formatAsPreset(formats[0]!, formats);
+  assert.equal(raw.audioItag, 140);
+  const select = (ids: Record<number, string>, preset = raw) => {
+    const track = { language: "de", ids };
+    const paired = pairWithTrack(preset, track);
+    return ytdlpFormatSelector(paired.itag, track, paired.exact, paired.audioItag);
+  };
+  assert.equal(select({ 251: "251-3" }), "299+251-3[language=de]");
+  assert.equal(select({ 251: "251-3", 140: "140-3" }), "299+140-3[language=de]");
+  assert.equal(select({ 249: "249-3", 251: "251-3" }, { ...raw, ext: "webm" }), "299+251-3[language=de]");
+  assert.equal(select({ 249: "249-3" }), "299+249-3[language=de]");
+  assert.equal(pairWithTrack(raw, null), raw);
+  const automatic = { ...raw, exact: false };
+  assert.equal(pairWithTrack(automatic, { language: "de", ids: { 251: "251-3" } }), automatic);
+});
+
+test("a wrong container loses the hybrid race instead of cancelling a valid route", async () => {
+  const { raceMedia } = await import("./hybrid-race.ts");
+  const mp4 = new Uint8Array(4096);
+  mp4.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]);
+  const good = new Blob([mp4], { type: "video/mp4" });
+  const wrong = new Blob([mp4], { type: "video/webm" });
+  const steps = ["relay", "ytdlp"].map((id) => ({ id, label: id, status: "pending" as const }));
+  const slow = async (signal: AbortSignal) => {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    signal.throwIfAborted();
+    return good;
+  };
+  assert.equal(await raceMedia(steps, undefined, [
+    { id: "relay", run: async () => wrong }, { id: "ytdlp", run: slow },
+  ]), good);
+  await assert.rejects(raceMedia(steps, undefined, [{ id: "relay", run: async () => wrong }]));
+});

@@ -1,5 +1,5 @@
 import type { Chapter } from "./chapters.ts";
-import type { TranscriptCue } from "./transcript.ts";
+import { stripTags, type TranscriptCue } from "./transcript.ts";
 
 export type SearchOptions = {
   regex?: boolean;
@@ -968,11 +968,7 @@ export function parseLocalSubtitleFile(raw: string): TranscriptCue[] {
     }
 
     if (start == null || end == null) continue;
-    const body = lines
-      .slice(timeIdx + 1)
-      .join("\n")
-      .replace(/<[^>]+>/g, "")
-      .trim();
+    const body = stripTags(lines.slice(timeIdx + 1).join("\n")).trim();
     if (!body) continue;
     const safeEnd = Math.max(start + 0.2, end);
     cues.push({

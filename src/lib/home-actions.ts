@@ -26,7 +26,7 @@ import type { ResultsView } from "./home-draft.ts";
 import type { FallbackPrompt } from "@/components/home-single";
 import { mediaCacheScope } from "./media-cache-owner.ts";
 import type { HistoryItem } from "./history-store.ts";
-import { formatAsPreset } from "./home-format.ts";
+import { formatAsPreset, pairWithTrack } from "./home-format.ts";
 import { clipFilename } from "./clip-range.ts";
 import type { MediaSections } from "./ytdlp-auth.ts";
 import { withMetadataCookies } from "./metadata-payload.ts";
@@ -226,6 +226,7 @@ export async function runHomeDownload(opts: {
     opts.preset.kind === "audio" && opts.preset.formatTrack
       ? opts.preset.formatTrack
       : (opts.audioTrack ?? opts.preset.formatTrack);
+  const preset = pairWithTrack(opts.preset, audioTrack);
   const downloadName = opts.clip
     ? clipFilename(opts.target.title, opts.preset.ext, opts.clip)
     : archiveDownloadFilename(opts.target.title, opts.preset.ext, postprocess);
@@ -257,7 +258,7 @@ export async function runHomeDownload(opts: {
     const saved = await downloadHomeMedia({
       videoId: opts.target.id,
       title: opts.target.title,
-      preset: opts.preset,
+      preset,
       signedIn: opts.signedIn,
       pendingSave,
       signal,

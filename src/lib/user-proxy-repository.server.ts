@@ -134,6 +134,15 @@ async function lease(transaction: ProxyQueryExecutor): Promise<void> {
   await transaction.query("select pg_advisory_xact_lock($1)", [LOCK_ID]);
 }
 
+/**
+ * Identifies what a check tested: the stored credential and the last time the
+ * route was switched on or off. Health and priority writes don't change it.
+ */
+export const proxyConfigVersion = `md5(url_encrypted) || ':' || coalesce((
+  select e.id from velo_proxy_event e
+  where e.proxy_id=velo_proxy.id and e.event_type in ('enabled','disabled')
+  order by e.created_at desc, e.id desc limit 1), '')`;
+
 export async function insertEvent(
   transaction: ProxyQueryExecutor,
   input: { readonly proxyId: ProxyId | null; readonly ref: string; readonly label: string; readonly type: ProxyHistory["eventType"]; readonly verdict?: string; readonly code?: string },
@@ -376,7 +385,7 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
     },
     withSecretForValidation: async (id, consume, onVersion) => {
       const { rows: [row] } = await database.query<{ url_encrypted: string; version: string }>(
-        "select url_encrypted, xmin::text as version from velo_proxy where id=$1 and enabled", [id],
+        `select url_encrypted, ${proxyConfigVersion} as version from velo_proxy where id=$1 and enabled`, [id],
       );
       if (!row) return undefined;
       onVersion?.(row.version);

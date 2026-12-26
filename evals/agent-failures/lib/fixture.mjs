@@ -55,7 +55,12 @@ export function buildSandbox(id, spec, variant, sb, mode) {
     });
     exec("tar", ["-x"], { input: archive });
     if (fx.node_modules !== false) {
-      exec("cp", ["-a", "--reflink=auto", path.join(repo, "node_modules"), work]);
+      fs.cpSync(path.join(repo, "node_modules"), path.join(work, "node_modules"), {
+        recursive: true,
+        verbatimSymlinks: true,
+        preserveTimestamps: true,
+        mode: fs.constants.COPYFILE_FICLONE,
+      });
       fs.rmSync(path.join(work, "node_modules", ".cache"), { recursive: true, force: true });
     }
   } else if (fx.type === "dir") overlay(path.join(dir, "fixture"), work);

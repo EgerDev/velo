@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ProxyActionError } from "./proxy-action-contracts.ts";
 import type { Classification, ProxyId, SafeErrorCode, SafeProxyView, StageEvidence } from "./proxy-operations.ts";
 import type { ProxyDatabase } from "./user-proxy-repository-db.server.ts";
-import { insertEvent, type UserProxyRepository } from "./user-proxy-repository.server.ts";
+import { insertEvent, proxyConfigVersion, type UserProxyRepository } from "./user-proxy-repository.server.ts";
 import type { ProxyValidation } from "./proxy-validator.server.ts";
 
 export type RunRecord = { readonly proxyId: ProxyId; readonly routeRef: string; readonly maskedLabel: string; readonly classification: Classification; readonly errorCode: SafeErrorCode | null; readonly evidence: readonly StageEvidence[] };
@@ -163,8 +163,10 @@ export function createDatabaseRunStore(database: ProxyDatabase, repository: User
           if (claimed.rows.length === 0) return false;
           // A disable/re-enable cycle can leave enabled=true while the old
           // verdict is still in flight. Only commit against the row we checked.
+          // Lock first: a separate read then sees any toggle we waited behind.
+          await transaction.query("select id from velo_proxy where id=$1 for update", [record.proxyId]);
           const current = await transaction.query(
-            "select id from velo_proxy where id=$1 and enabled and xmin::text=$2 for update",
+            `select id from velo_proxy where id=$1 and enabled and ${proxyConfigVersion}=$2`,
             [record.proxyId, versions.get(record.proxyId)],
           );
           if (current.rows.length === 0) return true;
