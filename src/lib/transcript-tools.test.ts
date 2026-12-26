@@ -28,6 +28,7 @@ import {
   redactTranscriptCues,
   shiftCueTimings,
   splitHighlightSegments,
+  summarizeSubtitleLint,
 } from "./transcript-tools.ts";
 import type { TranscriptCue } from "./transcript.ts";
 
@@ -212,4 +213,46 @@ test("buildKeywordConcordance, readability, silence gaps, entity extraction, red
   const parsedLrc = parseLocalSubtitleFile(lrc);
   assert.equal(parsedLrc.length, 2);
   assert.equal(parsedLrc[0].end, 12.5);
+});
+
+test("bilingual alignment matches an exhaustive scan for ties, boundary gaps, overlaps and reordered tracks", () => {
+  const track = (times: number[][], prefix: string) => times.map(([start, end], id) => ({
+    ...CUES[0], id, start, end, text: prefix + id,
+  }));
+  const primary = track([[0, 1], [4, 5], [8, 10], [20, 21], [2, 3], [4, 4.5]], "p");
+  const secondary = track([[0, 1], [2, 3], [6, 7], [10.5, 20], [18, 18.5], [24, 25]], "s");
+  for (const alternatives of [secondary, [...secondary].reverse(), [...secondary, ...secondary]]) {
+    const expected = primary.map((cue) => {
+      const distance = (alt: TranscriptCue) => Math.abs((cue.start + cue.end) / 2 - (alt.start + alt.end) / 2);
+      const best = alternatives
+        .filter((alt) => distance(alt) <= 2 || (alt.start <= cue.end + 0.5 && alt.end + 0.5 >= cue.start))
+        .sort((a, b) => distance(a) - distance(b))[0];
+      return best ? { ...cue, text: cue.text + "\n" + best.text } : cue;
+    });
+    assert.deepEqual(mergeBilingualCues(primary, alternatives), expected);
+  }
+});
+
+test("Markdown chapters preserve boundary inclusivity, empty intervals, and input order", () => {
+  const video = { id: "abc12345678", title: "Demo", author: "Author", url: "url" };
+  const chapters = [3.2, 3.2, 7, 10].map((start, index) => ({
+    start, index, end: 14, startFormatted: String(start), title: "Section " + index,
+  }));
+  const md = cuesToMarkdown(CUES, video, chapters);
+  assert.ok(!md.includes(CUES[0].text));
+  assert.deepEqual(md.match(/Section \d/g), ["Section 1", "Section 3"]);
+  assert.equal(cuesToMarkdown([...CUES].reverse(), video, chapters), md);
+  const reordered = cuesToMarkdown(CUES, video, [chapters[3], chapters[0]]);
+  assert.deepEqual(reordered.match(/Section \d/g), ["Section 0"]);
+  assert.ok(reordered.indexOf(CUES[1].text) < reordered.indexOf(CUES[2].text));
+});
+
+test("subtitle summary preserves every issue count without retaining details", () => {
+  const cues = [{ ...CUES[0], text: "   a \t b\nc\n  d ", end: 4 }, CUES[1]];
+  const opts = { maxCps: 1, maxLineChars: 4, maxLines: 2 };
+  const { issues, ...counts } = lintSubtitles(cues, opts);
+  assert.deepEqual(issues.map(i => i.kind), ["cps", "line-count", "line-length", "overlap", "cps", "line-length"]);
+  assert.equal(issues[0].detail, "1.8 chars/s (> 1)");
+  assert.deepEqual(summarizeSubtitleLint(cues, opts), { ...counts, issueCount: issues.length });
+  assert.equal(summarizeSubtitleLint([]).passed, true);
 });

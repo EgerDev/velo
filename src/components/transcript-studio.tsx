@@ -14,7 +14,6 @@ import { parseChapters } from "@/lib/chapters";
 import { downloadTextFile } from "@/lib/download-file";
 import {
   analyzeTranscriptAnalytics,
-  analyzeTranscriptReadability,
   autoPunctuateCues,
   autoWrapSubtitleCues,
   cleanTranscriptCues,
@@ -25,13 +24,10 @@ import {
   cuesToLrc,
   cuesToMarkdown,
   cuesToStandaloneHtml,
-  detectTranscriptSilenceGaps,
-  diffTranscriptCues,
-  extractTranscriptEntities,
   filterCuesAdvanced,
   findAndReplaceCues,
   formatSpeakerTurns,
-  lintSubtitles,
+  summarizeSubtitleLint,
   mergeBilingualCues,
   parseLocalSubtitleFile,
   redactTranscriptCues,
@@ -103,7 +99,7 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
 
   // Active cues excluding deleted/removed sections
   const activeCues = useMemo(() => {
-    return cues.filter((cue) => !deletedCueIds.has(cue.id));
+    return deletedCueIds.size ? cues.filter((cue) => !deletedCueIds.has(cue.id)) : cues;
   }, [cues, deletedCueIds]);
 
   const deferredQuery = useDeferredValue(searchQuery);
@@ -117,15 +113,7 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
   );
   const filteredCues = searchResult.cues;
 
-  const lintReport = useMemo(() => lintSubtitles(activeCues), [activeCues]);
-  const diffSummary = useMemo(
-    () => diffTranscriptCues(originalCues, baseCues, deletedCueIds),
-    [originalCues, baseCues, deletedCueIds],
-  );
-  const readability = useMemo(() => analyzeTranscriptReadability(activeCues), [activeCues]);
-  const silenceGaps = useMemo(() => detectTranscriptSilenceGaps(activeCues, 3), [activeCues]);
-  const entities = useMemo(() => extractTranscriptEntities(activeCues), [activeCues]);
-
+  const lintReport = useMemo(() => summarizeSubtitleLint(activeCues), [activeCues]);
   // Word statistics, WPM speaking pace & top keywords
   const stats = useMemo(() => {
     const analytics = analyzeTranscriptAnalytics(activeCues);
@@ -613,10 +601,8 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
       autoWrapLines={autoWrapLines}
       shiftTiming={shiftTiming}
       lintReport={lintReport}
-      diffSummary={diffSummary}
-      readability={readability}
-      silenceGaps={silenceGaps}
-      entities={entities}
+      originalCues={originalCues}
+      baseCues={baseCues}
       applyRedaction={applyRedaction}
       importLocalSubtitle={importLocalSubtitle}
       applyFindReplace={applyFindReplace}

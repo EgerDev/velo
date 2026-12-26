@@ -191,6 +191,26 @@ export default defineConfig(({ command, isPreview }) => ({
     strictPort: true,
   },
   resolve: { tsconfigPaths: true },
+  environments: {
+    client: {
+      build: {
+        rolldownOptions: {
+          output: {
+            codeSplitting: {
+              // Claim the router and common login dependencies first. Group
+              // the home page's static imports (including small shared icons)
+              // without pulling its lazy editors into the initial request.
+              groups: [
+                { name: "shell", test: /\/src\/router\.tsx$|\/@tanstack\/start-client-core\// },
+                { name: "shared", test: /\/src\/(?:components\/wordmark|lib\/(?:auth\/(?:use-current-user|middleware)|guest-copy))\./ },
+                { name: "home", test: /\/src\/(?:components\/home-(?:layout|single)|lib\/home-actions)\./ },
+              ],
+            },
+          },
+        },
+      },
+    },
+  },
   ssr: {
     external: ["youtubei.js", "bgutils-js", "jsdom", "@electric-sql/pglite"],
   },

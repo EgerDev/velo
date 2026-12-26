@@ -119,3 +119,38 @@ test("importUrlsIntoArchive pre-seeds URLs and exports CSV & JSON cleanly", () =
   const json = JSON.parse(exportArchiveAsJson(seeded.archive));
   assert.equal(json.count, 2);
 });
+
+test("bulk archive imports evict in timestamp order and re-admit evicted IDs without mutating the source", () => {
+  const archive = createEmptyDownloadArchive();
+  const id = (i: number) => String(i).padStart(11, "0");
+  for (let i = 0; i < 2000; i++) {
+    archive.entries[downloadArchiveKey(id(i), "1080p")] = {
+      videoId: id(i), presetId: "1080p", title: "existing", filename: null,
+      // The first two eligible entries tie, the first inserted row is future-dated.
+      downloadedAt: i === 0 ? Number.MAX_SAFE_INTEGER : 1,
+    };
+  }
+  Object.freeze(archive.entries);
+  const result = importYtdlpArchiveText(archive, [2000, 2000, 1, 2001].map(id).join("\n"));
+  assert.equal(result.added, 3);
+  assert.equal(Object.keys(result.archive.entries).length, 2000);
+  assert.equal(result.archive.entries[id(1) + ":1080p"].title, null);
+  assert.equal(archive.entries[id(1) + ":1080p"].title, "existing");
+  assert.ok(hasDownloadArchiveEntry(result.archive, id(0), "1080p"));
+  for (const i of [2, 3]) assert.ok(!hasDownloadArchiveEntry(result.archive, id(i), "1080p"));
+  assert.equal(importUrlsIntoArchive(archive, id(9)).archive, archive);
+  assert.throws(() => importUrlsIntoArchive(archive, id(9), "bad:preset"), TypeError);
+});
+
+test("an oversized future-dated archive still caps and can evict each incoming row", () => {
+  const archive = createEmptyDownloadArchive();
+  for (let i = 0; i < 2002; i++) {
+    const videoId = String(i).padStart(11, "0");
+    archive.entries[downloadArchiveKey(videoId, "audio")] = {
+      videoId, presetId: "audio", title: null, filename: null, downloadedAt: Number.MAX_SAFE_INTEGER,
+    };
+  }
+  const { archive: result, added } = importUrlsIntoArchive(archive, "jNQXAC9IVRw aqz-KE-bpKQ", "audio");
+  assert.equal(added, 2);
+  assert.deepEqual(Object.keys(result.entries), Object.keys(archive.entries).slice(2));
+});

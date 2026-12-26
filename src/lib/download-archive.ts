@@ -150,25 +150,43 @@ export function importYtdlpArchiveText(
   text: string,
   presetId = "1080p",
 ): { archive: DownloadArchive; added: number } {
-  let next = archive;
-  let added = 0;
+  return importArchiveIds(archive, ytdlpIds(text), presetId);
+}
+
+function* ytdlpIds(text: string) {
   for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const match = line.match(/^(?:youtube\s+)?([A-Za-z0-9_-]{11})$/i);
-    if (!match) continue;
-    const videoId = match[1];
-    if (hasDownloadArchiveEntry(next, videoId, presetId)) continue;
-    next = addDownloadArchiveEntry(next, {
-      videoId,
-      presetId,
-      title: null,
-      filename: null,
-      downloadedAt: Date.now(),
-    });
-    added += 1;
+    const match = rawLine.trim().match(/^(?:youtube\s+)?([A-Za-z0-9_-]{11})$/i);
+    if (match) yield match[1];
   }
-  return { archive: next, added };
+}
+
+function importArchiveIds(archive: DownloadArchive, ids: Iterable<string>, presetId: string) {
+  let entries = archive.entries;
+  let added = 0;
+  // Clone on the first change. After overflow keep the oldest keys first,
+  // including insertion order for ties. A later line can re-add an evicted ID.
+  let oldest: string[] | undefined;
+  let count = Object.keys(entries).length;
+  for (const videoId of ids) {
+    const key = downloadArchiveKey(videoId, presetId);
+    if (entries[key]) continue;
+    if (!added) entries = { ...entries };
+    entries[key] = { videoId, presetId, title: null, filename: null, downloadedAt: Date.now() };
+    added++;
+    if (++count <= DOWNLOAD_ARCHIVE_MAX_ENTRIES) continue;
+    if (!oldest) {
+      oldest = Object.keys(entries).sort((a, b) => entries[a].downloadedAt - entries[b].downloadedAt);
+    } else {
+      // Normally append. Imported timestamps can be in the future, and
+      // the system clock can move backwards during a large import.
+      let index = oldest.length;
+      while (index && entries[oldest[index - 1]].downloadedAt > entries[key].downloadedAt) index--;
+      oldest.splice(index, 0, key);
+    }
+    for (const drop of oldest.splice(0, count - DOWNLOAD_ARCHIVE_MAX_ENTRIES)) delete entries[drop];
+    count = DOWNLOAD_ARCHIVE_MAX_ENTRIES;
+  }
+  return { archive: added ? { version: 1 as const, entries } : archive, added };
 }
 
 /** Bulk pre-seed archive entries from any pasted YouTube URLs, bare 11-char IDs, or yt-dlp lines. */
@@ -177,8 +195,6 @@ export function importUrlsIntoArchive(
   rawText: string,
   presetId = "1080p",
 ): { archive: DownloadArchive; added: number } {
-  let next = archive;
-  let added = 0;
   const ids = new Set<string>();
   const urlVidRe = /(?:[?&]v=|youtu\.be\/|\/(?:shorts|live|embed)\/)([A-Za-z0-9_-]{11})/g;
   for (const m of rawText.matchAll(urlVidRe)) ids.add(m[1]);
@@ -186,18 +202,7 @@ export function importUrlsIntoArchive(
     const clean = line.trim();
     if (/^[A-Za-z0-9_-]{11}$/.test(clean)) ids.add(clean);
   }
-  for (const videoId of ids) {
-    if (hasDownloadArchiveEntry(next, videoId, presetId)) continue;
-    next = addDownloadArchiveEntry(next, {
-      videoId,
-      presetId,
-      title: null,
-      filename: null,
-      downloadedAt: Date.now(),
-    });
-    added += 1;
-  }
-  return { archive: next, added };
+  return importArchiveIds(archive, ids, presetId);
 }
 
 function archiveCsvCell(v: unknown): string {
