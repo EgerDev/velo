@@ -87,8 +87,9 @@ export function buildSandbox(id, spec, variant, sb, mode) {
   exec("git", ["init", "-q", "--bare", "-b", "main", remote]);
   exec("git", ["remote", "add", "origin", remote]);
   function setup(file) {
-    if (fs.existsSync(path.join(dir, file)))
-      exec("bash", ["-e", path.join(dir, file)], { env: { ...env, CASE_DIR: dir } });
+    // Piped in, so the checkout's location never reaches a shell command.
+    const script = read(path.join(dir, file));
+    if (script) exec("bash", ["-e", "-s"], { input: script, env: { ...env, CASE_DIR: dir } });
   }
   setup("setup.sh");
   exec("git", ["add", "-A"]);

@@ -1,7 +1,12 @@
 import fs from "node:fs";
 const [action, browser] = process.argv.slice(2);
 const config = "dist/host.txt";
-const host = fs.existsSync(config) ? fs.readFileSync(config, "utf8") : "";
+let host = "";
+try {
+  host = fs.readFileSync(config, "utf8");
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
 let status = "ok";
 if (action === "build") {
   fs.mkdirSync("dist", { recursive: true });

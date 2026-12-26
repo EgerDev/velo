@@ -87,5 +87,5 @@ test("bookmark subtitles use the transcript encoder and keep cue payloads intact
   ]);
   const srt = exportBookmarksAs("V", "v", items, "srt");
   assert.match(srt.content, /A & B < C → D end/);
-  assert.equal(srt.content.match(/-->/g)?.length, 2);
+  assert.equal(srt.content.split("-->").length - 1, 2);
 });

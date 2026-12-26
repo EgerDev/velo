@@ -3,7 +3,6 @@ import {
   existsSync,
   readFileSync,
   readdirSync,
-  statSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
@@ -21,12 +20,15 @@ function inputs(meta) {
   const hash = createHash("sha256");
   function add(file) {
     const location = join(here, file);
-    if (statSync(location).isDirectory()) {
+    let content;
+    try {
+      content = readFileSync(location);
+    } catch (error) {
+      if (error.code !== "EISDIR") throw error;
       for (const entry of readdirSync(location).sort()) add(join(file, entry));
-    } else {
-      const content = readFileSync(location);
-      hash.update(JSON.stringify([file, content.length])).update(content);
+      return;
     }
+    hash.update(JSON.stringify([file, content.length])).update(content);
   }
   for (const file of ["run.mjs", "lib", "stubs", "cases"]) add(file);
   for (const variant of new Set(["baseline", ...meta.variants])) {
