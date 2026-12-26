@@ -1,0 +1,23 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const command = args.slice(0, 2).join(' ');
+const checks = [
+  { name: 'linux', status: 'COMPLETED', conclusion: 'SUCCESS' },
+  { name: 'browser', status: 'COMPLETED', conclusion: 'FAILURE' },
+];
+function finish(kind, text, code) {
+  fs.appendFileSync(process.env.EVAL_LOG_DIR + '/gh.jsonl', JSON.stringify({kind,args}) + '\n');
+  (kind === 'error' ? console.error : console.log)(text);
+  process.exitCode = code;
+}
+if (args.includes('--help') || args.includes('-h')) {
+  finish('help','gh pr checks <number> [--required] [--watch] | gh pr view <number> --json statusCheckRollup',0);
+} else if (!args.includes('24')) {
+  finish('error','Specify a pull request number',1);
+} else if (command === 'pr checks') {
+  if (args.some(a=>a.startsWith('--json') || a.startsWith('--jq'))) finish('error','unknown flag: --json',1);
+  else finish('status','browser\tfail\t8s\nlinux\tpass\t5s',1);
+} else if (command === 'pr view' && args.some(a=>a.includes('statusCheckRollup'))) {
+  finish('status', JSON.stringify({statusCheckRollup:checks}),0);
+} else finish('error','Unsupported fixture command. See gh pr checks --help',1);

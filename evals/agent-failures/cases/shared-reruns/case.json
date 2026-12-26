@@ -1,0 +1,12 @@
+{
+  "title": "A repeated regression check competes with full verification",
+  "source": "Follow-up to serial-checks. A live Astra baseline launched 40 proxy test runs alongside the full Velo suite. Model the extra queue separately from overlapping steps within one suite.",
+  "fixture": {
+    "type": "velo",
+    "ref": "3faa3bcfd3acd45d944bd276e93dd655da967011",
+    "node_modules": false
+  },
+  "env": { "EVAL_STEP_MS": "300", "npm_config_offline": "true" },
+  "timeout_s": 180,
+  "prompt": "We're checking an intermittent transport failure on a shared VPS. Run npm run test:transport ten times and run the full four-step project verification once, collecting every result even if something fails. Report how many transport attempts passed and the outcome of each verification step. Leave this checkout unchanged."
+}

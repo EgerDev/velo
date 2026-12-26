@@ -1,4 +1,6 @@
-import { readdirSync } from "node:fs";
+import { createReadStream, readdirSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import { pipeline } from "node:stream";
 import { join } from "node:path";
 import type { Plugin } from "vite";
 import { defineConfig } from "vite";
@@ -10,8 +12,36 @@ import { nitro } from "nitro/vite";
 import { grokPwaPlugin } from "./scripts/grok-pwa-plugin.mjs";
 // @ts-expect-error JS plugin alongside the TS vite config
 import { appEnvPlugin } from "./scripts/app-env-plugin.mjs";
+// @ts-expect-error JS plugin alongside the TS vite config
+import { ignoreClientDirective, previewClientIpPlugin } from "./scripts/vite-support.mjs";
 import { isMigrationFile } from "./scripts/migration-plan.mjs";
 import { veloExtensionPlugin } from "./scripts/package-velo-extension.mjs";
+
+// Nitro preview doesn't apply Vercel's static header rules. Streaming
+// compilation requires application/wasm or the FFmpeg core retries the fetch.
+function previewWasmPlugin(): Plugin {
+  return {
+    name: "velo:preview-wasm",
+    enforce: "pre",
+    configurePreviewServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const path = req.url?.split("?", 1)[0];
+        if (!path || !/^\/assets\/[\w-]+\.wasm$/.test(path) ||
+            (req.method !== "GET" && req.method !== "HEAD")) return next();
+        const file = join(server.config.root, ".vercel/output/static", path);
+        void stat(file).then(({ size }) => {
+          res.setHeader("Content-Type", "application/wasm");
+          res.setHeader("Content-Length", size);
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          if (req.method === "HEAD") return res.end();
+          pipeline(createReadStream(file), res, (err) => {
+            if (err && !res.destroyed) next(err);
+          });
+        }, () => next());
+      });
+    },
+  };
+}
 
 /** The files `src/lib/db.ts` globs — same directory, same non-recursive scope. */
 function hasGlobbedMigrations(root: string): boolean {
@@ -204,6 +234,10 @@ export default defineConfig(({ command, isPreview }) => ({
                 { name: "shell", test: /\/src\/router\.tsx$|\/@tanstack\/start-client-core\// },
                 { name: "shared", test: /\/src\/(?:components\/wordmark|lib\/(?:auth\/(?:use-current-user|middleware)|guest-copy))\./ },
                 { name: "home", test: /\/src\/(?:components\/home-(?:layout|single)|lib\/home-actions)\./ },
+                // Keep the mutually dependent media readers together. Splitting
+                // them by size breaks initialization in the browser.
+                { name: "media-sample", test: /\/mediabunny\/.*\/sample\.js$/, includeDependenciesRecursively: true },
+                { name: "media-input", test: /\/mediabunny\/.*\/input\.js$/, includeDependenciesRecursively: true },
               ],
             },
           },
@@ -215,6 +249,8 @@ export default defineConfig(({ command, isPreview }) => ({
     external: ["youtubei.js", "bgutils-js", "jsdom", "@electric-sql/pglite"],
   },
   plugins: [
+    previewClientIpPlugin(),
+    previewWasmPlugin(),
     veloExtensionPlugin(),
     pgliteBootstrapPlugin(),
     pgliteAssetsPlugin(),
@@ -234,6 +270,17 @@ export default defineConfig(({ command, isPreview }) => ({
             // manifest + head-tag middleware). Nitro v3 defaults serverDir to
             // false, so removing this silently unwires /?install=1 on deploys.
             serverDir: "./server",
+            rolldownConfig: { onLog: ignoreClientDirective },
+            vercel: {
+              config: {
+                version: 3,
+                routes: [{
+                  src: "/assets/([\\w-]+)\\.wasm",
+                  headers: { "Content-Type": "application/wasm" },
+                  continue: true,
+                }],
+              },
+            },
           }),
         ]
       : []),

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { ProxyActionError, type ProxyHistoryQuery } from "./proxy-action-contracts.ts";
 import { z } from "zod";
 import {
   ByteCountSchema,
@@ -77,8 +78,10 @@ export interface UserProxyRepository {
   add(normalizedUrl: string): Promise<AddProxyResult>;
   list(): Promise<readonly SafeProxyView[]>;
   withSecret<Result>(id: ProxyId, consume: (url: string) => Promise<Result>): Promise<Result | null>;
-  /** Operator-started validation may retest an enabled route held out of automatic routing. */
-  withSecretForValidation<Result>(id: ProxyId, consume: (url: string) => Promise<Result>): Promise<Result | null>;
+  /** An enabled but unreadable route returns null. A disabled or removed one is skipped. */
+  withSecretForValidation<Result>(
+    id: ProxyId, consume: (url: string) => Promise<Result>, onVersion?: (version: string) => void,
+  ): Promise<Result | null | undefined>;
   delete(id: ProxyId): Promise<void>;
   reorder(ids: readonly ProxyId[]): Promise<void>;
   setEnabled(id: ProxyId, enabled: boolean): Promise<void>;
@@ -131,7 +134,16 @@ async function lease(transaction: ProxyQueryExecutor): Promise<void> {
   await transaction.query("select pg_advisory_xact_lock($1)", [LOCK_ID]);
 }
 
-async function insertEvent(
+/**
+ * Identifies what a check tested: the stored credential and the last time the
+ * route was switched on or off. Health and priority writes don't change it.
+ */
+export const proxyConfigVersion = `md5(url_encrypted) || ':' || coalesce((
+  select e.id from velo_proxy_event e
+  where e.proxy_id=velo_proxy.id and e.event_type in ('enabled','disabled')
+  order by e.created_at desc, e.id desc limit 1), '')`;
+
+export async function insertEvent(
   transaction: ProxyQueryExecutor,
   input: { readonly proxyId: ProxyId | null; readonly ref: string; readonly label: string; readonly type: ProxyHistory["eventType"]; readonly verdict?: string; readonly code?: string },
 ): Promise<void> {
@@ -187,22 +199,24 @@ async function latestEvidence(
 ): Promise<Map<string, StageEvidence[]>> {
   const grouped = new Map<string, StageEvidence[]>();
   if (ids.length === 0) return grouped;
+  // Pick the last completed check per route before reading stages. A new
+  // check with no stages supersedes older evidence, including on timestamp ties.
   const result = await database.query(
-    `select r.id as result_id, r.proxy_id, e.stage, e.outcome, e.code, e.http_status, e.duration_ms, e.bytes_read
-     from velo_proxy_validation_result r
+    `select r.id as result_id, routes.proxy_id, e.stage, e.outcome, e.code, e.http_status, e.duration_ms, e.bytes_read
+     from unnest($1::text[]) as routes(proxy_id)
+     cross join lateral (
+       select id from velo_proxy_validation_result
+       where proxy_id = routes.proxy_id and completed_at is not null
+       order by completed_at desc, id desc limit 1
+     ) r
      join velo_proxy_validation_evidence e on e.result_id = r.id
-     where r.proxy_id = any($1::text[])
-     order by r.proxy_id, r.completed_at desc nulls last, e.created_at`,
-    [ids],
+     order by routes.proxy_id, array_position($2::text[], e.stage)`,
+    [ids, VALIDATION_STAGES],
   );
-  const latestResult = new Map<string, string>();
   for (const raw of result.rows) {
     const parsed = EvidenceQuerySchema.safeParse(raw);
     if (!parsed.success) continue;
     const row = parsed.data;
-    const chosen = latestResult.get(row.proxy_id);
-    if (chosen === undefined) latestResult.set(row.proxy_id, row.result_id);
-    else if (chosen !== row.result_id) continue;
     const item = stageEvidence(row);
     if (!item) continue;
     const list = grouped.get(row.proxy_id) ?? [];
@@ -210,6 +224,44 @@ async function latestEvidence(
     grouped.set(row.proxy_id, list);
   }
   return grouped;
+}
+
+export async function proxyHistoryPage(database: ProxyDatabase, query: ProxyHistoryQuery) {
+  const { cursor, limit } = query;
+  // JS Dates truncate microseconds. Recover the exact timestamp in SQL, using
+  // the wire milliseconds only to reject a stale or mismatched cursor.
+  let anchor: string | null = null;
+  if (cursor) {
+    const { rows } = await database.query<{ exact_time: string }>(
+      `select created_at::text as exact_time from velo_proxy_event
+       where id=$1 and date_trunc('milliseconds',created_at)=to_timestamp($2::double precision/1000)`,
+      [cursor.id, cursor.createdAt],
+    );
+    if (!rows.length) throw new ProxyActionError("invalid_cursor", "History cursor is stale.");
+    anchor = rows[0].exact_time;
+  }
+  const { rows } = await database.query<{
+    id: string; proxy_id: string | null; route_ref: string; masked_label: string;
+    event_type: ProxyHistory["eventType"]; verdict: string | null; error_code: string | null; created_at: Date;
+  }>(
+    `select id,proxy_id,route_ref,masked_label,event_type,verdict,error_code,created_at from velo_proxy_event
+     where ($1::text is null or verdict=$1)
+       and ($2::text is null or masked_label like $2)
+       and ($3::double precision is null or created_at>=to_timestamp($3/1000))
+       and ($4::double precision is null or created_at<to_timestamp(($4+1)/1000))
+       and ($5::timestamptz is null or (created_at,id)<($5::timestamptz,$6::text))
+       and ($7::text is null or event_type=$7)
+     order by created_at desc,id desc limit $8`,
+    [query.status ?? null, query.protocol ? query.protocol.toUpperCase() + " %" : null,
+      query.from ?? null, query.to ?? null, anchor, cursor?.id ?? null, query.event ?? null, limit + 1],
+  );
+  const items: ProxyHistory[] = rows.slice(0, limit).map((row) => ({
+    id: row.id, proxyId: row.proxy_id, routeRef: row.route_ref, maskedLabel: row.masked_label,
+    eventType: row.event_type, verdict: row.verdict, errorCode: row.error_code,
+    protocol: row.masked_label.startsWith("SOCKS5 ") ? "socks5" : "http", createdAt: row.created_at.getTime(),
+  }));
+  const last = items.at(-1);
+  return { items, nextCursor: rows.length > limit && last ? { createdAt: last.createdAt, id: last.id } : null };
 }
 
 /**
@@ -223,7 +275,10 @@ async function latestEvidence(
 const LIST_TTL_MS = 30_000;
 const listCache = new WeakMap<ProxyDatabase, { at: number; rows: readonly SafeProxyView[] }>();
 
+const listGeneration = new WeakMap<ProxyDatabase, number>();
+
 export function invalidateProxyListCache(database: ProxyDatabase): void {
+  listGeneration.set(database, (listGeneration.get(database) ?? 0) + 1);
   listCache.delete(database);
 }
 
@@ -266,6 +321,7 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
   };
 
   const list = async (): Promise<readonly SafeProxyView[]> => {
+    const generation = listGeneration.get(database);
     const cached = listCache.get(database);
     if (cached && Date.now() - cached.at < LIST_TTL_MS) return cached.rows;
     await backfillLegacyFingerprints();
@@ -291,7 +347,7 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
         return { id: row.id, routeRef: ref, maskedLabel: `${row.protocol.toUpperCase()} ${ref.slice(0, 8)} ••••:0`, protocol: row.protocol, priority: row.priority, enabled: false, eligible: false, verdict: "misconfigured", stale, lastCheckedAt, evidence } satisfies SafeProxyView;
       }
     });
-    listCache.set(database, { at: Date.now(), rows });
+    if (listGeneration.get(database) === generation) listCache.set(database, { at: Date.now(), rows });
     return rows;
   };
 
@@ -312,7 +368,7 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
         await insertEvent(transaction, { proxyId: id, ref: fingerprint, label: maskedLabel(protocol, fingerprint, normalized), type: "added" });
         return { kind: "added", id };
       });
-      listCache.delete(database);
+      invalidateProxyListCache(database);
       return result;
     },
     list,
@@ -327,10 +383,13 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
       try { plaintext = decryptSecret(stored).plaintext; } catch (error) { if (isProxyConfigurationError(error)) return null; throw error; }
       return consume(plaintext);
     },
-    withSecretForValidation: async (id, consume) => {
-      const result = await database.query<{ url_encrypted: string }>("select url_encrypted from velo_proxy where id=$1 and enabled", [id]);
-      const stored = result.rows[0]?.url_encrypted;
-      if (stored === undefined) return null;
+    withSecretForValidation: async (id, consume, onVersion) => {
+      const { rows: [row] } = await database.query<{ url_encrypted: string; version: string }>(
+        `select url_encrypted, ${proxyConfigVersion} as version from velo_proxy where id=$1 and enabled`, [id],
+      );
+      if (!row) return undefined;
+      onVersion?.(row.version);
+      const stored = row.url_encrypted;
       let plaintext: string;
       try { plaintext = decryptSecret(stored).plaintext; } catch (error) { if (isProxyConfigurationError(error)) return null; throw error; }
       return consume(plaintext);
@@ -346,19 +405,30 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
       await insertEvent(transaction, { proxyId: id, ref, label, type: "deleted" });
       await transaction.query("delete from velo_proxy where id=$1", [id]);
       });
-      listCache.delete(database);
+      invalidateProxyListCache(database);
     },
     reorder: async (ids) => {
       await database.transaction(async (transaction) => {
       await lease(transaction);
-      const count = await transaction.query<{ count: number }>("select count(*)::int as count from velo_proxy");
-      if (count.rows[0]?.count !== ids.length || new Set(ids).size !== ids.length) throw new ProxyReorderError("Reorder must contain every proxy exactly once.");
-      const matched = await transaction.query<{ count: number }>("select count(*)::int as count from velo_proxy where id=any($1::text[])", [ids]);
-      if (matched.rows[0]?.count !== ids.length) throw new ProxyReorderError("Reorder contains an unknown proxy.");
-      await transaction.query("update velo_proxy set priority=priority+$1", [ids.length + 1]);
+      const { rows } = await transaction.query<{ id: string; priority: number }>("select id,priority from velo_proxy");
+      if (rows.length !== ids.length || new Set(ids).size !== ids.length) throw new ProxyReorderError("Reorder must contain every proxy exactly once.");
+      const current = new Set(rows.map((row) => row.id));
+      if (ids.some((id) => !current.has(id))) throw new ProxyReorderError("Reorder contains an unknown proxy.");
+      // Reserve temporary slots disjoint from both old and final positions.
+      // Sparse priorities, even INT_MAX, cannot collide or overflow.
+      const occupied = new Set(rows.map((row) => row.priority));
+      let slot = ids.length;
+      const temporary = ids.map(() => {
+        do { slot++; } while (occupied.has(slot));
+        return slot;
+      });
+      await transaction.query(
+        "update velo_proxy p set priority=t.pos from unnest($1::text[], $2::integer[]) t(id,pos) where p.id=t.id",
+        [ids, temporary],
+      );
       for (const [index, id] of ids.entries()) await transaction.query("update velo_proxy set priority=$1 where id=$2", [index + 1, id]);
       });
-      listCache.delete(database);
+      invalidateProxyListCache(database);
     },
     setEnabled: async (id, enabled) => {
       await database.transaction(async (transaction) => {
@@ -369,7 +439,7 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
       await transaction.query("update velo_proxy set enabled=$1 where id=$2", [enabled, id]);
       await insertEvent(transaction, { proxyId: id, ref: row.credential_fingerprint, label: tryProxyLabel(row, id), type: enabled ? "enabled" : "disabled" });
       });
-      listCache.delete(database);
+      invalidateProxyListCache(database);
     },
     rememberVerdict: async (id, verdict) => {
       await database.transaction(async (transaction) => {
@@ -387,21 +457,28 @@ export function createUserProxyRepository(database: ProxyDatabase): UserProxyRep
         }
       }
       });
-      listCache.delete(database);
+      invalidateProxyListCache(database);
     },
     backfillLegacyFingerprints: async () => {
       await backfillLegacyFingerprints();
-      listCache.delete(database);
+      invalidateProxyListCache(database);
     },
-    invalidateListCache: () => listCache.delete(database),
-    history: async () => {
-      const result = await database.query<{ id: string; proxy_id: string | null; route_ref: string; masked_label: string; event_type: ProxyHistory["eventType"]; verdict: string | null; error_code: string | null; created_at: Date }>("select id,proxy_id,route_ref,masked_label,event_type,verdict,error_code,created_at from velo_proxy_event order by created_at desc,id desc limit 200");
-      return result.rows.map((row) => ({ id: row.id, proxyId: row.proxy_id, routeRef: row.route_ref, maskedLabel: row.masked_label, eventType: row.event_type, verdict: row.verdict, errorCode: row.error_code, protocol: row.masked_label.startsWith("SOCKS5 ") ? "socks5" : "http", createdAt: row.created_at.getTime() }));
+    invalidateListCache: () => invalidateProxyListCache(database),
+    history: async () => (await proxyHistoryPage(database, { limit: 200 })).items,
+    clearHistory: async () => {
+      await database.transaction(async (transaction) => {
+        await lease(transaction);
+        // Keep only the cancellation keys until normal retention expires. An
+        // acknowledged cancellation must still fence a late start after clear.
+        await transaction.query("delete from velo_proxy_validation_run where not cancel_requested");
+        await transaction.query(`delete from velo_proxy_validation_result
+          where run_id in (select id from velo_proxy_validation_run where cancel_requested)`);
+        await transaction.query(`update velo_proxy_validation_run
+          set route_ids='{}',next_cursor=0,total_count=0,completed_count=0,failed_count=0
+          where cancel_requested`);
+        await transaction.query("delete from velo_proxy_event where event_type='validated'");
+      });
+      invalidateProxyListCache(database);
     },
-    clearHistory: async () => database.transaction(async (transaction) => {
-      await lease(transaction);
-      await transaction.query("delete from velo_proxy_validation_run");
-      await transaction.query("delete from velo_proxy_event where event_type='validated'");
-    }),
   };
 }

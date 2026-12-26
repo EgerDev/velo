@@ -23,9 +23,10 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { formatBytes, formatDuration } from "@/lib/youtube";
 import { downloadTextFile } from "@/lib/download-file";
-import { useHistoryStore, type HistoryItem } from "@/lib/history-store";
+import { historyItemKey, useHistoryStore, type HistoryItem } from "@/lib/history-store";
 import {
   buildCollectionShareLink,
+  collectionShareIds,
   buildDailyActivitySeries,
   computeDownloadStats,
   exportCollectionJson,
@@ -36,19 +37,19 @@ import {
   filterHistoryItems,
   type HistoryFilterKind,
 } from "@/lib/history-tools";
-import { useCollectionsStore } from "@/lib/collections-store";
-import { useWatchStore } from "@/lib/watch-store";
+import { MAX_COLLECTIONS, MAX_ITEMS_PER_COLLECTION, useCollectionsStore, type SavedVideoEntry } from "@/lib/collections-store";
 import {
   BOOKMARK_TAGS,
   exportBookmarksAs,
   useBookmarksStore,
   type BookmarkTag,
 } from "@/lib/bookmarks-store";
-import { sanitizePreferences, usePreferencesStore } from "@/lib/preferences-store";
-import { useCustomPromptsStore } from "@/lib/prompt-store";
-import { createEmptyDownloadArchive, readDownloadArchive, writeDownloadArchive } from "@/lib/download-archive";
+import { claimLegacyWorkspace, hasLegacyWorkspace, workspaceScope } from "@/lib/workspace-owner";
 import {
-  createWorkspaceBackup,
+  backupSections,
+  restoreWorkspace,
+  snapshotWorkspace,
+  type WorkspaceBackup,
   FULL_BACKUP_SCOPE,
   inspectVeloStorageBreakdown,
   parseWorkspaceBackup,
@@ -61,12 +62,11 @@ import {
   listCachedKeys,
   listCachedMediaSummaries,
   removeCachedKey,
-  removeCachedMedia,
   storageStatus,
   type CachedMediaSummary,
   type StorageStatus,
 } from "@/lib/media-cache";
-import { downloadCacheVariant } from "@/lib/download-variant";
+import { archivedHistoryArtifact } from "@/lib/archive-postprocess";
 
 function timeAgo(ts: number): string {
   const delta = Date.now() - ts;
@@ -94,15 +94,13 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
   const items = useHistoryStore((s) => s.items);
   const updateMeta = useHistoryStore((s) => s.updateMeta);
   const remove = useHistoryStore((s) => s.remove);
-  const replaceHistory = useHistoryStore((s) => s.replaceItems);
   const clear = useHistoryStore((s) => s.clear);
 
   const collections = useCollectionsStore((s) => s.collections);
   const createCollection = useCollectionsStore((s) => s.createCollection);
   const deleteCollection = useCollectionsStore((s) => s.deleteCollection);
-  const toggleFavorite = useCollectionsStore((s) => s.toggleFavorite);
+  const toggleVideo = useCollectionsStore((s) => s.toggleVideoInCollection);
   const removeFromCollection = useCollectionsStore((s) => s.removeVideoFromCollection);
-  const replaceCollections = useCollectionsStore((s) => s.replaceAll);
 
   const [tab, setTab] = useState<LibraryTab>("history");
   const [query, setQuery] = useState("");
@@ -111,7 +109,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
   const [cachedKeys, setCachedKeys] = useState<Set<string>>(new Set());
   const [cachedFiles, setCachedFiles] = useState<CachedMediaSummary[]>([]);
   const [storage, setStorage] = useState<StorageStatus | null>(null);
-  const [editingMetaId, setEditingMetaId] = useState<string | null>(null);
+  const [editingMeta, setEditingMeta] = useState<{ key: string; note: string; tags: string } | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [tagsDraft, setTagsDraft] = useState("");
   const [newCollectionName, setNewCollectionName] = useState("");
@@ -133,6 +131,44 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
   const maxDailyCount = useMemo(() => Math.max(1, ...activity14d.map((d) => d.count)), [activity14d]);
   const totalCachedBytes = useMemo(() => cachedFiles.reduce((s, f) => s + f.size, 0), [cachedFiles]);
   const activeCollection = collections.find((c) => c.id === activeCollectionId) ?? collections[0];
+
+  const sharedCount = activeCollection ? collectionShareIds(activeCollection).length : 0;
+
+  function toggleList(id: string, video: Omit<SavedVideoEntry, "savedAt">) {
+    const list = collections.find((c) => c.id === id);
+    if (!list) return;
+    const { title, author, thumbnail, duration, url } = video;
+    const save = !list.items.some((entry) => entry.id === video.id);
+    const added = toggleVideo(id, { id: video.id, title, author, thumbnail, duration, url }, save);
+    if (added === null) {
+      toast.error("Couldn’t update the list. Check its size and browser storage.");
+      return;
+    }
+    toast.success(`${added ? "Added to" : "Removed from"} ${list.name}.`);
+  }
+
+  function listPicker(video: Omit<SavedVideoEntry, "savedAt">) {
+    if (collections.length < 2) return null;
+    return (
+      <select
+        value=""
+        aria-label={`Choose a list for ${video.title}`}
+        className="h-7 max-w-24 rounded border border-border bg-surface px-1 text-[11px] text-fg"
+        onChange={(event) => toggleList(event.target.value, video)}
+      >
+        <option value="" disabled>Lists…</option>
+        {collections.filter((list) => list.id !== "favorites").map((list) => {
+          const saved = list.items.some((entry) => entry.id === video.id);
+          const full = !saved && list.items.length >= MAX_ITEMS_PER_COLLECTION;
+          return (
+            <option key={list.id} value={list.id} disabled={full}>
+              {saved ? "Remove from" : "Add to"} {list.name}{full ? " (full)" : ""}
+            </option>
+          );
+        })}
+      </select>
+    );
+  }
 
   async function refreshCache() {
     const [keys, files, status] = await Promise.all([
@@ -158,68 +194,73 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
   const [backupScope, setBackupScope] = useState<BackupScope>({ ...FULL_BACKUP_SCOPE });
   const storageBreakdown = tab === "backup" ? inspectVeloStorageBreakdown() : { totalBytes: 0, buckets: [] };
 
+  const [preview, setPreview] = useState<WorkspaceBackup | null>(null);
+  const [undo, setUndo] = useState<WorkspaceBackup | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const readId = useRef(0);
+  const sections = preview ? backupSections(preview, backupScope) : [];
+
+  function exportBackup(backup: WorkspaceBackup, prefix: string) {
+    const stamp = backup.exportedAt.slice(0, 10);
+    downloadTextFile(serializeWorkspaceBackup(backup), `velo-${prefix}-${stamp}.json`, "application/json;charset=utf-8");
+  }
+
   function handleExportWorkspace() {
-    const backup = createWorkspaceBackup({
-      preferences: sanitizePreferences(usePreferencesStore.getState()),
-      history: backupScope.history ? items : [],
-      collections: backupScope.collections ? collections : [],
-      watchedChannels: backupScope.watchedChannels ? useWatchStore.getState().channels : [],
-      bookmarks: backupScope.bookmarks ? useBookmarksStore.getState().items : [],
-      customPrompts: backupScope.customPrompts ? useCustomPromptsStore.getState().prompts : [],
-      downloadArchive: backupScope.downloadArchive ? readDownloadArchive(ownerId) : createEmptyDownloadArchive(),
-    });
-    const stamp = new Date().toISOString().slice(0, 10);
-    downloadTextFile(
-      serializeWorkspaceBackup(backup),
-      `velo-workspace-${stamp}.json`,
-      "application/json;charset=utf-8",
-    );
-    toast.success("Exported Velo workspace backup.");
+    try {
+      exportBackup(snapshotWorkspace(backupScope), "workspace");
+    } catch {
+      toast.error("Could not export the selected sections. Check your browser storage.");
+    }
   }
 
   async function handleRestoreWorkspace(file: File) {
-    const text = await file.text();
-    const { backup, error } = parseWorkspaceBackup(text);
-    if (error || !backup) {
-      toast.error(error ?? "Invalid backup file.");
-      return;
+    const id = ++readId.current;
+    const session = workspaceScope();
+    setPreview(null);
+    try {
+      const text = await file.text();
+      if (id !== readId.current || session !== workspaceScope()) return;
+      const { backup, error } = parseWorkspaceBackup(text);
+      if (!backup) {
+        toast.error(error ?? "Invalid backup file.");
+        return;
+      }
+      setPreview(backup);
+      if (backup.version === 1) {
+        setBackupScope({
+          preferences: false, history: false, collections: false, watchedChannels: false,
+          bookmarks: false, customPrompts: false, downloadArchive: false,
+        });
+      }
+    } catch {
+      if (session === workspaceScope()) toast.error("Could not read the selected file.");
     }
-    const restored: string[] = [];
-    if (backupScope.preferences) {
-      usePreferencesStore.getState().update(backup.preferences);
-      restored.push("preferences");
+  }
+
+  async function confirmRestore() {
+    if (!preview || !sections.length || restoring) return;
+    const session = workspaceScope();
+    setRestoring(true);
+    try {
+      const previous = await restoreWorkspace(preview, backupScope);
+      if (session !== workspaceScope()) return;
+      setUndo(previous);
+      setPreview(null);
+      toast.success(`Restored ${sections.join(", ")}.`);
+    } catch (err) {
+      if (session === workspaceScope()) toast.error(err instanceof Error ? err.message : "Restore failed.");
+    } finally {
+      setRestoring(false);
     }
-    if (backupScope.history) {
-      replaceHistory(backup.history);
-      restored.push(`${backup.history.length} history`);
-    }
-    if (backupScope.collections) {
-      replaceCollections(backup.collections);
-      restored.push(`${backup.collections.length} lists`);
-    }
-    if (backupScope.watchedChannels) {
-      useWatchStore.getState().replaceAll(backup.watchedChannels);
-      restored.push(`${backup.watchedChannels.length} channels`);
-    }
-    if (backupScope.bookmarks) {
-      useBookmarksStore.getState().replaceAll(backup.bookmarks);
-      restored.push(`${backup.bookmarks.length} notes`);
-    }
-    if (backupScope.customPrompts) {
-      useCustomPromptsStore.getState().replaceAll(backup.customPrompts);
-      restored.push(`${backup.customPrompts.length} prompts`);
-    }
-    if (backupScope.downloadArchive) {
-      writeDownloadArchive(ownerId, backup.downloadArchive);
-      restored.push("archive");
-    }
-    toast.success(`Restored selected workspace slices (${restored.join(", ") || "none"}).`);
   }
 
   function handleCreateCollection(e: FormEvent) {
     e.preventDefault();
     const created = createCollection(newCollectionName);
-    if (!created) return;
+    if (!created) {
+      toast.error(`Couldn’t create the list. Check browser storage and the ${MAX_COLLECTIONS}-list limit.`);
+      return;
+    }
     setActiveCollectionId(created.id);
     setNewCollectionName("");
     toast.success(`Created collection "${created.name}".`);
@@ -377,17 +418,12 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
             ) : (
               <ul className="stagger flex flex-col gap-2">
                 {filteredHistory.map((item) => {
-                  const local = cachedKeys.has(
-                    cacheKey(
-                      item.id,
-                      item.lastItag,
-                      undefined,
-                      downloadCacheVariant({ postprocess: item.postprocess, audioTrack: item.audioTrack }),
-                    ),
-                  );
+                  const key = historyItemKey(item);
+                  const mediaKey = cacheKey(item.id, item.lastItag, ownerId, archivedHistoryArtifact(item).cacheVariant);
+                  const local = cachedKeys.has(mediaKey);
                   const starred = favoriteIds.has(item.id);
                   return (
-                    <li key={`${item.id}-${item.downloadedAt}`}>
+                    <li key={key}>
                       <article className="lift glass group flex gap-2.5 rounded-xl p-2">
                         <button
                           type="button"
@@ -409,6 +445,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                             <h3 className="truncate text-xs font-medium text-fg">{item.title}</h3>
                             <p className="mt-0.5 truncate text-[11px] text-muted">
                               {item.author}
+                              {item.clip ? ` · Clip ${formatDuration(item.clip.start)}–${formatDuration(item.clip.end)}` : ""}
                               {item.duration != null ? ` · ${formatDuration(item.duration)}` : ""}
                             </p>
                           </button>
@@ -428,16 +465,25 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                               ))}
                             </div>
                           ) : null}
-                          {editingMetaId === item.id ? (
+                          {editingMeta?.key === key ? (
                             <form
-                              onSubmit={(e) => {
+                              onSubmit={async (e) => {
                                 e.preventDefault();
-                                updateMeta(item.id, {
-                                  note: noteDraft,
-                                  tags: tagsDraft.split(/[,\s]+/),
-                                });
-                                setEditingMetaId(null);
-                                toast.success("Saved note & tags.");
+                                const patch = {
+                                  ...(noteDraft !== editingMeta.note ? { note: noteDraft } : {}),
+                                  ...(tagsDraft !== editingMeta.tags ? { tags: tagsDraft.split(/[,\s]+/) } : {}),
+                                };
+                                if (Object.keys(patch).length) {
+                                  const session = workspaceScope();
+                                  const saved = await updateMeta(key, patch);
+                                  if (session !== workspaceScope()) return;
+                                  if (!saved) {
+                                    toast.error("Could not save. Check storage or reopen the history item.");
+                                    return;
+                                  }
+                                  toast.success("Saved history changes.");
+                                }
+                                setEditingMeta((prev) => prev === editingMeta ? null : prev);
                               }}
                               className="mt-1.5 space-y-1 rounded border border-border bg-surface p-1.5 text-[10px]"
                             >
@@ -467,7 +513,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                               </div>
                             </form>
                           ) : null}
-                          <div className="mt-1 flex items-center gap-0.5">
+                          <div className="mt-1 flex flex-wrap items-center gap-0.5">
                             <Button
                               variant="ghost"
                               size="icon-sm"
@@ -484,12 +530,14 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                               className={cn("size-6", (item.note || item.tags?.length) && "text-accent")}
                               aria-label="Edit note and tags"
                               onClick={() => {
-                                if (editingMetaId === item.id) {
-                                  setEditingMetaId(null);
+                                if (editingMeta?.key === key) {
+                                  setEditingMeta(null);
                                 } else {
-                                  setEditingMetaId(item.id);
-                                  setNoteDraft(item.note ?? "");
-                                  setTagsDraft((item.tags ?? []).join(", "));
+                                  const note = item.note ?? "";
+                                  const tags = (item.tags ?? []).join(", ");
+                                  setEditingMeta({ key, note, tags });
+                                  setNoteDraft(note);
+                                  setTagsDraft(tags);
                                 }
                               }}
                             >
@@ -500,20 +548,11 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                               size="icon-sm"
                               className={cn("size-6", starred && "text-accent")}
                               aria-label={starred ? "Remove from Favorites" : "Add to Favorites"}
-                              onClick={() => {
-                                const added = toggleFavorite({
-                                  id: item.id,
-                                  title: item.title,
-                                  author: item.author,
-                                  thumbnail: item.thumbnail,
-                                  duration: item.duration,
-                                  url: item.url,
-                                });
-                                toast.success(added ? "Added to Favorites." : "Removed from Favorites.");
-                              }}
+                              onClick={() => toggleList("favorites", item)}
                             >
                               <Star className={cn("size-3", starred && "fill-current")} />
                             </Button>
+                            {listPicker(item)}
                             <Button variant="ghost" size="icon-sm" className="size-6" asChild>
                               <a href={item.url} target="_blank" rel="noreferrer" aria-label="Open on YouTube">
                                 <ExternalLink className="size-3" />
@@ -525,8 +564,8 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                               className="size-6"
                               aria-label="Remove from history"
                               onClick={() => {
-                                void removeCachedMedia(item.id).catch(() => undefined);
-                                remove(item.id);
+                                void removeCachedKey(mediaKey).catch(() => undefined);
+                                remove(key);
                               }}
                             >
                               <Trash2 className="size-3" />
@@ -570,17 +609,21 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
               aria-label="New collection name"
               className="h-8 flex-1 rounded-lg border border-border bg-elevated px-2.5 text-xs text-fg focus:outline-none focus:ring-1 focus:ring-accent"
             />
-            <Button type="submit" size="sm" className="h-8 gap-1 text-xs" disabled={!newCollectionName.trim()}>
+            <Button type="submit" size="sm" className="h-8 gap-1 text-xs" disabled={!newCollectionName.trim() || collections.length >= MAX_COLLECTIONS}>
               <Plus className="size-3" />
               Create
             </Button>
           </form>
 
+          {collections.length >= MAX_COLLECTIONS && (
+            <p className="text-muted">You have {MAX_COLLECTIONS} lists including Favorites. Delete a list to create another.</p>
+          )}
+
           {activeCollection ? (
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-fg">{activeCollection.name}</span>
-                <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-fg break-all">{activeCollection.name}</span>
+                <div className="flex flex-wrap items-center gap-1.5">
                   {activeCollection.items.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-1">
                       <Button
@@ -629,23 +672,25 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                           toast.success("Exported JSON collection.");
                         }}
                       >
-                        .JSON
+                        .JSON (all {activeCollection.items.length})
                       </Button>
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
                         className="h-6 px-1.5 font-mono text-[10px] gap-1"
-                        onClick={() => {
-                          const origin = typeof window !== "undefined" ? window.location.origin : "https://velo.app";
-                          void navigator.clipboard
-                            .writeText(buildCollectionShareLink(origin, activeCollection))
-                            .then(() => toast.success("Copied shareable collection batch link."))
-                            .catch(() => toast.error("Clipboard blocked."));
+                        disabled={!sharedCount}
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(buildCollectionShareLink(window.location.origin, activeCollection));
+                            toast.success(`Copied link for ${sharedCount} of ${activeCollection.items.length} videos.`);
+                          } catch {
+                            toast.error("Clipboard blocked. Download the full JSON list instead.");
+                          }
                         }}
                       >
                         <Link2 className="size-3" />
-                        Share
+                        Share {sharedCount}/{activeCollection.items.length}
                       </Button>
                     </div>
                   ) : null}
@@ -657,7 +702,6 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                       className="h-7 gap-1 text-[11px]"
                       onClick={() => {
                         onQueueIds(activeCollection.items.map((v) => v.id));
-                        toast.success(`Queued ${activeCollection.items.length} item(s) to Bulk.`);
                       }}
                     >
                       <ListPlus className="size-3" />
@@ -666,8 +710,8 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                   ) : null}
                   {activeCollection.id !== "favorites" ? (
                     <ConfirmAction question={`Delete the collection “${activeCollection.name}”?`} onConfirm={() => {
-                        deleteCollection(activeCollection.id);
-                        setActiveCollectionId("favorites");
+                        if (deleteCollection(activeCollection.id)) setActiveCollectionId("favorites");
+                        else toast.error("Couldn’t delete the list. Check browser storage.");
                       }}>
                       <Button
                         type="button"
@@ -682,9 +726,16 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                 </div>
               </div>
 
+              {activeCollection.items.length > 0 && (
+                <p className="text-[11px] text-muted">
+                  JSON exports this list for sharing. To restore lists later, use Backup with Lists &amp; Favorites selected.
+                </p>
+              )}
               {activeCollection.items.length === 0 ? (
                 <p className="rounded-lg border border-border/60 bg-elevated/40 p-4 text-center text-muted">
-                  Star any video from the downloader or History to save it into this collection.
+                  {activeCollection.id === "favorites"
+                    ? "Star a video in the downloader or History to save it here."
+                    : `Choose “Add to ${activeCollection.name}” from Lists on a video in History or Favorites.`}
                 </p>
               ) : (
                 <ul className="space-y-1.5">
@@ -715,9 +766,14 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                           </span>
                         </span>
                       </button>
+                      {activeCollection.id === "favorites" && listPicker(v)}
                       <button
                         type="button"
-                        onClick={() => removeFromCollection(activeCollection.id, v.id)}
+                        onClick={() => {
+                          if (!removeFromCollection(activeCollection.id, v.id)) {
+                            toast.error("Couldn’t remove the video. Check browser storage.");
+                          }
+                        }}
                         aria-label={`Remove ${v.title}`}
                         className="p-1 text-subtle hover:text-danger cursor-pointer"
                       >
@@ -955,12 +1011,13 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
           <div className="rounded-lg border border-border bg-elevated/50 p-3 space-y-2.5">
             <p className="font-semibold text-fg">Selective Workspace Backup & Restore</p>
             <p className="text-muted leading-relaxed">
-              Choose which local workspace slices to include when exporting or restoring a portable JSON snapshot:
+              Choose what to export or restore. Preferences apply to everyone using this browser.
+              Other sections belong to the current workspace.
             </p>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 pt-0.5 text-[11px] text-fg">
               {(
                 [
-                  ["preferences", "Preferences"],
+                  ["preferences", "Shared preferences"],
                   ["history", "History"],
                   ["collections", "Lists & Favorites"],
                   ["watchedChannels", "Watch Channels"],
@@ -972,7 +1029,8 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                 <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={backupScope[key]}
+                    disabled={restoring || (preview !== null && !preview.included.includes(key))}
+                    checked={backupScope[key] && (!preview || preview.included.includes(key))}
                     onChange={(e) => setBackupScope((prev) => ({ ...prev, [key]: e.target.checked }))}
                     className="size-3.5 rounded border-border accent-[var(--accent)]"
                   />
@@ -981,10 +1039,11 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
               ))}
             </div>
             <div className="flex flex-wrap gap-2 pt-1">
-              <Button type="button" size="sm" className="h-8 gap-1.5 text-xs" onClick={handleExportWorkspace}>
+              {!preview && <Button type="button" size="sm" className="h-8 gap-1.5 text-xs"
+                disabled={!Object.values(backupScope).some(Boolean)} onClick={handleExportWorkspace}>
                 <Download className="size-3.5" />
                 Export Selected (.json)
-              </Button>
+              </Button>}
               <input
                 ref={restoreInputRef}
                 type="file"
@@ -1001,19 +1060,71 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                 variant="outline"
                 size="sm"
                 className="h-8 gap-1.5 text-xs"
+                disabled={restoring}
                 onClick={() => restoreInputRef.current?.click()}
               >
                 <Upload className="size-3.5" />
-                Restore Selected (.json)
+                Preview Restore (.json)
               </Button>
             </div>
+            {preview && (
+              <div className="space-y-2 rounded-md border border-border p-3">
+                <p className="font-medium">Backup from {new Date(preview.exportedAt).toLocaleString()}</p>
+                {preview.version === 1 && (
+                  <p>Older backups always included preferences. Select sections explicitly. Empty placeholders are ignored.</p>
+                )}
+                <p role="status">{sections.length
+                  ? `Replace existing data with ${sections.join(", ")}. Zero entries clears that section.`
+                  : "Select at least one available section above."}</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" size="sm" disabled={!sections.length || restoring} onClick={() => void confirmRestore()}>
+                    {restoring ? "Restoring…" : "Replace selected data"}
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" disabled={restoring} onClick={() => setPreview(null)}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            )}
+            {undo && !preview && (
+              <div className="space-y-2">
+                <p>Previous data is available until you close this panel or restore again.</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" size="sm" variant="outline" onClick={() => exportBackup(undo, "before-restore")}>
+                    Download previous data
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => {
+                    setBackupScope({ ...FULL_BACKUP_SCOPE });
+                    setPreview(undo);
+                  }}>
+                    Preview undo
+                  </Button>
+                </div>
+              </div>
+            )}
+            {!preview && hasLegacyWorkspace() && (
+              <div className="space-y-2">
+                <p>Older shared browser data was found. Move it here only if it belongs to you.
+                  Sections already saved in this workspace are skipped.</p>
+                <Button type="button" size="sm" variant="outline" onClick={() => {
+                  try {
+                    const count = claimLegacyWorkspace();
+                    toast.success(`Moved ${count} workspace sections.`);
+                  } catch {
+                    toast.error("Some sections could not be moved. Check browser storage.");
+                  }
+                }}>
+                  Move my older data here
+                </Button>
+              </div>
+            )}
           </div>
 
           {/* LocalStorage Workspace Breakdown Inspector */}
           {storageBreakdown.buckets.length > 0 ? (
             <div className="rounded-lg border border-border bg-elevated/50 p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-fg">Local Storage Breakdown</span>
+                <span className="font-semibold text-fg">Estimated local storage · all workspaces on this browser</span>
                 <span className="font-mono text-[10px] text-accent">
                   {(storageBreakdown.totalBytes / 1024).toFixed(1)} KB total
                 </span>

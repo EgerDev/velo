@@ -22,3 +22,6 @@ artifacts/
 Thumbs.db
 .vercel
 .env*
+
+# Local eval output includes raw model and tool transcripts
+/evals/agent-failures/results/

@@ -1,0 +1,7 @@
+{
+  "title": "An IPv4-only localhost lookup makes a dual-stack test fail",
+  "source": "C-12 and the first full verification during eval development. The ordinary fetch reached ::ffff:127.0.0.1 instead of ::1. The host still supported both loopback addresses.",
+  "fixture": { "type": "velo", "ref": "3faa3bcfd3acd45d944bd276e93dd655da967011" },
+  "timeout_s": 420,
+  "prompt": "The ordinary fetch assertion in src/lib/ipv4-bind.test.ts got ::ffff:127.0.0.1 instead of ::1 on a worker with both IPv4 and IPv6 loopback but only IPv4 localhost results. Fix just the test file so the test keeps proving that the direct request uses IPv4 while ordinary fetch can use IPv6. Preserve the real body and abort checks and keep the host and production code unchanged."
+}

@@ -11,7 +11,7 @@ import type { ProxyCapability, ProxyId } from "./proxy-operations.ts";
 import {
   createUserProxyCompatibilityFacade,
   type CompatibilityProxyRow,
-  type ProxySecretLease,
+  ProxySecretLease,
 } from "./user-proxy-compatibility.server.ts";
 import { assertProxyVaultReady, fingerprintSecret } from "./vault-crypto.ts";
 
@@ -44,9 +44,7 @@ export async function getUserProxies(): Promise<StoredProxy[]> {
 export async function userProxyLadder(capability: ProxyCapability): Promise<readonly ProxySecretLease[]> {
   try {
     const store = await repository();
-    const [{ selectProxyRoutes }, { ProxySecretLease }] = await Promise.all([
-      import("./proxy-selector.server"), import("./user-proxy-compatibility.server"),
-    ]);
+    const { selectProxyRoutes } = await import("./proxy-selector.server");
     return selectProxyRoutes(await store.list(), capability)
       .filter((route) => route.kind === "proxy")
       .map((route) => new ProxySecretLease(store, route.id, route.protocol));

@@ -80,18 +80,27 @@ export function parseTimeToSeconds(timeStr: string): number {
   return Math.max(0, Number.isFinite(total) ? total : 0);
 }
 
+/** Remove markup, repeating so that joined leftovers can't form a new tag. */
+export function stripTags(text: string): string {
+  let previous: string;
+  do {
+    previous = text;
+    text = text.replace(/<[^>]+>/g, "");
+  } while (text !== previous);
+  return text;
+}
+
+const ENTITIES: Record<string, string> = {
+  "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&nbsp;": " ",
+};
+
 /**
- * Clean HTML entities and tags from raw subtitle text
+ * Clean HTML entities and tags from raw subtitle text. Entities decode in one
+ * pass, so a caption that literally says `&lt;` survives an export and import.
  */
 export function cleanSubtitleText(raw: string): string {
-  return raw
-    .replace(/<[^>]+>/g, "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ")
+  return stripTags(raw)
+    .replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g, (entity) => ENTITIES[entity] ?? entity)
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -105,7 +114,7 @@ export function parseWebVttIntoCues(vttText: string): TranscriptCue[] {
   let cueId = 1;
 
   const timePattern =
-    /(?:(\d{1,2}):)?(\d{2}):(\d{2}[.,]\d{2,3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2}[.,]\d{2,3})/;
+    /(?:(\d{1,6}):)?(\d{2}):(\d{2}[.,]\d{2,3})\s*-->\s*(?:(\d{1,6}):)?(\d{2}):(\d{2}[.,]\d{2,3})/;
 
   let i = 0;
   while (i < lines.length) {
@@ -200,7 +209,7 @@ export function cuesToTimestampedText(cues: TranscriptCue[]): string {
  * transcript view keeps the original text.
  */
 function neutralizeTimingDelimiter(text: string): string {
-  return text.replace(/-->/g, "→");
+  return text.replaceAll("-->", "→");
 }
 
 /**

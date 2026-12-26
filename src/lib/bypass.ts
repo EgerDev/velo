@@ -321,6 +321,7 @@ async function tryProgressive(
 }
 
 export async function fetchSameHopBlob(opts: {
+  allowHlsFallback?: boolean;
   videoId: string;
   itag: number;
   pot?: string | null;
@@ -363,7 +364,7 @@ export async function fetchSameHopBlob(opts: {
           const why = err instanceof Error ? err.message : "progressive failed";
           if (signal?.aborted || /abort/i.test(why)) throw err;
           errors.push(why);
-          if (player.hlsManifestUrl && !isImaUrl(player.hlsManifestUrl) && !isAudioItag(itag)) {
+          if (opts.allowHlsFallback !== false && player.hlsManifestUrl && !isImaUrl(player.hlsManifestUrl) && !isAudioItag(itag)) {
             onProgress?.(`${relay.id} HLS fallback`, 18);
             return await hlsThroughHop(relay, player.hlsManifestUrl, videoId, signal, onProgress, hlsPreferHeight(itag), pot ?? null);
           }

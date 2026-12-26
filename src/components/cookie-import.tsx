@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   Activity,
@@ -34,6 +34,7 @@ import { cn } from "@/lib/utils";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { clearVault, saveVault, validateVaultSession } from "@/lib/vault";
 import { SessionGuide, type BrowserTab } from "@/components/session-guide";
+import { workspaceScope } from "@/lib/workspace-owner";
 import { GUEST } from "@/lib/guest-copy";
 
 type FilePickerWindow = Window & {
@@ -54,6 +55,7 @@ export type PendingCookieImport = {
 type CookieImportProps = {
   revealSignal?: number;
   initialOpen?: boolean;
+  initialRevision?: string;
   pendingImport?: PendingCookieImport | null;
   onImportComplete?: (id: number) => void;
 };
@@ -61,6 +63,7 @@ type CookieImportProps = {
 export function CookieImport({
   revealSignal = 0,
   initialOpen = false,
+  initialRevision = "",
   pendingImport = null,
   onImportComplete,
 }: CookieImportProps = {}) {
@@ -96,6 +99,8 @@ export function CookieImport({
     hasSid?: boolean;
   } | null>(null);
   const [probing, setProbing] = useState(false);
+  const [revision, setRevision] = useState(initialRevision);
+  const [deletion, setDeletion] = useState<"idle" | "clearing" | "failed" | "conflict">("idle");
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -110,13 +115,41 @@ export function CookieImport({
   const persistRef = useRef<(text: string, source: string) => Promise<void>>(async () => undefined);
   const processingImportId = useRef<number | null>(null);
 
+  // Abort ownership of the result synchronously on teardown. The server may
+  // still finish the write, but it can no longer publish to the next session.
+  const mounted = useRef(false);
+  const operation = useRef(0);
+  // Paste and drop handlers also run outside the disabled form controls.
+  const writing = useRef(false);
+  useLayoutEffect(() => {
+    const activeOperation = operation;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      activeOperation.current++;
+      writing.current = false;
+      processingImportId.current = null;
+    };
+  }, [user?.id, isPending]);
+
   async function persistText(text: string, source: string) {
+    if (!mounted.current || isPending || deletion === "clearing") return;
+    if (writing.current) {
+      toast.info("A session change is in progress. Try again when it finishes.");
+      return;
+    }
+    const owner = workspaceScope();
+    const id = ++operation.current;
+    const current = () => mounted.current && id === operation.current && owner === workspaceScope();
     if (!user) {
       setStatus("Sign in to save YouTube credentials.");
       return;
     }
+    writing.current = true;
     setBusy(true);
     setStatus(null);
+    setProbeResult(null);
+    setProbing(false);
     try {
       const har = isHarJson(text) ? parseHar(text) : null;
       const harCookies = har?.cookies?.netscape;
@@ -127,43 +160,49 @@ export function CookieImport({
       }
       const cookies = harCookies ?? parseCookieImport(text).netscape;
       let saved = count > 0 ? null : await saveVault({ data: { cookies, replaceExisting: false } });
+      if (!current()) return;
       if (saved?.count == null) {
         const description = count > 0 ? `${count} saved YouTube session cookies` : "saved YouTube credentials";
         if (!window.confirm(`Replace your ${description} with the ones from ${source}?`)) {
           setStatus("Import cancelled — your saved session was left unchanged.");
           return;
         }
+        if (!current()) return;
         saved = await saveVault({ data: { cookies, replaceExisting: true } });
+        if (!current()) return;
       }
       if (saved.count === null) throw new Error("Could not save YouTube credentials.");
 
       if (har) useHarStore.getState().setFromParse(har);
-      setRaw(cookies);
+      setRaw(cookies, owner);
+      setRevision(saved.revision);
       const report = analyzeCookieFormat(cookies);
-      const successDetail = harCookies
-        ? (report.hasSapisid ? " Verified for 1080p & DASH." : "")
-        : " Credentials verified for yt-dlp.";
-      const extra = report.issues[0] ? ` ${report.issues[0]}` : successDetail;
+      const extra = report.issues[0] ? ` ${report.issues[0]}` : "";
+      setDeletion("idle");
       setStatus(`Saved ${saved.count} cookies from ${source} (${report.format}).${extra}`);
       setManualText("");
       toast.success(`Imported ${saved.count} session cookies`);
     } catch (err) {
+      if (!current()) return;
       setStatus(err instanceof Error ? err.message : "Could not import cookies.");
       toast.error(err instanceof Error ? err.message : "Failed to import cookies.");
     } finally {
-      setBusy(false);
+      if (current()) {
+        writing.current = false;
+        setBusy(false);
+      }
     }
   }
   persistRef.current = persistText;
 
   useEffect(() => {
-    if (!pendingImport || !user) return;
+    if (!pendingImport || !user || busy || writing.current || deletion === "clearing") return;
     if (processingImportId.current === pendingImport.id) return;
     processingImportId.current = pendingImport.id;
     void persistRef.current(pendingImport.text, pendingImport.source).finally(() => {
-      onImportComplete?.(pendingImport.id);
+      if (mounted.current) onImportComplete?.(pendingImport.id);
     });
-  }, [pendingImport, user, onImportComplete]);
+  }, [pendingImport, user, onImportComplete, deletion, busy]);
 
   useEffect(() => {
     if (!open || !user) return;
@@ -178,9 +217,14 @@ export function CookieImport({
   }, [open, user]);
 
   async function testConnection() {
+    const id = operation.current;
+    const owner = workspaceScope();
+    const current = () => mounted.current && id === operation.current && owner === workspaceScope();
     setProbing(true);
+    setProbeResult(null);
     try {
-      const res = await validateVaultSession();
+      const res = await validateVaultSession({ data: { revision } });
+      if (!current()) return;
       if (!res.probed) {
         toast.error(res.error || "No active session in vault.");
         setProbeResult(null);
@@ -195,26 +239,51 @@ export function CookieImport({
         }
       }
     } catch {
-      toast.error("Failed to reach YouTube verification endpoint.");
+      if (current()) toast.error("Failed to reach YouTube verification endpoint.");
     } finally {
-      setProbing(false);
+      if (current()) setProbing(false);
     }
   }
 
   async function wipe() {
+    if (writing.current) return;
+    const id = ++operation.current;
+    const owner = workspaceScope();
+    const current = () => mounted.current && operation.current === id && owner === workspaceScope();
+    setDeletion("clearing");
+    writing.current = true;
     setBusy(true);
     setStatus(null);
     setProbeResult(null);
+    setProbing(false);
     try {
       clear();
       useHarStore.getState().clear();
-      await clearVault();
+      let result = await clearVault({ data: { revision } });
+      if (!current()) return;
+      if (!result.ok) {
+        const confirmed = window.confirm("The saved YouTube session changed in another tab or device. Clear that newer session too?");
+        if (!current()) return;
+        if (confirmed) {
+          result = await clearVault({ data: { revision: result.revision } });
+          if (!current()) return;
+        }
+        if (!result.ok) {
+          setDeletion("conflict");
+          return;
+        }
+      }
+      setRevision("");
+      setDeletion("idle");
       setStatus("Session cleared.");
       toast.success("Credentials cleared from vault");
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : "Could not clear.");
+    } catch {
+      if (current()) setDeletion("failed");
     } finally {
-      setBusy(false);
+      if (current()) {
+        writing.current = false;
+        setBusy(false);
+      }
     }
   }
 
@@ -223,13 +292,17 @@ export function CookieImport({
       toast.error("File is too large (>25MB). Please export a filtered HAR or text cookie export.");
       return;
     }
-    await persistText(await file.text(), file.name);
+    const id = operation.current;
+    const text = await file.text();
+    if (id === operation.current) await persistText(text, file.name);
   }
 
   async function grab() {
+    const id = operation.current;
     setStatus("Looking on clipboard…");
     try {
       const text = await navigator.clipboard.readText();
+      if (id !== operation.current) return;
       if (text && looksLikeSessionExport(text)) {
         await persistText(text, "clipboard");
         return;
@@ -237,6 +310,7 @@ export function CookieImport({
     } catch {
       /* file picker next */
     }
+    if (id !== operation.current) return;
     const picker = (window as FilePickerWindow).showOpenFilePicker;
     try {
       if (picker) {
@@ -248,7 +322,8 @@ export function CookieImport({
             },
           ],
         });
-        await importFile(await handle.getFile());
+        const file = await handle.getFile();
+        if (id === operation.current) await importFile(file);
         return;
       }
     } catch (err) {
@@ -492,7 +567,7 @@ export function CookieImport({
                     Check your session
                   </p>
                   <p className="text-xs text-muted mt-0.5">
-                    Asks YouTube whether your saved cookies still unlock full-resolution downloads.
+                    Checks whether YouTube recognizes your saved session as signed in.
                   </p>
                 </div>
                 <Button
@@ -500,7 +575,7 @@ export function CookieImport({
                   variant="secondary"
                   size="sm"
                   className="text-xs shrink-0"
-                  disabled={probing || count === 0}
+                  disabled={busy || probing || count === 0}
                   onClick={() => void testConnection()}
                 >
                   <RefreshCw className={cn("size-3.5 mr-1.5", probing && "animate-spin")} />
@@ -538,7 +613,7 @@ export function CookieImport({
 
               {raw && count > 0 ? <CookieFacts raw={raw} /> : (
                 <div className="rounded-lg bg-surface border border-border p-3.5 text-center text-xs text-muted">
-                  No cookies saved yet — add them from the <strong className="text-fg">Import</strong> or <strong className="text-fg">Paste</strong> tab.
+                  No local cookies. Add them from the <strong className="text-fg">Import</strong> or <strong className="text-fg">Paste</strong> tab.
                 </div>
               )}
 
@@ -557,6 +632,19 @@ export function CookieImport({
               {error}
             </p>
           ) : null}
+          {count > 0 && !busy && !probing && !probeResult ? (
+            <p className="text-xs text-muted" role="status">Imported, unchecked. Use Health to check this session with YouTube.</p>
+          ) : null}
+          {deletion === "conflict" ? (
+            <p className="text-xs text-muted" role="status">
+              The newer session is still in the vault. Reload to use it or retry to review the change.
+            </p>
+          ) : null}
+          {deletion === "failed" ? (
+            <p className="text-xs text-danger" role="alert">
+              Cleared on this device only. The vault may still contain your session. Reconnect and retry before reloading.
+            </p>
+          ) : null}
           {status ? (
             <p className="rounded-md bg-surface border border-border p-2.5 text-xs text-fg">
               {status}
@@ -569,7 +657,7 @@ export function CookieImport({
               <Shield className="size-3 text-subtle" />
               <span>Encrypted, sent only to YouTube, never shared</span>
             </span>
-            {count > 0 ? (
+            {count > 0 || deletion !== "idle" ? (
               <Button
                 type="button"
                 variant="destructive"
@@ -579,7 +667,7 @@ export function CookieImport({
                 onClick={() => void wipe()}
               >
                 <Trash2 className="size-3 mr-1" />
-                Clear Session
+                {deletion === "clearing" ? "Clearing…" : deletion !== "idle" ? "Retry clear" : "Clear Session"}
               </Button>
             ) : null}
           </div>

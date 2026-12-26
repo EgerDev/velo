@@ -1,3 +1,4 @@
+import { useTextCopy } from "@/components/use-text-copy";
 import { memo, useMemo, useState } from "react";
 import {
   AlignLeft,
@@ -88,6 +89,7 @@ export function TranscriptReader(props: TranscriptViewProps) {
     video,
   } = props;
 
+  const { copy, fallback } = useTextCopy(activeCues);
   const [showFindReplace, setShowFindReplace] = useState(false);
   const [showSubtitlePro, setShowSubtitlePro] = useState(false);
   const [showInsights, setShowInsights] = useState(false);
@@ -143,12 +145,12 @@ export function TranscriptReader(props: TranscriptViewProps) {
     if (!video) return;
     const link = video.url ? `, https://youtu.be/${video.id}?t=${Math.floor(startSec)}` : "";
     const text = `"${quote}" — ${video.author} (${video.title} @ ${startFormatted}${link})`;
-    void navigator.clipboard.writeText(text);
-    toast.success(video.url ? "Copied attributed quote with timestamp link." : "Copied attributed quote.");
+    void copy("quote", text, video.url ? "Copied attributed quote with timestamp link." : "Copied attributed quote.");
   }
 
   return (
     <div className="lg:col-span-7 space-y-4">
+      {fallback}
       {/* Actions & Exporter Bar */}
       <div className="panel p-4 space-y-3">
         {/* Search Bar + Case/Regex toggles */}
@@ -978,7 +980,9 @@ const CueRows = memo(function CueRows({
   onCopyQuote: (text: string, startSec: number, startFormatted: string) => void;
   onQuoteCard: (text: string, startFormatted: string) => void;
 }) {
-  const [editingId, setEditingId] = useState<number | null>(null);
+  // Bind the draft to this immutable cue. A redaction or track change
+  // replaces its object even if the numeric cue ID stays the same.
+  const [editingCue, setEditingCue] = useState<TranscriptViewProps["filteredCues"][number] | null>(null);
   const [draft, setDraft] = useState("");
 
   return (
@@ -990,7 +994,7 @@ const CueRows = memo(function CueRows({
       gap={10}
       renderRow={(cue, index) => {
         const isDeleted = deletedCueIds.has(cue.id);
-        const isEditing = editingId === cue.id;
+        const isEditing = editingCue === cue;
         return (
           <div
             className={cn(
@@ -1017,9 +1021,9 @@ const CueRows = memo(function CueRows({
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       editCueText(cue.id, draft);
-                      setEditingId(null);
+                      setEditingCue(null);
                     } else if (e.key === "Escape") {
-                      setEditingId(null);
+                      setEditingCue(null);
                     }
                   }}
                   aria-label="Edit cue text"
@@ -1032,7 +1036,7 @@ const CueRows = memo(function CueRows({
                   className="h-7 px-2 text-[11px]"
                   onClick={() => {
                     editCueText(cue.id, draft);
-                    setEditingId(null);
+                    setEditingCue(null);
                   }}
                 >
                   Save
@@ -1043,7 +1047,7 @@ const CueRows = memo(function CueRows({
                   size="sm"
                   className="h-7 px-1.5 text-[11px]"
                   aria-label="Cancel cue edit"
-                  onClick={() => setEditingId(null)}
+                  onClick={() => setEditingCue(null)}
                 >
                   <X className="size-3" />
                 </Button>
@@ -1089,7 +1093,7 @@ const CueRows = memo(function CueRows({
                   <button
                     type="button"
                     onClick={() => {
-                      setEditingId(cue.id);
+                      setEditingCue(cue);
                       setDraft(cue.text);
                     }}
                     className="text-subtle hover:text-fg p-1 cursor-pointer rounded-sm"

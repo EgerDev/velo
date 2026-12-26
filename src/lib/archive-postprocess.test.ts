@@ -113,12 +113,12 @@ test("history artifacts preserve the postprocess variant needed for an honest re
     postprocess: split,
   }), {
     filename: "A video - chapters.zip",
-    cacheVariant: "split",
+    cacheVariant: "v2:zip|split",
     postprocess: split,
   });
   assert.deepEqual(archivedHistoryArtifact({ title: "A video", lastExt: "mp4" }), {
     filename: "A video.mp4",
-    cacheVariant: "",
+    cacheVariant: "v2:mp4",
     postprocess: undefined,
   });
 });

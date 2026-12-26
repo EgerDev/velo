@@ -36,5 +36,14 @@ export const proxyActionHandlers = {
   cancelProxyValidationRun: invokeProxyAction,
   getProxyValidationRun: invokeProxyAction,
 } as const;
-const historyQuerySchema = z.object({ limit: z.number().int().min(1).max(50).default(25), cursor: z.object({ createdAt: z.number().int().nonnegative(), id: z.string().uuid() }).optional(), status: z.enum(["unknown","checking","healthy","degraded","blocked","unreachable","unsafe_tls","misconfigured"]).optional(), protocol: z.enum(["http","socks5"]).optional(), from: z.number().int().nonnegative().optional(), to: z.number().int().nonnegative().optional() }).refine((value) => value.from === undefined || value.to === undefined || value.from <= value.to, { message: "Invalid date range" });
-export function parseProxyHistoryQuery(input: unknown): z.infer<typeof historyQuerySchema> { return historyQuerySchema.parse(input); }
+const historyQuerySchema = z.object({
+  limit: z.number().int().min(1).max(50).default(25),
+  cursor: z.object({ createdAt: z.number().int().nonnegative(), id: z.string().uuid() }).optional(),
+  status: z.enum(["unknown","checking","healthy","degraded","blocked","unreachable","unsafe_tls","misconfigured"]).optional(),
+  protocol: z.enum(["http","socks5"]).optional(),
+  event: z.enum(["added","updated","enabled","disabled","reordered","validated","deleted"]).optional(),
+  from: z.number().int().nonnegative().optional(),
+  to: z.number().int().nonnegative().optional(),
+}).refine((value) => value.from === undefined || value.to === undefined || value.from <= value.to, { message: "Invalid date range" });
+export type ProxyHistoryQuery = z.infer<typeof historyQuerySchema>;
+export function parseProxyHistoryQuery(input: unknown): ProxyHistoryQuery { return historyQuerySchema.parse(input); }

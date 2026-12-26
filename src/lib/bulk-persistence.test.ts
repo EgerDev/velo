@@ -24,6 +24,7 @@ test("queue snapshots round-trip settings and item metadata", () => {
   const [item] = createBulkItems(["jNQXAC9IVRw"], "720p");
   item.title = "Me at the zoo";
   item.author = "jawed";
+  item.channelId = "UC" + "a".repeat(22);
   item.collectionTitle = "Favorites";
   item.collectionIndex = 3;
   const snapshot = {
@@ -34,7 +35,7 @@ test("queue snapshots round-trip settings and item metadata", () => {
     expandPlaylists: false,
     playlistLimit: 200,
     outputTemplate: "{index} - {title}.{ext}",
-    queueOptions: { ...DEFAULT_BULK_OPTIONS, maxConcurrency: 3 },
+    queueOptions: { ...DEFAULT_BULK_OPTIONS, maxConcurrency: 3, sanitizationMode: "ascii-slug" as const },
   };
   const restored = parseBulkQueueSnapshot(serializeBulkQueueSnapshot(snapshot));
   assert.equal(restored?.items.length, 1);
@@ -46,6 +47,8 @@ test("queue snapshots round-trip settings and item metadata", () => {
   assert.equal(restored?.playlistLimit, 200);
   assert.equal(restored?.outputTemplate, "{index} - {title}.{ext}");
   assert.equal(restored?.queueOptions.maxConcurrency, 3);
+  assert.equal(restored?.queueOptions.sanitizationMode, "ascii-slug");
+  assert.equal(restored?.items[0].channelId, item.channelId);
 });
 
 test("interrupted active items restore as ready instead of pretending partial files resume", () => {
@@ -111,4 +114,27 @@ test("queue storage is isolated per owner", () => {
   assert.equal(readPersistedBulkQueue("u:alice", storage)?.items.length, 1);
   assert.equal(readPersistedBulkQueue("u:bob", storage), null);
   assert.equal(readPersistedBulkQueue("guest", storage), null);
+});
+
+test("queue recovery preserves custom names and rows beyond the former 1,000 item cutoff", () => {
+  const storage = memoryStorage();
+  for (const count of [999, 1000, 1001]) {
+    const items = createBulkItems(Array.from({ length: count }, (_, i) => String(i).padStart(11, "0")));
+    items[0].customFilename = "Chapter 1 – Café";
+    items[0].selectedItag = 137; // older saves can have a stale selection
+    items[count - 1].preset = "audio";
+    const snapshot = {
+      version: 1 as const, updatedAt: 1, items, globalPreset: "1080p" as const,
+      expandPlaylists: true, playlistLimit: 500, outputTemplate: "{title}.{ext}", queueOptions: DEFAULT_BULK_OPTIONS,
+    };
+    assert.equal(writePersistedBulkQueue("guest", snapshot, storage), true);
+    const restored = readPersistedBulkQueue("guest", storage);
+    assert.deepEqual(restored?.items.map((row) => row.id), items.map((row) => row.id));
+    assert.equal(restored?.items[0].customFilename, "Chapter 1 – Café");
+    assert.equal(restored?.items[0].selectedItag, null);
+    assert.equal(restored?.items.at(-1)?.preset, "audio");
+    const full = { ...storage, setItem: () => { throw new Error("quota exceeded"); } };
+    assert.equal(writePersistedBulkQueue("guest", { ...snapshot, items: [] }, full), false);
+    assert.equal(readPersistedBulkQueue("guest", storage)?.items.length, count);
+  }
 });

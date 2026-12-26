@@ -1,6 +1,7 @@
 import { createAuthClient } from "better-auth/react";
 import { GROK_PROVIDERS } from "./providers";
-import { shouldUseOAuthPopup } from "./oauth-popup";
+import { isSandboxHost, oauthMode } from "./oauth-popup";
+import { runSignOut } from "../../../scripts/sign-out-plan.mjs";
 
 export { GROK_PROVIDERS };
 
@@ -59,13 +60,19 @@ export const authClient = createAuthClient({
   },
 });
 
+export function providerSignInMode() {
+  if (typeof window === "undefined") return "redirect";
+  return oauthMode(window.location.hostname, window.parent !== window, import.meta.env.DEV);
+}
+
 export async function signIn(
   providerId: string,
   opts: { callbackURL?: string; errorCallbackURL?: string } = {},
 ) {
   if (typeof window === "undefined") throw new Error("Sign-in needs a browser.");
-  const framed = window.parent !== window;
-  if (shouldUseOAuthPopup(window.location.hostname, framed)) {
+  const mode = providerSignInMode();
+  if (mode === "new-tab") throw new Error("Open Velo in a new tab to sign in with a provider.");
+  if (mode === "popup") {
     await openSignInPopup(providerId);
     return;
   }
@@ -78,13 +85,43 @@ export async function signIn(
 }
 
 export async function signOut() {
+  const hasBearer = Boolean(getBearerToken());
+  // Email sign-in can also set a bearer on a deployment. Only a partitioned
+  // sandbox preview with a bearer may rely on local removal alone.
+  const livePreview = hasBearer && import.meta.env.DEV && window.parent !== window &&
+    isSandboxHost(window.location.hostname);
+  const controller = new AbortController();
+  const { signal } = controller;
+  let gateManaged = false;
   try {
-    const { error } = await authClient.signOut();
-    if (error) throw new Error(error.message || "Sign-out failed.");
+    await runSignOut({
+      livePreview,
+      hasBearer,
+      async requestSignOut() {
+        const { data, error } = await authClient.signOut({ fetchOptions: { signal } });
+        if (error || !data?.success) throw new Error("Sign-out failed.");
+        if (livePreview) return;
+        // Check the cookie that a fresh page will actually send, without
+        // attaching the old preview bearer or accepting a cached response.
+        const session = await fetch("/api/auth/get-session", { cache: "no-store", signal });
+        if (!session.ok) throw new Error("Could not confirm sign-out.");
+        if ((await session.json()) !== null) {
+          if (session.headers.get("x-velo-auth-source") !== "gate") throw new Error("Session still active.");
+          gateManaged = true;
+        }
+      },
+      clearToken() {
+        storeBearer(null);
+        if (getBearerToken()) throw new Error("Could not clear the session. Please try again.");
+      },
+      redirect() {
+        if (!gateManaged) window.location.assign("/");
+      },
+    });
+    return gateManaged ? "platform" : "signed-out";
   } finally {
-    storeBearer(null);
+    controller.abort();
   }
-  if (typeof window !== "undefined") window.location.assign("/");
 }
 
 type PopupMessage = {
@@ -110,7 +147,7 @@ async function openSignInPopup(providerId: string): Promise<void> {
     }, 120_000);
 
     const onMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
+      if (event.origin !== window.location.origin || event.source !== popup) return;
       if (!isPopupMessage(event.data)) return;
       cleanup();
       if (event.data.error) {

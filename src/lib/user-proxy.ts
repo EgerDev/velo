@@ -22,7 +22,7 @@ export type UserProxyList = {
 
 export type ProxyOperationsView = {
   readonly routes: readonly import("./proxy-operations").SafeProxyView[];
-  readonly history: readonly import("./user-proxy-repository.server").ProxyHistory[];
+  readonly history: ProxyHistoryPage;
   readonly canManage: boolean;
   readonly reason: string | null;
 };
@@ -166,16 +166,18 @@ async function refreshRowStatus(url: string, probe: ProxyProbe): Promise<void> {
 
 export const listProxyOperations = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .handler(async ({ context }): Promise<ProxyOperationsView> => {
+  .validator((input: unknown) => parseProxyHistoryQuery(input ?? { limit: 50 }))
+  .handler(async ({ data, context }): Promise<ProxyOperationsView> => {
     return proxyActionHandlers.listProxyOperations({ userId: context.userId, gate: async () => undefined, run: async () => {
-      const [{ proxyManagementGate }, { getProxyDatabase }, { createUserProxyRepository }, { toSafeProxyView }] = await Promise.all([
+      const [{ proxyManagementGate }, { getProxyDatabase }, { createUserProxyRepository, proxyHistoryPage }, { toSafeProxyView }] = await Promise.all([
         import("@/lib/operator-gate.server"), import("@/lib/user-proxy-repository-db.server"),
         import("@/lib/user-proxy-repository.server"), import("@/lib/proxy-operations"),
       ]);
       const gate = await proxyManagementGate(context.userId);
-      if (!gate.allowed) return { routes: [], history: [], canManage: false, reason: gate.reason };
-      const repository = createUserProxyRepository(await getProxyDatabase());
-      return { routes: (await repository.list()).map(toSafeProxyView), history: await repository.history(), canManage: true, reason: null };
+      if (!gate.allowed) return { routes: [], history: { items: [], nextCursor: null }, canManage: false, reason: gate.reason };
+      const database = await getProxyDatabase();
+      const repository = createUserProxyRepository(database);
+      return { routes: (await repository.list()).map(toSafeProxyView), history: await proxyHistoryPage(database, data), canManage: true, reason: null };
     } });
   });
 
@@ -306,18 +308,8 @@ export const listProxyHistoryPage = createServerFn({ method: "GET" })
   .validator(parseProxyHistoryQuery)
   .handler(async ({ data, context }): Promise<ProxyHistoryPage> => {
     return proxyActionHandlers.listProxyHistoryPage({ userId: context.userId, gate: gateOrThrow, run: async () => {
-    const { getProxyDatabase } = await import("@/lib/user-proxy-repository-db.server");
-    const database = await getProxyDatabase();
-    if (data.cursor !== undefined) {
-      const anchor = await database.query<{ id: string }>("select id from velo_proxy_event where id=$1 and created_at=to_timestamp($2::double precision/1000)", [data.cursor.id, data.cursor.createdAt]);
-      if (anchor.rows.length === 0) throw new ProxyActionError("invalid_cursor", "History cursor is stale.");
-    }
-    const params: readonly unknown[] = [data.status ?? null, data.protocol === undefined ? null : `${data.protocol === "socks5" ? "SOCKS5" : "HTTP"} %`, data.from ?? null, data.to ?? null, data.cursor?.createdAt ?? null, data.cursor?.id ?? null, data.limit + 1];
-    const sql = "select id,proxy_id,route_ref,masked_label,event_type,verdict,error_code,created_at from velo_proxy_event where ($1::text is null or verdict=$1) and ($2::text is null or masked_label like $2) and ($3::double precision is null or created_at>=to_timestamp($3/1000)) and ($4::double precision is null or created_at<=to_timestamp($4/1000)) and ($5::double precision is null or (created_at,id)<(to_timestamp($5/1000),$6)) order by created_at desc,id desc limit $7";
-    const result = await database.query<{ id: string; proxy_id: string | null; route_ref: string; masked_label: string; event_type: import("./user-proxy-repository.server").ProxyHistory["eventType"]; verdict: string | null; error_code: string | null; created_at: Date }>(sql, params);
-    const visible = result.rows.slice(0, data.limit);
-    const items = visible.map((row) => ({ id: row.id, proxyId: row.proxy_id, routeRef: row.route_ref, maskedLabel: row.masked_label, eventType: row.event_type, verdict: row.verdict, errorCode: row.error_code, protocol: row.masked_label.startsWith("SOCKS5 ") ? "socks5" as const : "http" as const, createdAt: row.created_at.getTime() }));
-    const last = visible.at(-1);
-      return { items, nextCursor: result.rows.length > data.limit && last !== undefined ? { createdAt: last.created_at.getTime(), id: last.id } : null };
+      const { getProxyDatabase } = await import("@/lib/user-proxy-repository-db.server");
+      const { proxyHistoryPage } = await import("@/lib/user-proxy-repository.server");
+      return proxyHistoryPage(await getProxyDatabase(), data);
     } });
   });

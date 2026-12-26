@@ -1,7 +1,7 @@
+import { onWorkspaceData, workspaceKey } from "./workspace-owner.ts";
 import { create } from "zustand";
 import { browserStorage } from "./browser-storage.ts";
 
-const STORAGE_KEY = "velo-recent-searches:v1";
 const MAX_RECENT = 8;
 
 function sanitizeSearches(raw: unknown): string[] {
@@ -22,7 +22,7 @@ function sanitizeSearches(raw: unknown): string[] {
 
 export function readRecentSearches(storage = browserStorage()): string[] {
   try {
-    const raw = storage.getItem(STORAGE_KEY);
+    const raw = storage.getItem(workspaceKey("searches"));
     return raw ? sanitizeSearches(JSON.parse(raw)) : [];
   } catch {
     return [];
@@ -31,7 +31,7 @@ export function readRecentSearches(storage = browserStorage()): string[] {
 
 export function writeRecentSearches(items: string[], storage = browserStorage()): boolean {
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(sanitizeSearches(items)));
+    storage.setItem(workspaceKey("searches"), JSON.stringify(sanitizeSearches(items)));
     return true;
   } catch {
     return false;
@@ -46,23 +46,23 @@ type RecentSearchesState = {
 };
 
 export const useRecentSearchesStore = create<RecentSearchesState>((set) => ({
-  items: readRecentSearches(),
+  items: [],
   record: (query) => {
     const clean = query.trim().slice(0, 100);
     // Only record natural search terms, not raw URLs.
     if (!clean || /^https?:\/\//i.test(clean) || /(?:youtube\.com|youtu\.be)\//i.test(clean)) return;
-    set((state) => {
+    set(() => {
       const next = [
         clean,
-        ...state.items.filter((x) => x.toLowerCase() !== clean.toLowerCase()),
+        ...readRecentSearches().filter((x) => x.toLowerCase() !== clean.toLowerCase()),
       ].slice(0, MAX_RECENT);
       writeRecentSearches(next);
       return { items: next };
     });
   },
   remove: (query) =>
-    set((state) => {
-      const next = state.items.filter((x) => x !== query);
+    set(() => {
+      const next = readRecentSearches().filter((x) => x !== query);
       writeRecentSearches(next);
       return { items: next };
     }),
@@ -72,3 +72,9 @@ export const useRecentSearchesStore = create<RecentSearchesState>((set) => ({
       return { items: [] };
     }),
 }));
+
+export function hydrateRecentSearches() {
+  useRecentSearchesStore.setState({ items: readRecentSearches() });
+}
+
+onWorkspaceData("searches", hydrateRecentSearches);

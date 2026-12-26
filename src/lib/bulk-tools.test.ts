@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBulkItems } from "./bulk-download.ts";
+import { archiveEntryForBulkItem } from "./bulk-archive.ts";
+import { addDownloadArchiveEntry, createEmptyDownloadArchive } from "./download-archive.ts";
+import { createBulkItems, exportBatchJson } from "./bulk-download.ts";
 import {
   analyzeQueueBreakdown,
   applySmartQueueRule,
@@ -147,4 +149,36 @@ test("Smart Queue Auto-Rules, failure breakdown, messy prose link extractor, and
 
   const rev = reverseBulkItems(items);
   assert.equal(rev[0].id, items[items.length - 1].id);
+});
+
+test("preview follows archive exclusions and force-redownload overrides", () => {
+  const items = sampleItems();
+  const archive = addDownloadArchiveEntry(createEmptyDownloadArchive(), archiveEntryForBulkItem(items[1], null, null));
+  assert.equal(buildQueueDryRunPreview(items, undefined, undefined, archive)[1].reason, "In download archive");
+  items[1].forceRedownload = true;
+  const row = buildQueueDryRunPreview(items, undefined, undefined, archive)[1];
+  assert.equal(row.willSkip, false);
+  assert.equal(row.estimatedName, true);
+});
+
+test("a long queue has a bounded link and the full manifest includes every row", () => {
+  const items = createBulkItems(Array.from({ length: 41 }, (_, i) => String(i).padStart(11, "0")), "1080p");
+  const url = new URL(buildShareableBatchLink("https://velo.example", items));
+  assert.equal(url.searchParams.get("batch")!.split(",").length, 40);
+  assert.equal(JSON.parse(exportBatchJson(items)).length, 41);
+});
+
+test("empty filename tokens and leading extension tokens still yield a usable stem and suffix", () => {
+  for (const preset of ["1080p", "audio", "transcript"] as const) {
+    const [item] = createBulkItems(["video000001"], preset);
+    item.title = "Café";
+    const ext = preset === "1080p" ? "mp4" : preset === "audio" ? "m4a" : "zip";
+    const preview = (template: string) => buildQueueDryRunPreview([item], template)[0].resolvedFilename;
+    assert.equal(preview("{channel_id}.{ext}"), `${item.id}.${ext}`);
+    assert.equal(preview("{channel_id}"), `${item.id}.${ext}`);
+    assert.equal(preview("{ext} - {title}"), `${ext} - Café.${ext}`);
+    item.title = "x".repeat(200);
+    const clipped = preview("{ext} - {title}");
+    assert.ok(clipped.length <= 160 && clipped.endsWith("." + ext));
+  }
 });

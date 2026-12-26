@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { buildQueueDryRunPreview } from "./bulk-tools.ts";
 import { readFileSync } from "node:fs";
 import { strFromU8, unzipSync } from "fflate";
 import {
@@ -145,6 +146,30 @@ describe("processTranscriptBulkItem", () => {
     assert.equal(build.videoId, "jNQXAC9IVRw");
     assert.match(build.filename, /transcripts\.zip$/);
     assert.ok(buildTranscriptZip("Me at the zoo", "jNQXAC9IVRw", cues, source).bytes.length > 0);
+  });
+
+  it("saves exactly the previewed ZIP name for templates, defaults and overrides", async () => {
+    const [item] = createBulkItems(["jNQXAC9IVRw"], "transcript");
+    item.title = "Café Expo";
+    item.collectionIndex = 1;
+    item.channelId = "UC" + "a".repeat(22);
+    for (const [template, custom, expected] of [
+      ["{title}.{ext}", "", "01-Cafe-Expo-jNQXAC9IVRw-transcripts.zip"],
+      ["{channel_id} {title}.{ext}", "", item.channelId + "-Cafe-Expo.zip"],
+      ["{channel_id} {title}.{ext}", "Café special.srt", "Cafe-special.zip"],
+    ]) {
+      item.customFilename = custom;
+      const preview = buildQueueDryRunPreview([item], template, "ascii-slug");
+      const build = await processTranscriptBulkItem({
+        item, outputTemplate: template, sanitizationMode: "ascii-slug",
+        resolveVideo: async () => videoWithCaptions([
+          { languageCode: "es", languageName: "Spanish", kind: "manual", vssId: ".es" },
+        ]),
+        fetchTranscript: async () => transcriptData(),
+      });
+      assert.equal(preview[0].resolvedFilename, expected);
+      assert.equal(build.filename, expected);
+    }
   });
 
   it("keeps the id-bearing transcript zip name when the media default template is unchanged", async () => {
@@ -383,5 +408,130 @@ describe("bulk transcript production wiring", () => {
     assert.match(process, /item\.preset === "transcript"/);
     assert.match(settings, /Subtitles Only \(ZIP\)/);
     assert.doesNotMatch(settings, /Subtitles Only \(export script\)/);
+  });
+});
+
+describe("multi-transcript interruption", () => {
+  function fixture() {
+    const items = createBulkItems(["t0000000001", "t0000000002", "t0000000003"], "transcript");
+    for (const item of items) item.status = "ready";
+    const state = { items };
+    const mutate = (fn: (prev: typeof items) => typeof items) => { state.items = fn(state.items); };
+    return { state, items, mutate };
+  }
+
+  it("flushes individual archives immediately on crossing the limit and keeps names unique", async () => {
+    const { items, state, mutate } = fixture();
+    const events: string[] = [];
+    await processBulkTranscriptItems({
+      items, mutate, memoryLimitBytes: 8,
+      processTranscript: async ({ item }) => {
+        events.push("build");
+        return { ...zipBuild(item.id, "Title"), bytes: new Uint8Array(6), filename: "Title.zip" };
+      },
+      saveArchive: async ({ filename }) => { events.push(filename); },
+    });
+    assert.deepEqual(events, ["build", "build", "Title.zip", "Title-2.zip", "build", "Title-3.zip"]);
+    assert.ok(state.items.every((row) => row.status === "completed"));
+  });
+
+  it("releases all unsaved builds when aborted during the second transcript", async () => {
+    const { items, state, mutate } = fixture();
+    const controller = new AbortController();
+    const built: string[] = [];
+    await processBulkTranscriptItems({
+      items, signal: controller.signal, mutate,
+      processTranscript: async ({ item }) => {
+        built.push(item.id);
+        if (built.length === 2) controller.abort();
+        return zipBuild(item.id, "Title");
+      },
+      saveArchive: async () => assert.fail("nothing should be written"),
+    });
+    assert.equal(built.length, 2);
+    assert.ok(state.items.every((row) => row.status === "ready" && !row.progress));
+  });
+
+  it("drains just the current transcript and leaves remaining rows resumable", async () => {
+    const { items, state, mutate } = fixture();
+    const drain = new AbortController();
+    let writes = 0;
+    let builds = 0;
+    await processBulkTranscriptItems({
+      items, drainSignal: drain.signal, mutate,
+      processTranscript: async ({ item }) => {
+        builds++;
+        drain.abort();
+        return zipBuild(item.id, "Title");
+      },
+      saveArchive: async () => { writes++; },
+    });
+    assert.equal(builds, 1);
+    assert.equal(writes, 1);
+    assert.deepEqual(state.items.map((row) => row.status), ["completed", "ready", "ready"]);
+  });
+
+  it("cancels retry delays without another attempt", { timeout: 1200 }, async () => {
+    const { items, state, mutate } = fixture();
+    const controller = new AbortController();
+    let attempts = 0;
+    await processBulkTranscriptItems({
+      items, signal: controller.signal, mutate, maxRetries: 2, retryBaseDelayMs: 5000,
+      processTranscript: async () => {
+        attempts++;
+        setTimeout(() => controller.abort(), 10);
+        throw new Error("offline");
+      },
+      saveArchive: async () => assert.fail("nothing should be written"),
+    });
+    assert.equal(attempts, 1);
+    assert.ok(state.items.every((row) => row.status === "ready"));
+  });
+
+  it("drains only the current individual save, leaving later builds ready", async () => {
+    const { items, state, mutate } = fixture();
+    const drain = new AbortController();
+    let writes = 0;
+    await processBulkTranscriptItems({
+      items, drainSignal: drain.signal, mutate, memoryLimitBytes: 1,
+      processTranscript: async ({ item }) => zipBuild(item.id, "Title"),
+      saveArchive: async () => { writes++; drain.abort(); },
+    });
+    assert.equal(writes, 1);
+    assert.deepEqual(state.items.map((row) => row.status), ["completed", "ready", "ready"]);
+  });
+
+  it("dismissed transcript pickers leave unsaved rows resumable", async () => {
+    const { items, state, mutate } = fixture();
+    let writes = 0;
+    await processBulkTranscriptItems({
+      items, mutate,
+      processTranscript: async ({ item }) => zipBuild(item.id, "Title"),
+      saveArchive: async ({ pending }) => {
+        writes++;
+        pending!.pickerCancelled = () => true;
+        throw new DOMException("aborted", "AbortError");
+      },
+    });
+    assert.equal(writes, 1);
+    assert.ok(state.items.every((row) => row.status === "ready" && row.progress === 0));
+  });
+
+  it("retains committed files and resets only the remainder after a later save is interrupted", async () => {
+    const { items, state, mutate } = fixture();
+    const controller = new AbortController();
+    let writes = 0;
+    await processBulkTranscriptItems({
+      items, signal: controller.signal, mutate, memoryLimitBytes: 1,
+      processTranscript: async ({ item }) => zipBuild(item.id, "Title"),
+      saveArchive: async () => {
+        if (++writes === 2) {
+          controller.abort();
+          controller.signal.throwIfAborted();
+        }
+      },
+    });
+    assert.equal(writes, 2);
+    assert.deepEqual(state.items.map((row) => row.status), ["completed", "ready", "ready"]);
   });
 });

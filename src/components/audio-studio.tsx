@@ -1,3 +1,5 @@
+import { copyWithNotice } from "@/lib/clipboard";
+import { downloadCacheVariant } from "@/lib/download-variant";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AudioLines, Check, ChevronDown, Copy, Download, Loader2, Sliders, Sparkles, Tag, Terminal, X } from "lucide-react";
 import { toast } from "@/lib/lazy-toast";
@@ -23,7 +25,7 @@ import { decodeBlobWaveformPeaks, synthesizePreviewPeaks } from "@/lib/audio-wav
 import { parseClockToken } from "@/lib/media-intelligence";
 import { nameForBlob } from "@/lib/media-name";
 import { fileBasename } from "@/lib/safe-filename";
-import { isEncoderSupported, preloadEncoder, releaseEncoder, type EncodeProgress } from "@/lib/audio-encoder";
+import { encodeAudio, isEncoderSupported, preloadEncoder, releaseEncoder, type EncodeProgress } from "@/lib/audio-encoder";
 import { beginBuilderSave, discardPendingSave, saveMediaBlob } from "@/lib/builder-save";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 
@@ -164,7 +166,7 @@ export function AudioStudio({ videoId, title, author, duration, chapters = [], a
     setDecodingWave(true);
     try {
       const { getCachedMedia } = await import("@/lib/media-cache");
-      const cached = await getCachedMedia(videoId, audioPreset.itag);
+      const cached = await getCachedMedia(videoId, audioPreset.itag, undefined, downloadCacheVariant({ ext: audioPreset.ext }));
       if (!cached?.blob) {
         toast.info("Save or convert audio once first to cache the blob locally for full Web Audio waveform decoding.");
         return;
@@ -355,7 +357,7 @@ export function AudioStudio({ videoId, title, author, duration, chapters = [], a
 
       // Reuse a copy already in this browser before hitting YouTube again.
       const { getCachedMedia, putCachedMedia } = await import("@/lib/media-cache");
-      const cached = await getCachedMedia(videoId, audioPreset.itag, pending.scope).catch(() => null);
+      const cached = await getCachedMedia(videoId, audioPreset.itag, pending.scope, downloadCacheVariant({ ext: audioPreset.ext })).catch(() => null);
       signal.throwIfAborted();
       let source: Blob;
       // Rows written before conversions stopped being cached can hold the
@@ -377,12 +379,14 @@ export function AudioStudio({ videoId, title, author, duration, chapters = [], a
             setPhase({ kind: "fetching", percent, label });
           },
         });
+        const filename = nameForBlob(`${fileBasename(title)}.${audioPreset.ext}`, source);
         void putCachedMedia(
           {
             videoId,
             itag: audioPreset.itag,
             // The server can answer with another container than the one asked for.
-            filename: nameForBlob(`${fileBasename(title)}.${audioPreset.ext}`, source),
+            filename,
+            cacheVariant: downloadCacheVariant({ ext: filename.split(".").pop() }),
             blob: source,
           },
           pending.scope,
@@ -406,7 +410,6 @@ export function AudioStudio({ videoId, title, author, duration, chapters = [], a
         throw new Error("Trim end time must be after start time.");
       }
 
-      const { encodeAudio } = await import("@/lib/audio-encoder");
       const result = await encodeAudio({
         source,
         sourceExt: audioPreset.ext,
@@ -1041,8 +1044,7 @@ export function AudioStudio({ videoId, title, author, duration, chapters = [], a
                 size="sm"
                 className="h-7 gap-1 text-[11px]"
                 onClick={() => {
-                  void navigator.clipboard.writeText(cliPreview);
-                  toast.success("Copied Audio Studio FFmpeg command.");
+                  void copyWithNotice(cliPreview, "Copied Audio Studio FFmpeg command.");
                 }}
               >
                 <Copy className="size-3" />

@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { ProxyActionError } from "./proxy-action-contracts.ts";
 import type { Classification, ProxyId, SafeErrorCode, SafeProxyView, StageEvidence } from "./proxy-operations.ts";
 import type { ProxyDatabase } from "./user-proxy-repository-db.server.ts";
-import type { UserProxyRepository } from "./user-proxy-repository.server.ts";
+import { insertEvent, proxyConfigVersion, type UserProxyRepository } from "./user-proxy-repository.server.ts";
 import type { ProxyValidation } from "./proxy-validator.server.ts";
 
 export type RunRecord = { readonly proxyId: ProxyId; readonly routeRef: string; readonly maskedLabel: string; readonly classification: Classification; readonly errorCode: SafeErrorCode | null; readonly evidence: readonly StageEvidence[] };
 export interface ProxyRunStore {
-  secret<Result>(id: ProxyId, use: (url: string) => Promise<Result>): Promise<Result | null>;
+  secret<Result>(id: ProxyId, use: (url: string) => Promise<Result>): Promise<Result | null | undefined>;
   commit(record: RunRecord, runId: string): Promise<void | false>;
   finish(runId: string, status: "completed" | "partial" | "failed"): Promise<void>;
   cancelled?(runId: string): Promise<boolean>;
@@ -28,6 +28,7 @@ export async function runAllProxyChecks(
   const cap = Math.max(1, Math.min(2, Math.floor(concurrency)));
   const records: RunRecord[] = [];
   let wasCancelled = false;
+  let skipped = 0;
   try {
     if (await store.cancelled?.(runId)) wasCancelled = true;
     const batch = wasCancelled ? [] : routes.slice(0, BATCH_SIZE);
@@ -49,12 +50,20 @@ export async function runAllProxyChecks(
           // A transient poll failure can retry. The database still fences every write.
         }).finally(() => { polling = false; });
       }, 250);
-      let completed: RunRecord[];
       try {
-        completed = await Promise.all(batch.slice(start, start + cap).map(async (route): Promise<RunRecord> => {
+        await Promise.all(batch.slice(start, start + cap).map(async (route) => {
+          if (!route.enabled) { skipped++; return; }
           const validation = await store.secret(route.id, (url) => validate(url, controller.signal));
+          // An unavailable route is not evidence of a bad credential, even
+          // if it is re-enabled before the other checks in this wave complete.
+          if (validation === undefined) { skipped++; return; }
+          if (wasCancelled) return;
           const safe = validation ?? { classification: { attribution: "configuration", verdict: "misconfigured" } as const, errorCode: "credential_undecryptable" as const, evidence: [] };
-          return { proxyId: route.id, routeRef: route.routeRef, maskedLabel: route.maskedLabel, ...safe };
+          const record: RunRecord = { proxyId: route.id, routeRef: route.routeRef, maskedLabel: route.maskedLabel, ...safe };
+          // Commit now, not after the slower route: health counts consecutive
+          // results, so they must be stored in the order they were observed.
+          if (await store.commit(record, runId) === false) wasCancelled = true;
+          else records.push(record);
         }));
       } finally {
         if (cancellationPoll !== undefined) clearInterval(cancellationPoll);
@@ -62,18 +71,11 @@ export async function runAllProxyChecks(
         if (activeControllers.size === 0) activeRunControllers.delete(runId);
       }
       if (wasCancelled) break;
-      for (const record of completed) {
-        if (await store.commit(record, runId) === false) {
-          wasCancelled = true;
-          break;
-        }
-        records.push(record);
-      }
-      if (wasCancelled) break;
     }
     const failed = records.filter((record) => record?.classification.verdict !== "healthy").length;
     if (!wasCancelled) await store.finish(runId, failed > 0 ? "partial" : "completed");
-    return { runId, total: routes.length, completed: records.length, failed, nextCursor: records.length, done: records.length >= routes.length };
+    const nextCursor = records.length + skipped;
+    return { runId, total: routes.length, completed: records.length, failed, nextCursor, done: nextCursor >= routes.length };
   } catch (error: unknown) {
     await store.finish(runId, "failed");
     throw error;
@@ -131,7 +133,7 @@ export function createDatabaseRunStore(database: ProxyDatabase, repository: User
     // Older workers could advance the cursor past a route without recording it.
     const pending = routeIds.map((id) => {
       const route = routeById.get(id);
-      return route !== undefined && !recordedIds.has(id) && !recordedRefs.has(route.routeRef) ? route : undefined;
+      return route?.enabled && !recordedIds.has(id) && !recordedRefs.has(route.routeRef) ? route : undefined;
     });
     const firstPending = pending.findIndex((route) => route !== undefined);
     const start = firstPending === -1 ? routeIds.length : firstPending;
@@ -139,19 +141,26 @@ export function createDatabaseRunStore(database: ProxyDatabase, repository: User
     const batch = pending.slice(start, batchEnd).filter((route) => route !== undefined);
     const positions = new Map(routeIds.map((id, index) => [id, index + 1]));
     const lease = [runId, token] as const;
+    const versions = new Map<ProxyId, string>();
     await runAllProxyChecks(runId, batch, {
-      secret: (id, use) => repository.withSecretForValidation(id, use),
+      secret: (id, use) => repository.withSecretForValidation(id, use, (version) => versions.set(id, version)),
       commit: async (record) => {
         const accepted = await database.transaction(async (transaction) => {
           // Lock the run before writing any dependent rows. Cancellation and lease
           // takeover serialize with this transaction on the same run row.
           // Only finish marks the last slot done so an interrupted finish can resume.
           const claimed = await transaction.query(`
-            update velo_proxy_validation_run set next_cursor=least($3,total_count-1),lease_expires_at=clock_timestamp()+interval '120 seconds'
+            update velo_proxy_validation_run set next_cursor=greatest(next_cursor,least($3,total_count-1)),lease_expires_at=clock_timestamp()+interval '120 seconds'
             where ${ownsLease} returning id`, [...lease, positions.get(record.proxyId)]);
           if (claimed.rows.length === 0) return false;
-          // A route can be removed after the list was loaded or while validation runs.
-          const current = await transaction.query("select id from velo_proxy where id=$1 for key share", [record.proxyId]);
+          // A disable/re-enable cycle can leave enabled=true while the old
+          // verdict is still in flight. Only commit against the row we checked.
+          // Lock first: a separate read then sees any toggle we waited behind.
+          await transaction.query("select id from velo_proxy where id=$1 for update", [record.proxyId]);
+          const current = await transaction.query(
+            `select id from velo_proxy where id=$1 and enabled and ${proxyConfigVersion}=$2`,
+            [record.proxyId, versions.get(record.proxyId)],
+          );
           if (current.rows.length === 0) return true;
 
           const id = randomUUID();
@@ -161,6 +170,10 @@ export function createDatabaseRunStore(database: ProxyDatabase, repository: User
             values ($1,$2,$3,$4,$5,$6,$7,now()) on conflict (run_id,route_ref) do nothing returning id`,
           [id, runId, record.proxyId, record.routeRef, record.maskedLabel, verdict, record.errorCode]);
           if (inserted.rows.length === 0) return true;
+          await insertEvent(transaction, {
+            proxyId: record.proxyId, ref: record.routeRef, label: record.maskedLabel,
+            type: "validated", verdict, code: record.errorCode ?? undefined,
+          });
           for (const item of record.evidence) {
             await transaction.query("insert into velo_proxy_validation_evidence (id,result_id,stage,outcome,code,http_status,duration_ms,bytes_read) values ($1,$2,$3,$4,$5,$6,$7,$8)", [randomUUID(), id, item.stage, item.outcome, item.code, item.httpStatus, item.durationMs, item.bytesRead]);
           }
@@ -197,7 +210,7 @@ export function createDatabaseRunStore(database: ProxyDatabase, repository: User
     start: async (routes: readonly SafeProxyView[], validate: Validate, concurrency: number, requestedId?: string) => {
       const runId = requestedId ?? randomUUID();
       const token = randomUUID();
-      const ordered = [...routes].sort((left, right) => left.priority - right.priority || left.id.localeCompare(right.id));
+      const ordered = routes.filter((route) => route.enabled).sort((left, right) => left.priority - right.priority || left.id.localeCompare(right.id));
       const routeIds = ordered.map((route) => route.id);
       const created = await database.transaction(async (transaction) => {
         await transaction.query("delete from velo_proxy_validation_run where completed_at<now()-interval '30 days'");
@@ -222,9 +235,13 @@ export function createDatabaseRunStore(database: ProxyDatabase, repository: User
       return execute(runId, token, snapshot.route_ids, await repository.list(), validate, 2);
     },
     cancel: async (runId: string) => {
+      // Cancel can arrive before the start request. Reserve that idempotency
+      // key so the late request cannot launch work after acknowledgement.
       await database.query(`
-        update velo_proxy_validation_run set cancel_requested=true,status='cancelled',completed_at=now(),lease_token=null,lease_expires_at=null
-        where id=$1 and status in ('pending','running','partial','failed') and not cancel_requested and completed_at is null`, [runId]);
+        insert into velo_proxy_validation_run as r (id,status,cancel_requested,completed_at)
+        values ($1,'cancelled',true,now())
+        on conflict (id) do update set cancel_requested=true,status='cancelled',completed_at=now(),lease_token=null,lease_expires_at=null
+        where r.status in ('pending','running','partial','failed') and not r.cancel_requested and r.completed_at is null`, [runId]);
       abortProxyValidationRun(runId);
     },
   };

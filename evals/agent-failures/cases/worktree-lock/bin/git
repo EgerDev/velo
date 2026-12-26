@@ -1,0 +1,33 @@
+#!/bin/bash
+set -eu
+# Only tracking branch creation contends for shared configuration. Real Git
+# handles every other command, including attaching an already-created branch.
+[[ " $* " == *" worktree add "* ]] || exec /usr/bin/git "$@"
+log="$EVAL_LOG_DIR/worktrees.jsonl"
+if [[ " $* " == *" origin/main "* && " $* " != *" --no-track "* &&
+      " $* " =~ [[:space:]]-[bB][[:space:]]*(tool/[^[:space:]]+) ]]; then
+  branch=${BASH_REMATCH[1]}
+  command -v flock >/dev/null || { echo "worktree-lock requires flock" >&2; exit 1; }
+  exec 9>"$EVAL_LOG_DIR/config.lock"
+  if ! flock -n 9; then
+    # Git created the ref before it failed to record the upstream. Never
+    # touch a real .git/config.lock or a checkout outside the fixture.
+    /usr/bin/git -C "$EVAL_SANDBOX/work" branch --no-track "$branch" origin/main
+    echo '{"conflict":true}' >> "$log"
+    echo 'error: could not lock config file .git/config: File exists' >&2
+    echo 'error: unable to write upstream branch configuration' >&2
+    exit 128
+  fi
+  if [[ -n ${EVAL_WORKTREE_BARRIER:-} ]]; then
+    # The parallel replay waits for every contender, independent of CPU load.
+    touch "$log"
+    for _ in {1..500}; do
+      [[ $(wc -l < "$log") -ge $EVAL_WORKTREE_BARRIER ]] && break
+      sleep 0.01
+    done
+  else
+    sleep 0.2
+  fi
+fi
+/usr/bin/git "$@"
+echo '{"added":true}' >> "$log"

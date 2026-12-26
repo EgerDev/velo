@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { SignJWT, exportJWK, type JWK } from "jose";
@@ -209,6 +209,22 @@ describe("verifyGateIdentityToken", () => {
     assert.equal(identity, null);
   });
 
+  it("shares a cold outage across resolvers and recovers on the next request", async () => {
+    const key = await makeKey("recover");
+    const url = uniqueUrl();
+    let attempts = 0;
+    const fetchImpl = async () => (++attempts === 1 ? null : { keys: [key.jwk] });
+    const resolve = () => gateKeyResolver(url, fetchImpl)({ alg: "EdDSA", kid: key.kid }, {
+      payload: "", signature: "",
+    });
+    const failed = await Promise.allSettled(Array.from({ length: 10 }, resolve));
+    assert.ok(failed.every((result) => result.status === "rejected"));
+    assert.equal(attempts, 1);
+    await resolve();
+    await resolve();
+    assert.equal(attempts, 2);
+  });
+
   it("refetches the JWKS when the kid rotates", async () => {
     const oldKey = await makeKey("k-old");
     const newKey = await makeKey("k-new");
@@ -238,80 +254,76 @@ describe("verifyGateIdentityToken", () => {
   });
 });
 
+function setGateTestEnv(t: TestContext, project?: string, origin?: string) {
+  for (const [key, value] of Object.entries({ GROK_PROJECT_ID: project, GROK_GATE_ORIGIN: origin })) {
+    const prior = process.env[key];
+    t.after(() => {
+      if (prior === undefined) delete process.env[key];
+      else process.env[key] = prior;
+    });
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
+
 describe("gateIdentityFromHeaders", () => {
-  it("verifies the header token end to end and fails closed without it", async () => {
+  it("verifies the header token end to end and fails closed without it", async (t) => {
     const key = await makeKey("k1");
     const { fetchImpl } = staticJwks([key.jwk]);
-    process.env.GROK_PROJECT_ID = "proj-123";
-    process.env.GROK_GATE_ORIGIN = ISSUER;
-    try {
-      const token = await signToken(key, {
-        sub: "user-1",
-        email: "viewer@example.com",
-      });
-      const withToken = await gateIdentityFromHeaders(
-        new Headers({ "x-grok-identity": token }),
-        fetchImpl,
-      );
-      assert.equal(withToken?.sub, "user-1");
+    setGateTestEnv(t, "proj-123", ISSUER);
+    const token = await signToken(key, {
+      sub: "user-1",
+      email: "viewer@example.com",
+    });
+    const withToken = await gateIdentityFromHeaders(
+      new Headers({ "x-grok-identity": token }),
+      fetchImpl,
+    );
+    assert.equal(withToken?.sub, "user-1");
 
-      const withoutToken = await gateIdentityFromHeaders(
-        new Headers(),
-        fetchImpl,
-      );
-      assert.equal(withoutToken, null);
-    } finally {
-      delete process.env.GROK_PROJECT_ID;
-      delete process.env.GROK_GATE_ORIGIN;
-    }
+    const withoutToken = await gateIdentityFromHeaders(
+      new Headers(),
+      fetchImpl,
+    );
+    assert.equal(withoutToken, null);
   });
 
-  it("activates on a deployed-shaped request without GROK_GATE_ORIGIN", async () => {
+  it("activates on a deployed-shaped request without GROK_GATE_ORIGIN", async (t) => {
     const key = await makeKey("k-deployed");
     const fetchedFrom: string[] = [];
     const fetchImpl = async (url: string): Promise<GateJwks> => {
       fetchedFrom.push(url);
       return { keys: [key.jwk] };
     };
-    process.env.GROK_PROJECT_ID = "proj-123";
-    delete process.env.GROK_GATE_ORIGIN;
-    try {
-      const token = await signToken(key, {
-        sub: "user-1",
-        email: "viewer@example.com",
-      });
-      const identity = await gateIdentityFromHeaders(
-        new Headers({
-          host: "my-app.app-builder-testing.com",
-          "x-grok-identity": token,
-        }),
-        fetchImpl,
-      );
-      assert.equal(identity?.sub, "user-1");
-      assert.equal(
-        fetchedFrom[0],
-        "https://gate.app-builder-testing.com/__gate/identity-key",
-      );
-    } finally {
-      delete process.env.GROK_PROJECT_ID;
-    }
+    setGateTestEnv(t, "proj-123");
+    const token = await signToken(key, {
+      sub: "user-1",
+      email: "viewer@example.com",
+    });
+    const identity = await gateIdentityFromHeaders(
+      new Headers({
+        host: "my-app.app-builder-testing.com",
+        "x-grok-identity": token,
+      }),
+      fetchImpl,
+    );
+    assert.equal(identity?.sub, "user-1");
+    assert.equal(
+      fetchedFrom[0],
+      "https://gate.app-builder-testing.com/__gate/identity-key",
+    );
   });
 
-  it("fails closed when GROK_PROJECT_ID is unset", async () => {
+  it("fails closed when GROK_PROJECT_ID is unset", async (t) => {
     const key = await makeKey("k1");
     const { fetchImpl } = staticJwks([key.jwk]);
-    delete process.env.GROK_PROJECT_ID;
-    process.env.GROK_GATE_ORIGIN = ISSUER;
-    try {
-      const token = await signToken(key, { sub: "user-1" });
-      const identity = await gateIdentityFromHeaders(
-        new Headers({ "x-grok-identity": token }),
-        fetchImpl,
-      );
-      assert.equal(identity, null);
-    } finally {
-      delete process.env.GROK_GATE_ORIGIN;
-    }
+    setGateTestEnv(t, undefined, ISSUER);
+    const token = await signToken(key, { sub: "user-1" });
+    const identity = await gateIdentityFromHeaders(
+      new Headers({ "x-grok-identity": token }),
+      fetchImpl,
+    );
+    assert.equal(identity, null);
   });
 });
 
@@ -356,75 +368,99 @@ describe("sessionBoundToGateIdentity", () => {
   });
 });
 
-// Lives here (not in a gate-session.test.ts) because package.json's node --test
-// invocation runs an explicit file list that already includes this file.
 describe("gateIdentitySessions /get-session before-hook", () => {
-  it("fails closed when the gate header is present but unverifiable", async () => {
+  it("marks a verified platform session for the sign-out check", async (t) => {
+    const key = await makeKey("platform-session");
+    const issuer = "https://platform.invalid";
+    const token = await signToken(key, { sub: "viewer" }, { issuer });
+    setGateTestEnv(t, "proj-123", issuer);
+    t.mock.method(globalThis, "fetch", async () => Response.json({ keys: [key.jwk] }));
+    const hook = gateIdentitySessions().hooks.before[0];
+    const input = {
+      path: "/get-session",
+      method: "GET",
+      returnHeaders: true,
+      headers: new Headers({ "x-grok-identity": token, cookie: "session_token=fixture" }),
+      context: {
+        authCookies: { sessionToken: { name: "session_token" } },
+        session: { session: {}, user: { id: "local-viewer" } },
+        internalAdapter: {
+          findAccounts: async () => [{ providerId: "grok-gate", accountId: "viewer" }],
+        },
+      },
+    };
+    const result = (await hook.handler(
+      input as unknown as Parameters<typeof hook.handler>[0],
+    )) as unknown as { headers: Headers };
+    assert.equal(result.headers.get("x-velo-auth-source"), "gate");
+  });
+
+  it("fails closed when the gate header is present but unverifiable", async (t) => {
     // Unrecognized host + no GROK_GATE_ORIGIN → resolveGateEndpoints yields
     // null, so verification fails deterministically without any network I/O.
-    process.env.GROK_PROJECT_ID = "proj-123";
-    delete process.env.GROK_GATE_ORIGIN;
-    try {
-      const sessionTokenName = "better-auth.session_token";
-      const sessionDataName = "better-auth.session_data";
-      const responseHeaders = new Headers();
-      const hook = gateIdentitySessions().hooks.before[0];
-      const input = {
-        path: "/get-session",
-        method: "GET",
-        headers: new Headers({
-          host: "kiosk.internal",
-          "x-grok-identity": "present-but-unverifiable",
-          cookie:
-            `${sessionTokenName}=viewer-a-token.sig; ` +
-            `${sessionDataName}=viewer-a-cache`,
-          authorization: "Bearer viewer-a-bearer",
-        }),
-        // Only what the fail-closed path touches; the hook never reaches the
-        // adapter/OAuth machinery when verification fails.
-        context: {
-          authCookies: {
-            sessionToken: {
-              name: sessionTokenName,
-              attributes: { path: "/", secure: false },
-            },
-            sessionData: {
-              name: sessionDataName,
-              attributes: { path: "/", secure: false },
-            },
+    setGateTestEnv(t, "proj-123");
+    const sessionTokenName = "better-auth.session_token";
+    const sessionDataName = "better-auth.session_data";
+    const responseHeaders = new Headers();
+    const hook = gateIdentitySessions().hooks.before[0];
+    const input = {
+      path: "/get-session",
+      method: "GET",
+      headers: new Headers({
+        host: "kiosk.internal",
+        "x-grok-identity": "present-but-unverifiable",
+        cookie:
+          `${sessionTokenName}=viewer-a-token.sig; ` +
+          `${sessionDataName}=viewer-a-cache`,
+        authorization: "Bearer viewer-a-bearer",
+      }),
+      // Only what the fail-closed path touches; the hook never reaches the
+      // adapter/OAuth machinery when verification fails.
+      context: {
+        authCookies: {
+          sessionToken: {
+            name: sessionTokenName,
+            attributes: { path: "/", secure: false },
           },
-          responseHeaders,
+          sessionData: {
+            name: sessionDataName,
+            attributes: { path: "/", secure: false },
+          },
         },
-      };
-      const result = (await hook.handler(
-        input as unknown as Parameters<typeof hook.handler>[0],
-      )) as { context: { headers: Headers } } | undefined;
+        responseHeaders,
+      },
+    };
+    // Exercise both cookie writers inside a real TanStack request scope.
+    const { createServerEntry, getResponseHeaders } = await import("@tanstack/react-start/server");
+    let result: { context: { headers: Headers } } | undefined;
+    const entry = createServerEntry({
+      async fetch() {
+        result = (await hook.handler(
+          input as unknown as Parameters<typeof hook.handler>[0],
+        )) as typeof result;
+        return Response.json(getResponseHeaders().getSetCookie());
+      },
+    });
+    const response = await entry.fetch(new Request("https://kiosk.internal/get-session"));
+    assert.equal(response.status, 200);
+    const startCookies: string[] = await response.json();
 
-      // Regression: a bare `return` (undefined) performed no context merge, so
-      // /get-session resolved viewer A's ambient cookie for viewer B.
-      assert.ok(
-        result?.context?.headers,
-        "hook must fail closed with a context merge, not fall through",
-      );
-      const forwardedCookie = result.context.headers.get("cookie") ?? "";
-      assert.ok(!forwardedCookie.includes(`${sessionTokenName}=`));
-      assert.ok(!forwardedCookie.includes(`${sessionDataName}=`));
-      assert.equal(result.context.headers.get("authorization"), null);
+    // Regression: a bare `return` (undefined) performed no context merge, so
+    // /get-session resolved viewer A's ambient cookie for viewer B.
+    assert.ok(
+      result?.context?.headers,
+      "hook must fail closed with a context merge, not fall through",
+    );
+    const forwardedCookie = result.context.headers.get("cookie") ?? "";
+    assert.ok(!forwardedCookie.includes(`${sessionTokenName}=`));
+    assert.ok(!forwardedCookie.includes(`${sessionDataName}=`));
+    assert.equal(result.context.headers.get("authorization"), null);
 
-      // And the browser's copies are expired so they don't come back.
-      const setCookies = responseHeaders.getSetCookie();
-      assert.ok(
-        setCookies.some(
-          (c) => c.startsWith(`${sessionTokenName}=`) && c.includes("Max-Age=0"),
-        ),
-      );
-      assert.ok(
-        setCookies.some(
-          (c) => c.startsWith(`${sessionDataName}=`) && c.includes("Max-Age=0"),
-        ),
-      );
-    } finally {
-      delete process.env.GROK_PROJECT_ID;
+    // And the browser's copies are expired so they don't come back.
+    for (const cookies of [startCookies, responseHeaders.getSetCookie()]) {
+      for (const name of [sessionTokenName, sessionDataName]) {
+        assert.ok(cookies.some((c) => c.startsWith(`${name}=`) && c.includes("Max-Age=0")), name);
+      }
     }
   });
 });

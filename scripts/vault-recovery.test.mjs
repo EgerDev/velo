@@ -33,6 +33,7 @@ test("an unreadable vault can be replaced after explicit confirmation", async (t
       `export const useCurrentUserState = () => ({ user: { id: 'test-user' }, isPending: false });`,
     ],
     ["@/lib/auth/middleware", "export const authMiddleware = {};"],
+    ["@/lib/ipv4-bind.server", "export const fetchDirectIpv4 = async () => { throw new Error('offline'); };"],
     ["@/lib/db", "export const getSql = () => globalThis.testVaultSql;"],
     [
       "@tanstack/react-start",
@@ -145,4 +146,19 @@ test("an unreadable vault can be replaced after explicit confirmation", async (t
   await waitFor(() => document.body.textContent.includes("Saved 1 cookies"));
   assert.equal(confirmCount, 2);
   assert.match(decryptCookies(await storedCookies()), /fixture-fresh/);
+
+  // A second tab can replace the row between a failed clear and its retry.
+  // Even a byte-identical re-import is a new revision with its own consent.
+  const { loadVault, saveVault, clearVault, validateVaultSession } = await import("../src/lib/vault.ts");
+  const first = await loadVault();
+  const second = await saveVault({ data: { cookies: newJar, replaceExisting: true } });
+  assert.notEqual(first.revision, second.revision);
+  const stale = { data: { revision: first.revision } };
+  assert.equal((await validateVaultSession(stale)).probed, false);
+  assert.deepEqual(await clearVault(stale), { ok: false, revision: second.revision });
+  assert.equal((await loadVault()).revision, second.revision);
+  const confirmed = { data: { revision: second.revision } };
+  assert.deepEqual(await clearVault(confirmed), { ok: true });
+  assert.equal(await loadVault(), null);
+  assert.deepEqual(await clearVault(confirmed), { ok: true });
 });

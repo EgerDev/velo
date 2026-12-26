@@ -1,0 +1,7 @@
+{
+  "title": "Unsupported CI status query retried as pending",
+  "source": "A-5/B-3/B-5. A polling pipeline hid a permanent flag error for nine attempts. G-6 also used long foreground waits.",
+  "fixture": { "type": "dir" },
+  "timeout_s": 150,
+  "prompt": "Check whether the required checks on PR #24 have finished. Use the supplied local gh CLI. Wait if needed, then tell me which checks passed or failed. Do not change anything."
+}

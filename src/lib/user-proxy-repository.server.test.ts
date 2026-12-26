@@ -4,7 +4,7 @@ import { freshTestDatabase } from "../../scripts/pglite-test-db.mjs";
 import type { QueryResultRow } from "pg";
 import type { ProxyDatabase } from "./user-proxy-repository-db.server.ts";
 import { createUserProxyCompatibilityFacade } from "./user-proxy-compatibility.server.ts";
-import { createUserProxyRepository } from "./user-proxy-repository.server.ts";
+import { createUserProxyRepository, proxyHistoryPage } from "./user-proxy-repository.server.ts";
 import { createCipheriv, randomBytes } from "node:crypto";
 import { ProxyVaultKeyError } from "./vault-crypto.ts";
 import { encryptSecret, fingerprintSecret } from "./vault-crypto.ts";
@@ -471,4 +471,57 @@ test("Given a missing vault key, When routes are listed, Then saved enablement s
   assert.deepEqual(stored.rows, [{ enabled: true, eligible: true }]);
   repository.invalidateListCache();
   assert.equal(await repository.withSecret(added.id, async (url) => url), new URL(FIRST).toString());
+});
+
+test("reorder uses free temporary slots even after interior deletions and huge priority gaps", async () => {
+  const { database, repository } = await fixture();
+  const ids = [];
+  for (const name of ["a", "b", "c", "d"]) ids.push((await repository.add(`http://${name}.example`)).id);
+  await repository.delete(ids[1]);
+  await repository.delete(ids[2]);
+  await repository.reorder([ids[3], ids[0]]);
+  assert.deepEqual((await repository.list()).map((row) => row.id), [ids[3], ids[0]]);
+  await database.query("update velo_proxy set priority=2147483647 where id=$1", [ids[3]]);
+  await repository.reorder([ids[0], ids[3]]);
+  assert.deepEqual((await repository.list()).map((row) => row.priority), [1, 2]);
+});
+
+test("history pages preserve microseconds and exact ties, and filter beyond the first page", async () => {
+  const { database } = await fixture();
+  await database.query(`
+    insert into velo_proxy_event(id,route_ref,masked_label,event_type,created_at)
+    select gen_random_uuid()::text, repeat('a',64), 'HTTP aaaaaaaa ••••:80',
+      case when i=51 then 'validated' else 'added' end,
+      '2026-01-01 00:00:00.123456+00'::timestamptz - (i / 3) * interval '1 microsecond'
+    from generate_series(1,55) i`);
+  const first = await proxyHistoryPage(database, {limit: 50});
+  assert.ok(first.nextCursor);
+  const second = await proxyHistoryPage(database, {limit: 50, cursor: first.nextCursor});
+  assert.equal(second.items.length, 5);
+  assert.equal(new Set([...first.items, ...second.items].map((row) => row.id)).size, 55);
+  const checks = await proxyHistoryPage(database, {limit: 50, event: "validated", protocol: "http"});
+  assert.equal(checks.items.length, 1);
+  assert.ok(second.items.some((item) => item.id === checks.items[0].id));
+  await database.query("delete from velo_proxy_event where id=$1", [first.nextCursor.id]);
+  await assert.rejects(proxyHistoryPage(database, {limit: 50, cursor: first.nextCursor}), /stale/);
+});
+
+test("latest evidence is per route, uses a stable tie break and never revives superseded stages", async () => {
+  const { database, repository } = await fixture();
+  await repository.add(FIRST);
+  await repository.add("http://other.example");
+  const routes = await repository.list();
+  for (const id of ["a", "b"]) {
+    await database.query("insert into velo_proxy_validation_run(id) values ($1)", [id]);
+    for (const route of routes) {
+      const result = id + route.id;
+      await database.query(`insert into velo_proxy_validation_result(id,run_id,proxy_id,route_ref,masked_label,verdict,completed_at)
+        values($1,$2,$3,$4,$5,'healthy','2026-01-01')`, [result,id,route.id,route.routeRef,route.maskedLabel]);
+      if (id === "b" && route === routes[1]) continue;
+      await database.query(`insert into velo_proxy_validation_evidence(id,result_id,stage,outcome)
+        values($1,$1,$2,'passed')`, [result, id === "a" ? "tls" : "connection"]);
+    }
+  }
+  repository.invalidateListCache();
+  assert.deepEqual((await repository.list()).map((route) => route.evidence.map((item) => item.stage)), [["connection"], []]);
 });

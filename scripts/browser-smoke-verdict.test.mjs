@@ -9,9 +9,11 @@ import {
   compareToBaseline,
   derivedPaths,
   exitCodeFor,
+  extensionsWarnings,
   normalizeBodyText,
   normalizedBodyTextHash,
   parseSmokeArgs,
+  splitConsoleErrors,
 } from "./browser-smoke-verdict.mjs";
 
 const TEMPLATE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -413,4 +415,59 @@ test("browser-smoke file I/O only touches guarded paths", () => {
   assert.deepEqual(reads, ["baselinePath"]);
   const stats = [...src.matchAll(/statSync\(\s*([A-Za-z_$][\w$.]*)/g)].map((m) => m[1]);
   assert.deepEqual(stats, ["baselinePath"]);
+});
+
+test("extensions fixture is opt-in and writes a separate verdict", () => {
+  const args = parseSmokeArgs(["--fixture-extensions"], {});
+  assert.equal(args.fixture, true);
+  assert.notEqual(args.outPng, parseSmokeArgs([], {}).outPng);
+  assert.equal(exitCodeFor({ desktop: { status: 200, consoleErrors: ["blocked"] } }), 2);
+});
+
+const SCRIPT = "https://grok.com/grok-app-builder/extensions.js";
+const LOAD_ERROR = {
+  text: "Failed to load resource: net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin",
+  url: SCRIPT,
+};
+const challenge = { url: SCRIPT, requested: true, status: 403, headers: { "cf-mitigated": "challenge" } };
+
+test("a Cloudflare challenge is reported as unverified, not as a page error", () => {
+  const split = splitConsoleErrors([LOAD_ERROR], challenge);
+  assert.deepEqual(split, { consoleErrors: [], externalErrors: [LOAD_ERROR.text] });
+  const viewports = verdict({ ...split, extensions: challenge }).viewports;
+  assert.equal(exitCodeFor(viewports), 0);
+  const [warning, ...rest] = extensionsWarnings(viewports);
+  assert.match(warning, /NOT VERIFIED \(desktop\)/);
+  assert.equal(rest.length, 0);
+});
+
+test("a challenge never hides the page's own errors", () => {
+  const own = [
+    { text: "Failed to load resource: 500", url: "http://127.0.0.1:8081/assets/app.js" },
+    { text: "Uncaught in extension", url: SCRIPT },
+    { text: "boom", url: "" },
+  ];
+  const { consoleErrors } = splitConsoleErrors([LOAD_ERROR, ...own], challenge);
+  assert.deepEqual(consoleErrors, own.map((e) => e.text));
+});
+
+test("only a marked challenge is external; other script failures still fail", () => {
+  for (const extensions of [
+    { url: SCRIPT, status: 403, headers: {} },
+    { url: SCRIPT, status: 404, headers: { "cf-mitigated": "challenge" } },
+    { url: SCRIPT, status: 200, headers: { "cross-origin-resource-policy": "same-origin" } },
+    { url: SCRIPT, requested: true, errorText: "net::ERR_NAME_NOT_RESOLVED" },
+  ]) {
+    assert.deepEqual(splitConsoleErrors([LOAD_ERROR], extensions).consoleErrors, [LOAD_ERROR.text]);
+    assert.deepEqual(extensionsWarnings({ desktop: { extensions } }), []);
+  }
+});
+
+test("--require-extensions keeps a challenge fatal, and CI uses it", () => {
+  const args = parseSmokeArgs(["--require-extensions"], {});
+  assert.equal(args.requireExtensions, true);
+  assert.deepEqual(splitConsoleErrors([LOAD_ERROR], challenge, args).consoleErrors, [LOAD_ERROR.text]);
+  assert.match(parseSmokeArgs(["--require-extensions", "--fixture-extensions"], {}).error, /real host/);
+  const ci = readFileSync(join(TEMPLATE_ROOT, ".github/workflows/ci.yml"), "utf8");
+  assert.match(ci, /browser-smoke\.mjs --require-extensions /);
 });

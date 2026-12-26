@@ -112,3 +112,28 @@ test("keyword alerts, mute/dismiss, cadence stats, NewPipe/FreeTube import, and 
   assert.equal(jf.version, "https://jsonfeed.org/version/1.1");
   assert.equal(jf.items.length, 1);
 });
+
+test("OPML keeps all six tags and JSON Feed supplies content for every upload", () => {
+  const tags = normalizeChannelTags("a,b,c,d,e,f,g");
+  assert.deepEqual(tags, ["a", "b", "c", "d", "e", "f"]);
+  const [channel] = parseWatchOpml(exportWatchOpml([{ ...CHANNELS[0], tags }]));
+  assert.deepEqual(channel.tags, tags);
+  const entries = buildUnifiedTimeline(CHANNELS, FEEDS);
+  entries[0].description = "An introduction to neural nets.";
+  const feed = JSON.parse(exportTimelineJsonFeed(entries));
+  assert.deepEqual(feed.items.map((v: { content_text: string }) => v.content_text), [
+    "An introduction to neural nets.", "Linear Algebra", "Keynote",
+  ]);
+});
+
+test("channel queues ignore hidden timeline filters and still respect tag and dismissal", () => {
+  const channel = CHANNELS[0];
+  const feeds = { [channel.channelId]: [
+    { ...FEEDS[channel.channelId][0], title: "Trailer #shorts" },
+    { ...FEEDS[channel.channelId][0], id: "hidden" },
+  ] };
+  const opts = { query: "no match", hideShorts: true, tag: "tech", dismissedVideoIds: new Set(["hidden"]) };
+  assert.deepEqual(buildUnifiedTimeline(CHANNELS, feeds, opts), []);
+  const entries = buildUnifiedTimeline(CHANNELS, feeds, { ...opts, viewMode: "channels" });
+  assert.deepEqual(entries.filter((v) => v.isNew).map((v) => v.id), ["aaaaaaaaaaa"]);
+});

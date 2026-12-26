@@ -1,3 +1,5 @@
+import { clipFilename, type MediaSections } from "./clip-range.ts";
+import type { AudioTrackSelection } from "./download-variant.ts";
 import { sanitizeSubLang } from "./ytdlp-subs.ts";
 
 export type ArchivePostprocessOptions = {
@@ -131,30 +133,42 @@ export function archiveDownloadFilename(
     : `${title}.${presetExt}`;
 }
 
-export function archivedHistoryArtifact(item: {
+type ArtifactOptions = {
+  postprocess?: Partial<ArchivePostprocessOptions> | null;
+  audioTrack?: AudioTrackSelection | null;
+  clip?: MediaSections;
+  exact?: boolean;
+  audioItag?: number;
+};
+
+// Shared by the writer and Recent. Browser keys include the delivered container,
+// leaving ambiguous pre-range copies unreachable until normal eviction.
+export function downloadCacheVariant(opts: ArtifactOptions & { ext?: string }): string {
+  const parts: string[] = [];
+  if (opts.ext) parts.push(`v2:${opts.ext.toLowerCase()}`);
+  if (opts.exact) parts.push(`exact:${opts.audioItag ?? "direct"}`);
+  else if (opts.ext && opts.audioItag) parts.push(`audio:${opts.audioItag}`);
+  if (opts.clip) parts.push(`clip:${opts.clip.start}-${opts.clip.end}`);
+  if (opts.audioTrack) {
+    const ids = Object.values(opts.audioTrack.ids);
+    if (ids.length) parts.push(`tr:${ids.join(",")}:${opts.audioTrack.language ?? ""}`);
+  }
+  const processing = !opts.clip && archivePostprocessCacheVariant(opts.postprocess);
+  if (processing) parts.push(processing);
+  return parts.join("|");
+}
+
+export function archivedHistoryArtifact(item: ArtifactOptions & {
   title: string;
   lastExt: string;
-  postprocess?: Partial<ArchivePostprocessOptions>;
-  audioTrack?: { language: string | null; ids: Record<number, string> };
-}): {
-  filename: string;
-  cacheVariant: string;
-  postprocess: ArchivePostprocessOptions | undefined;
-} {
-  const normalized = normalizeArchivePostprocess(item.postprocess);
-  // Composed exactly like downloadCacheVariant (track first, postprocess
-  // second, `|` joined). Duplicated here because download-variant imports this
-  // module — the dependency cannot run the other way.
-  const parts: string[] = [];
-  const firstTrackId = item.audioTrack
-    ? Object.entries(item.audioTrack.ids).sort(([a], [b]) => Number(a) - Number(b))[0]?.[1]
-    : undefined;
-  if (firstTrackId) parts.push(`tr:${firstTrackId}`);
-  const postprocessVariant = archivePostprocessCacheVariant(normalized);
-  if (postprocessVariant) parts.push(postprocessVariant);
+}) {
+  const normalized = normalizeArchivePostprocess(item.clip ? null : item.postprocess);
+  const ext = item.lastExt || "mp4";
   return {
-    filename: archiveDownloadFilename(item.title, item.lastExt || "mp4", normalized),
-    cacheVariant: parts.join("|"),
+    filename: item.clip
+      ? clipFilename(item.title, ext, item.clip)
+      : archiveDownloadFilename(item.title, ext, normalized),
+    cacheVariant: downloadCacheVariant({ ...item, ext }),
     postprocess: hasArchivePostprocess(normalized) ? normalized : undefined,
   };
 }

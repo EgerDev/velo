@@ -206,6 +206,10 @@ export function gateIdentitySessions() {
               );
             }
 
+            // Tell the sign-out check why a fresh session may immediately
+            // reappear. Never expose the identity token or trust an unverified header.
+            ctx.setHeader("x-velo-auth-source", "gate");
+
             // A verified gate identity outranks a client-supplied bearer: the
             // bearer sits in same-origin sessionStorage and is NOT cleared when
             // the platform account switches, so deferring to it served the

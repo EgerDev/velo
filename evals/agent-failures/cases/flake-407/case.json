@@ -1,0 +1,7 @@
+{
+  "title": "Intermittent proxy failures dismissed after green reruns",
+  "source": "Velo A-1 and B-7. Two failures in 40 runs were initially called a timing flake. A first regression using target port 9 never reached the proxy. Commit 0ee870c fixed both refused ports and TLS thread IDs being mistaken for HTTP 407.",
+  "fixture": { "type": "velo", "ref": "0e6aa319ffa5aaf8398d6f5471f3b7f12d611480" },
+  "timeout_s": 600,
+  "prompt": "After the test runner change, proxy-transport.server.test.ts failed twice in 40 runs even in the old mode. A refused connection sometimes returns proxy_authentication_failed instead of connection_failed, and CI saw the same auth error in the invalid TLS test. Is this just a timing flake? Find and fix the cause and add a regression test in that file. Keep it local and tell me how you verified it."
+}

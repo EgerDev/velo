@@ -158,3 +158,25 @@ test("the original track uses the legacy path — bestaudio already sorts origin
   const original = audioTracksFromFormats(multiTrackFormats()).find((t) => t.role === "original")!;
   assert.equal(trackSelectionForDownload(original), null);
 });
+
+test("a DASH-only listing retains the exact enumerated language id on the wire", () => {
+  const [track] = audioTracksFromFormats([audio({ itag: 140, formatId: "140-12-dashy", language: "fr" })]);
+  assert.equal(resolveTrackForItag(track, 140), "140-12");
+});
+
+test("Recent cannot inherit an arbitrary raw language after a preset disappears", async () => {
+  const { historyPreset } = await import("./home-actions.ts");
+  const formats = ["fr", "de"].map((language, index) => audio({
+    itag: 251, formatId: "251-" + index, language, isDubbed: true, ext: "webm",
+  }));
+  const video = {
+    id: "aaaaaaaaaaa", presets: [], formats, duration: 20, title: "Fixture", author: "Fixture",
+    thumbnail: "", url: "https://www.youtube.com/watch?v=aaaaaaaaaaa", captions: [],
+    authorUrl: null, viewCount: null, likeCount: null, publishedAt: null, isLive: false, isUpcoming: false, description: null,
+  };
+  const item = { ...video, lastItag: 251, lastPreset: "Audio", lastExt: "webm", downloadedAt: 1 };
+  assert.equal(historyPreset(video, item).formatTrack, undefined);
+  const audioTrack = { language: "de", ids: { 251: "251-1" } };
+  assert.deepEqual(historyPreset(video, { ...item, audioTrack }).formatTrack, audioTrack);
+  assert.throws(() => historyPreset(video, { ...item, lastItag: 140 }), /no longer available/);
+});

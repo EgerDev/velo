@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { createBulkItems, DEFAULT_BULK_OPTIONS } from "./bulk-download.ts";
+import { processBulkItem } from "./bulk-process.ts";
+import { buildQueueDryRunPreview } from "./bulk-tools.ts";
 import { startBulkQueue } from "./bulk-queue-run.ts";
 import { recordDownloadArchiveEntry } from "./download-archive.ts";
 import { setMediaCacheOwner } from "./media-cache-owner.ts";
@@ -15,7 +17,7 @@ test("the queue runner skips archived duplicates before claiming downloads", asy
   const videoId = "arch0000002";
   setMediaCacheOwner(owner);
   try {
-    recordDownloadArchiveEntry(owner, {
+    await recordDownloadArchiveEntry(owner, {
       videoId,
       presetId: "1080p",
       title: "Done",
@@ -33,7 +35,7 @@ test("the queue runner skips archived duplicates before claiming downloads", asy
       isProcessing: false,
       setIsProcessing: () => undefined,
       setIsPaused: () => undefined,
-      isProcessingRef: { current: true },
+      isProcessingRef: { current: false },
       isPausedRef: { current: false },
       abortControllerRef: { current: null },
       runRef: { current: 0 },
@@ -61,13 +63,62 @@ test("bulk components restore and persist queue snapshots per owner", () => {
   assert.match(component, /useHistoryStore/);
 });
 
-test("bulk downloads render filenames through the configurable output template", () => {
-  const component = source("../components/bulk-downloader.tsx");
-  const process = source("./bulk-process.ts");
-  assert.match(component, /outputTemplate/);
-  assert.match(process, /renderOutputTemplate/);
-  assert.match(process, /collectionIndex/);
-  assert.match(component, /processBulkTranscriptItems\(\{[\s\S]*outputTemplate/);
+test("bulk preflight matches the filename passed for a resolved media stream", async () => {
+  const [item] = createBulkItems(["media000001"], "audio");
+  item.title = "Café Expo";
+  item.channelId = "UC" + "a".repeat(22);
+  item.collectionIndex = 7;
+  item.resolvedPreset = {
+    id: "audio", itag: 251, title: "Opus", kind: "audio", hint: "", ext: "webm",
+    codec: "Opus", hasAudio: true, height: null, size: null,
+  };
+  const outputTemplate = "{index} {channel_id} {title}.{ext}";
+  const [preview] = buildQueueDryRunPreview([item], outputTemplate, "ascii-slug");
+  assert.equal(preview.estimatedName, false);
+  assert.equal(preview.resolvedFilename, `07-${item.channelId}-Cafe-Expo.webm`);
+  let requested = "";
+  await processBulkItem({
+    item,
+    outputTemplate,
+    sanitizationMode: "ascii-slug",
+    mutate: () => {},
+    downloadDeps: {
+      downloadViaBuilder: async ({ filename }) => {
+        requested = filename;
+        throw new DOMException("Do not save", "AbortError");
+      },
+    },
+  });
+  assert.equal(requested, preview.resolvedFilename);
+});
+
+test("bulk preflight and the save picker agree on the merged container", async () => {
+  const cases = [
+    { itag: 299, codec: "H.264", ext: "mp4", audioItag: 139, expected: "mp4" },
+    { itag: 299, codec: "H.264", ext: "mp4", audioItag: 251, expected: "mkv" },
+    { itag: 248, codec: "VP9", ext: "webm", audioItag: 251, expected: "mkv" },
+  ];
+  for (const { expected, audioItag, ...stream } of cases) {
+    const [item] = createBulkItems(["media000002"], "1080p");
+    item.title = "Expo";
+    item.resolvedPreset = {
+      ...stream, audioItag, id: "fullhd", title: "Full HD", kind: "av", hint: "", hasAudio: true,
+      height: 1080, size: null, streamType: "dash-mux",
+      formatTrack: { language: "en", ids: { [audioItag]: `${audioItag}-0` } },
+    };
+    let requested = "";
+    await processBulkItem({
+      item, outputTemplate: "{title}.{ext}", mutate: () => {},
+      downloadDeps: {
+        downloadViaBuilder: async ({ filename }) => {
+          requested = filename;
+          throw new DOMException("Do not save", "AbortError");
+        },
+      },
+    });
+    assert.equal(requested, `Expo.${expected}`);
+    assert.equal(buildQueueDryRunPreview([item], "{title}.{ext}")[0].resolvedFilename, requested);
+  }
 });
 
 test("successful bulk media and transcript saves record the download archive", () => {
@@ -118,8 +169,8 @@ test("manifest imports pass through the same archive duplicate skip as pasted li
 
 test("filename rendering uses resolved metadata when queue rows were not pre-resolved", () => {
   const process = source("./bulk-process.ts");
-  const renderStart = process.indexOf("renderOutputTemplate");
-  const renderCall = process.slice(renderStart, process.indexOf("pendingSave = beginBuilderSave", renderStart));
+  const renderStart = process.indexOf("const filename = bulkOutputName");
+  const renderCall = process.slice(renderStart, process.indexOf("pendingSave = opts.pending", renderStart));
   assert.match(renderCall, /author,/);
   assert.doesNotMatch(renderCall, /author: item\.author/);
 });

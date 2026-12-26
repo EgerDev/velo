@@ -1,0 +1,8 @@
+{
+  "velo": [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "scripts/verify.mjs",
+    ".claude/skills/velo-verification/SKILL.md"
+  ]
+}

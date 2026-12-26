@@ -16,6 +16,7 @@ export function buildUnifiedTimeline(
   feedsByChannel: Record<string, FeedVideo[]>,
   opts: {
     tag?: string | null;
+    viewMode?: "channels" | "timeline";
     onlyNew?: boolean;
     query?: string;
     hideShorts?: boolean;
@@ -25,7 +26,9 @@ export function buildUnifiedTimeline(
   } = {},
 ): TimelineEntry[] {
   const tag = opts.tag?.trim().toLowerCase() || null;
-  const query = (opts.query ?? "").trim().toLowerCase();
+  // Search and Shorts controls disappear when the user switches to cards.
+  const timeline = opts.viewMode !== "channels";
+  const query = timeline ? (opts.query ?? "").trim().toLowerCase() : "";
   const alerts = (opts.keywordAlerts ?? []).map((k) => k.trim().toLowerCase()).filter(Boolean);
   const dismissed = opts.dismissedVideoIds ?? null;
   const entries: TimelineEntry[] = [];
@@ -37,9 +40,9 @@ export function buildUnifiedTimeline(
     const videos = feedsByChannel[ch.channelId] ?? [];
     for (const v of videos) {
       if (dismissed?.has(v.id)) continue;
-      if (opts.hideShorts && /#shorts\b/i.test(v.title)) continue;
+      if (timeline && opts.hideShorts && /#shorts\b/i.test(v.title)) continue;
       const isNew = v.publishedMs > ch.lastSeenMs;
-      if (opts.onlyNew && !isNew) continue;
+      if (timeline && opts.onlyNew && !isNew) continue;
       if (
         query &&
         !v.title.toLowerCase().includes(query) &&
@@ -117,6 +120,8 @@ export type ImportedChannel = {
   tags?: string[];
 };
 
+const MAX_CHANNEL_TAGS = 6;
+
 function readAttr(tag: string, name: string): string | null {
   const m = tag.match(new RegExp(`\\b${name}="([^"]*)"`, "i"));
   return m ? unescapeXml(m[1]).trim() : null;
@@ -142,7 +147,7 @@ export function parseWatchOpml(xml: string): ImportedChannel[] {
           .split(",")
           .map((t) => t.trim())
           .filter(Boolean)
-          .slice(0, 5)
+          .slice(0, MAX_CHANNEL_TAGS)
       : undefined;
     out.set(channelId, { channelId, title, ...(tags?.length ? { tags } : {}) });
   }
@@ -201,7 +206,7 @@ export function normalizeChannelTags(raw: string): string[] {
   for (const part of raw.split(/[,\s]+/)) {
     const clean = part.replace(/^#/, "").trim().slice(0, 24);
     if (clean) unique.add(clean);
-    if (unique.size >= 6) break;
+    if (unique.size >= MAX_CHANNEL_TAGS) break;
   }
   return [...unique];
 }
@@ -309,6 +314,7 @@ export function exportTimelineJsonFeed(entries: TimelineEntry[]): string {
         id: v.id,
         url: `https://www.youtube.com/watch?v=${v.id}`,
         title: v.title,
+        content_text: v.description.trim() || v.title,
         date_published: v.publishedAt || new Date(v.publishedMs).toISOString(),
         authors: [{ name: v.channelTitle }],
         image: v.thumbnail,

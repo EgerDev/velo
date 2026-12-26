@@ -1,9 +1,9 @@
 // test-isolation: process. Its tests wait about 1 s on real timers; a process
 // of its own lets that wait overlap the rest of the suite.
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
   MAX_YTDLP,
@@ -16,6 +16,7 @@ import {
   muxCacheGet,
   muxCachePut,
   queueError,
+  sweepMuxCache,
   wipeMuxCache,
   ytdlpSlotSnapshot,
 } from "./download-pool.server.ts";
@@ -315,4 +316,130 @@ test("an abandoned job gives its queue place and slot back", async () => {
   assert.equal(ytdlpSlotSnapshot().queued, 0);
   for (const release of held) release();
   assert.equal(ytdlpSlotSnapshot().inflight, 0);
+});
+
+async function cacheFixture(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), "velo-mux-fixture-"));
+  await wipeMuxCache();
+  t.after(async () => {
+    await wipeMuxCache();
+    await rm(dir, { recursive: true, force: true });
+  });
+  return async (name: string, mib = 0) => {
+    const src = join(dir, name);
+    await writeFile(src, fakeMedia());
+    if (mib) await truncate(src, mib * 1024 * 1024);
+    return src;
+  };
+}
+
+test("concurrent admissions enforce both item and byte ceilings on disk", async (t) => {
+  const write = await cacheFixture(t);
+  for (const [mib, expected] of [[0, 4], [120, 3]] as const) {
+    await wipeMuxCache();
+    const put = async (id: number) => muxCachePut(String(id), 137, await write(String(id), mib), "media.mp4");
+    await Promise.all([1, 2, 3].map(put));
+    const hits = await Promise.all([4, 5, 6, 7].map(put));
+    const dir = dirname(hits[0]!.path);
+    const files = await readdir(dir);
+    assert.equal(files.length, expected);
+    let bytes = 0;
+    for (const file of files) bytes += (await stat(join(dir, file))).size;
+    assert.ok(bytes <= 400 * 1024 * 1024);
+    const index = await Promise.all([1, 2, 3, 4, 5, 6, 7].map((id) => muxCacheGet(String(id), 137)));
+    assert.equal(index.filter(Boolean).length, expected);
+  }
+});
+
+async function assertRemoved(path: string) {
+  for (let i = 0; i < 50; i++) {
+    if (!(await stat(path).catch(() => null))) return;
+    await pause(5);
+  }
+  assert.fail("A released file was not deleted");
+}
+
+test("oversized media bypasses admission and lives through the last shared response only", async (t) => {
+  const write = await cacheFixture(t);
+  await muxCachePut("small", 18, await write("small"), "small.mp4");
+  const src = await write("big", 401);
+  const produce = () => muxCachePut("oversized", 299, src, "large.mkv", "", {
+    pin: true, format: { itag: 299, audioItag: 140, height: 1080, fps: 60 },
+  });
+  const [a, b] = await Promise.all([coalesceFile("large", produce), coalesceFile("large", produce)]);
+  assert.equal(a.path, b.path);
+  assert.equal(await muxCacheGet("oversized", 299), null);
+  assert.ok(await muxCacheGet("small", 18));
+  a.release?.();
+  a.release?.();
+  assert.equal((await stat(b.path)).size, 401 * 1024 * 1024);
+  const response = mediaFileResponse(b.path, b.filename, "test", "anon", b.size, b.release, b.format);
+  assert.equal(response.headers.get("X-Velo-Itag"), "299");
+  assert.equal(response.headers.get("X-Velo-Fps"), "60");
+  assert.equal(response.headers.get("X-Velo-Height"), "1080");
+  const reader = response.body!.getReader();
+  assert.equal((await reader.read()).value![4], 0x66);
+  await reader.cancel();
+  await assertRemoved(b.path);
+});
+
+test("an evicted file remains readable through the final lease and the replacement carries its own format", async (t) => {
+  const write = await cacheFixture(t);
+  const old = await muxCachePut("old", 299, await write("old"), "one.mp4", "", { pin: true });
+  await muxCachePut("old", 299, await write("new"), "two.mkv", "", { format: { itag: 137 } });
+  const replacement = await muxCacheGet("old", 299);
+  assert.equal(replacement?.format?.itag, 137);
+  assert.notEqual(replacement?.path, old.path);
+  assert.deepEqual(await readFile(old.path), fakeMedia());
+  old.release?.();
+  await assertRemoved(old.path);
+  assert.deepEqual(await readFile(replacement!.path), fakeMedia());
+});
+
+test("sweeping removes abandoned workers and old flat files while leaving fresh workers intact", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "velo-mux-sweep-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stale = join(root, "worker-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+  const live = join(root, "worker-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+  const old = join(root, "video.137-1666666666666.mp4");
+  await mkdir(stale);
+  await mkdir(live);
+  await writeFile(old, fakeMedia());
+  await writeFile(join(stale, "part"), fakeMedia());
+  await utimes(stale, 0, 0);
+  await utimes(old, 0, 0);
+  await sweepMuxCache(root);
+  assert.deepEqual(await readdir(root), ["worker-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"]);
+});
+
+test("failed unlinks prevent new admissions until the next successful cleanup", async (t) => {
+  const write = await cacheFixture(t);
+  const blocked = await muxCachePut("old", 137, await write("one"), "old.mp4");
+  // Substitute a directory for a cache file, so unlink fails even as root.
+  await unlink(blocked.path);
+  await mkdir(blocked.path);
+  const next = await muxCachePut("old", 137, await write("two"), "new.mp4");
+  assert.equal(await muxCacheGet("old", 137), null);
+  next.release?.();
+  await assertRemoved(next.path);
+  await rm(blocked.path, { recursive: true });
+  await writeFile(blocked.path, fakeMedia());
+  const root = await mkdtemp(join(tmpdir(), "velo-pool-sweep-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await sweepMuxCache(root);
+  await assertRemoved(blocked.path);
+  await muxCachePut("old", 137, await write("three"), "new.mp4");
+  assert.ok(await muxCacheGet("old", 137));
+});
+
+test("client disconnection releases even a stalled oversized response", async (t) => {
+  const write = await cacheFixture(t);
+  const hit = await muxCachePut("big", 137, await write("big", 401), "large.mp4");
+  const stop = new AbortController();
+  const response = mediaFileResponse(hit.path, hit.filename, "test", "anon", hit.size, hit.release, undefined, stop.signal);
+  const reader = response.body!.getReader();
+  await reader.read();
+  stop.abort();
+  await assert.rejects(reader.closed, { name: "AbortError" });
+  await assertRemoved(hit.path);
 });

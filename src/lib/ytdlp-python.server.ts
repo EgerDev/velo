@@ -1,6 +1,7 @@
 import { readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sweepMuxCache } from "./download-pool.server.ts";
 import { run, runCapture } from "@/lib/ytdlp-proc.server";
 import { pythonBin, classifyPythonProbe, type PythonProbe } from "@/lib/ytdlp-auth";
 
@@ -22,6 +23,7 @@ export function markDirectYtdlpBlocked(): void {
 const TMP_MAX_AGE_MS = 30 * 60_000;
 
 export async function sweepStaleYtdlpDirs() {
+  await sweepMuxCache();
   const root = tmpdir();
   let names: string[] = [];
   try {

@@ -13,7 +13,10 @@ test("maps OAuth and credential failures for the login page", () => {
   assert.equal(describeAuthError("invalid password").code, "credentials");
   // better-auth's actual wrong-password/unknown-account message — must map to
   // "credentials", NOT fall through to the "invalid email" bucket.
-  assert.equal(describeAuthError("Invalid email or password").code, "credentials");
+  const credentials = describeAuthError("Invalid email or password");
+  assert.equal(credentials.code, "credentials");
+  assert.match(credentials.action, /password/i);
+  assert.doesNotMatch(credentials.action, /link/i);
   assert.equal(describeAuthError("Invalid origin").code, "origin");
   assert.match(friendlyAuthError("Pop-up blocked — allow pop-ups for sign-in"), /Pop-up blocked/);
 });

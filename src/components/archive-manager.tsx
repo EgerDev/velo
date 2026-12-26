@@ -1,11 +1,12 @@
 import { ConfirmAction } from "@/components/ui/confirm-action";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Archive, Download, Plus, Search, Trash2, Upload, X } from "lucide-react";
+import { mediaCacheScope } from "@/lib/media-cache-owner";
 import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
 import { downloadTextFile } from "@/lib/download-file";
 import {
-  createEmptyDownloadArchive,
+  downloadArchiveStorageKey,
   exportArchiveAsCsv,
   exportArchiveAsJson,
   exportArchiveAsYtdlpText,
@@ -13,11 +14,15 @@ import {
   importYtdlpArchiveText,
   readDownloadArchive,
   removeDownloadArchiveEntry,
-  writeDownloadArchive,
+  updateDownloadArchive,
   type DownloadArchive,
 } from "@/lib/download-archive";
 
 export function ArchiveManager(props: { ownerId: string; onClose?: () => void }) {
+  return <OwnerArchiveManager key={props.ownerId} {...props} />;
+}
+
+function OwnerArchiveManager(props: { ownerId: string; onClose?: () => void }) {
   const [archive, setArchive] = useState<DownloadArchive>(() => readDownloadArchive(props.ownerId));
   const [query, setQuery] = useState("");
   const [presetFilter, setPresetFilter] = useState("all");
@@ -50,20 +55,53 @@ export function ArchiveManager(props: { ownerId: string; onClose?: () => void })
 
   const totalCount = Object.keys(archive.entries).length;
 
-  function persist(next: DownloadArchive) {
+  useEffect(() => {
+    const refresh = (event: StorageEvent) => {
+      if (event.key === downloadArchiveStorageKey(props.ownerId)) setArchive(readDownloadArchive(props.ownerId));
+    };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  }, [props.ownerId]);
+
+  async function persist(update: (current: DownloadArchive) => DownloadArchive) {
+    const scope = mediaCacheScope();
+    const active = () => fileRef.current && scope === mediaCacheScope() && scope.owner === props.ownerId;
+    const next = await updateDownloadArchive(props.ownerId, (current) => active() ? update(current) : current);
+    if (!active()) return false;
+    if (!next) {
+      toast.error("Could not save the duplicate archive. Check browser storage and try again.");
+      return false;
+    }
     setArchive(next);
-    writeDownloadArchive(props.ownerId, next);
+    return true;
+  }
+
+  async function importEntries(importer: (current: DownloadArchive) => { archive: DownloadArchive; added: number }) {
+    let added = 0;
+    const ok = await persist((current) => {
+      const result = importer(current);
+      added = result.added;
+      return result.archive;
+    });
+    if (!ok) return false;
+    if (!added) {
+      toast.info("No new video IDs found.");
+      return false;
+    }
+    toast.success(`Added ${added} video ID${added === 1 ? "" : "s"} to the duplicate archive.`);
+    return true;
   }
 
   async function handleImportFile(file: File) {
-    const text = await file.text();
-    const res = importYtdlpArchiveText(archive, text);
-    if (res.added === 0) {
-      toast.info("No new video IDs found in that archive file.");
-      return;
+    const scope = mediaCacheScope();
+    try {
+      const text = await file.text();
+      if (fileRef.current && scope === mediaCacheScope()) {
+        await importEntries((current) => importYtdlpArchiveText(current, text));
+      }
+    } catch {
+      if (fileRef.current && scope === mediaCacheScope()) toast.error("Could not read the archive file.");
     }
-    persist(res.archive);
-    toast.success(`Imported ${res.added} video ID${res.added === 1 ? "" : "s"} into duplicate archive.`);
   }
 
   return (
@@ -148,9 +186,16 @@ export function ArchiveManager(props: { ownerId: string; onClose?: () => void })
           >
             .JSON
           </Button>
-          <ConfirmAction question="Delete all entries in the duplicate archive? Downloaded files will stay on your device." onConfirm={() => {
-              persist(createEmptyDownloadArchive());
-              toast.info("Cleared browser duplicate archive.");
+          <ConfirmAction question="Delete all entries in the duplicate archive? Downloaded files will stay on your device." onConfirm={async () => {
+              const saved = await persist((current) => {
+                // Clear only entries in the confirmed snapshot. Retain later additions.
+                const entries = { ...current.entries };
+                for (const [key, entry] of Object.entries(archive.entries)) {
+                  if (entries[key]?.downloadedAt === entry.downloadedAt) delete entries[key];
+                }
+                return { version: 1, entries };
+              });
+              if (saved) toast.info("Cleared the recorded entries.");
             }}>
             <Button
               type="button"
@@ -210,16 +255,11 @@ export function ArchiveManager(props: { ownerId: string; onClose?: () => void })
               size="sm"
               className="h-7 text-[11px]"
               disabled={!seedText.trim()}
-              onClick={() => {
-                const res = importUrlsIntoArchive(archive, seedText, seedPreset);
-                if (res.added === 0) {
-                  toast.info("No new video IDs found.");
-                  return;
+              onClick={async () => {
+                if (await importEntries((current) => importUrlsIntoArchive(current, seedText, seedPreset))) {
+                  setSeedText("");
+                  setShowSeeder(false);
                 }
-                persist(res.archive);
-                setSeedText("");
-                setShowSeeder(false);
-                toast.success(`Pre-seeded ${res.added} video ID${res.added === 1 ? "" : "s"} (${seedPreset}).`);
               }}
             >
               Add to archive
@@ -268,7 +308,11 @@ export function ArchiveManager(props: { ownerId: string; onClose?: () => void })
                 </div>
                 <button
                   type="button"
-                  onClick={() => persist(removeDownloadArchiveEntry(archive, key))}
+                  onClick={() => void persist((current) =>
+                    current.entries[key]?.downloadedAt === entry.downloadedAt
+                      ? removeDownloadArchiveEntry(current, key)
+                      : current,
+                  )}
                   aria-label={`Forget ${entry.videoId} (${entry.presetId})`}
                   className="shrink-0 rounded p-1 text-subtle hover:bg-danger/10 hover:text-danger cursor-pointer"
                   title="Forget entry so this video won't be auto-skipped"

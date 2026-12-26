@@ -17,6 +17,8 @@
     "update:check": "node scripts/auto-update.mjs --check",
     "test": "node --test \"scripts/**/*.test.mjs\" && node scripts/run-ts-tests.mjs",
     "lint": "eslint . --cache --cache-strategy content --cache-location node_modules/.cache/eslint/",
+    "eval:agents": "node evals/agent-failures/run.mjs",
+    "test:evals": "node --test --test-concurrency=1 \"evals/agent-failures/lib/*.test.mjs\" && npm run eval:agents -- --replay bad && npm run eval:agents -- --replay good --variant improved",
     "format": "prettier --write ."
   },
   "dependencies": {
@@ -28,7 +30,6 @@
     "@fontsource/instrument-serif": "^5.3.0",
     "@radix-ui/react-slot": "^1.2.4",
     "@tailwindcss/vite": "^4.3.0",
-    "@tanstack/react-query": "^5.101.0",
     "@tanstack/react-router": "^1.170.0",
     "@tanstack/react-start": "^1.168.0",
     "@tanstack/react-virtual": "^3.14.13",

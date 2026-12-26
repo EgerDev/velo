@@ -1,3 +1,4 @@
+import { copyWithNotice } from "@/lib/clipboard";
 import { ConfirmAction } from "@/components/ui/confirm-action";
 import { useMemo, useState, type FormEvent } from "react";
 import {
@@ -150,8 +151,7 @@ export function VideoBookmarksPanel(props: {
   function handleExport(format: BookmarkExportFormat, copyOnly = false) {
     const out = exportBookmarksAs(props.videoTitle, props.videoId, videoBookmarks, format);
     if (copyOnly) {
-      void navigator.clipboard.writeText(out.content);
-      toast.success(`Copied bookmarks (${format.toUpperCase()}).`);
+      void copyWithNotice(out.content, `Copied bookmarks (${format.toUpperCase()}).`);
     } else {
       downloadTextFile(out.content, `${props.videoId}-bookmarks.${out.ext}`, out.mime);
       toast.success(`Saved ${props.videoId}-bookmarks.${out.ext}`);
@@ -308,6 +308,16 @@ export function VideoBookmarksPanel(props: {
               >
                 <Download className="size-3" />
                 .srt
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1 text-[10px]"
+                onClick={() => handleExport("vtt")}
+              >
+                <Download className="size-3" />
+                .vtt
               </Button>
               <Button
                 type="button"

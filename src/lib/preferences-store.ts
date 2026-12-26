@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { browserStorage } from "./browser-storage.ts";
-import type { VideoPreset } from "./youtube-types.ts";
+import type { CaptionTrack, VideoPreset } from "./youtube-types.ts";
 
 export type QualityCeiling = "best" | "4k" | "1080p" | "720p" | "480p" | "audio";
 export type CodecPreference = "auto" | "H.264" | "VP9" | "AV1";
@@ -115,6 +115,22 @@ export function writePreferences(prefs: UserPreferences, storage = browserStorag
   }
 }
 
+/** Choose an existing caption track without requesting machine translation. */
+export function pickCaptionTrack(
+  tracks: CaptionTrack[],
+  linkLanguage: string | null,
+  preferredLanguage: string,
+): CaptionTrack | undefined {
+  for (const language of [linkLanguage, preferredLanguage, "en"]) {
+    if (!language) continue;
+    const code = language.toLowerCase();
+    const match = tracks.find(track => track.languageCode.toLowerCase() === code)
+      ?? tracks.find(track => track.languageCode.toLowerCase().startsWith(`${code}-`));
+    if (match) return match;
+  }
+  return tracks[0];
+}
+
 const CEILING_HEIGHT: Record<Exclude<QualityCeiling, "audio">, number> = {
   best: 4320,
   "4k": 2160,
@@ -163,8 +179,8 @@ type PreferencesState = UserPreferences & {
 export const usePreferencesStore = create<PreferencesState>((set) => ({
   ...readPreferences(),
   update: (patch) =>
-    set((state) => {
-      const next = sanitizePreferences({ ...state, ...patch });
+    set(() => {
+      const next = sanitizePreferences({ ...readPreferences(), ...patch });
       writePreferences(next);
       return next;
     }),

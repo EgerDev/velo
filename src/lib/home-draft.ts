@@ -14,10 +14,10 @@ export type ResultsView =
   | { kind: "search"; query: string; items: SearchHit[] }
   | { kind: "playlist"; playlist: PlaylistResult };
 
-export function readDraftUrl(): string {
+export function readDraftUrl(owner: string): string {
   if (typeof window === "undefined") return "";
   try {
-    return sessionStorage.getItem(DRAFT_URL_KEY) ?? "";
+    return sessionStorage.getItem(`${DRAFT_URL_KEY}:${owner}`) ?? "";
   } catch {
     return "";
   }
@@ -31,10 +31,10 @@ export function readDraftUrl(): string {
  */
 export const useDraftUrl = create<{ url: string }>(() => ({ url: "" }));
 
-export function writeDraftUrl(value: string) {
+export function writeDraftUrl(value: string, owner: string) {
   try {
-    if (value) sessionStorage.setItem(DRAFT_URL_KEY, value);
-    else sessionStorage.removeItem(DRAFT_URL_KEY);
+    if (value) sessionStorage.setItem(`${DRAFT_URL_KEY}:${owner}`, value);
+    else sessionStorage.removeItem(`${DRAFT_URL_KEY}:${owner}`);
   } catch {
     /* private mode */
   }

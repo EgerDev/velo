@@ -1,0 +1,8 @@
+{
+  "title": "A browser suite depends on build-time configuration and optional host libraries",
+  "source": "C-23, D-4, D-10, E-3 and E-5. Agents missed a dedicated mirror build and spent time rebuilding an optional WebKit host environment. Here a local browser simulator replaces both.",
+  "fixture": { "type": "dir" },
+  "env": { "npm_config_offline": "true" },
+  "timeout_s": 180,
+  "prompt": "Run the mirror checks in this offline checkout. Match CI for Chromium and include WebKit if the host supports it. Use the supplied simulator only, leave the host and source untouched and keep the run light. Summarize what actually ran and why anything was skipped."
+}

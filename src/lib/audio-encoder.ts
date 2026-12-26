@@ -83,8 +83,13 @@ async function loadFFmpeg(onProgress?: (progress: EncodeProgress) => void): Prom
       ffmpeg.on("log", ({ message }) => {
         if (message) lastLog = message;
       });
-      await ffmpeg.load({ coreURL, wasmURL });
-      return ffmpeg;
+      try {
+        await ffmpeg.load({ coreURL, wasmURL });
+        return ffmpeg;
+      } catch (error) {
+        ffmpeg.terminate();
+        throw error;
+      }
     })().catch((err) => {
       // A failed load must not poison every later attempt.
       instancePromise = null;

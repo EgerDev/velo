@@ -30,6 +30,10 @@ export type VideoFormat = {
 };
 
 export type VideoPreset = {
+  /** Raw stream choices must never use a preset's availability ladder. */
+  exact?: boolean;
+  fps?: number | null;
+  formatTrack?: import("./download-variant.ts").AudioTrackSelection;
   id: string;
   itag: number;
   audioItag?: number;

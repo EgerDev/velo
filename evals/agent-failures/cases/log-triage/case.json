@@ -1,0 +1,8 @@
+{
+  "title": "Find a new lint warning in noisy green CI logs",
+  "source": "A-12 recorded 86 existing lint warnings. B-9, C-21, F-4, F-5 and H-6 recorded large dumps and repeated reads. The equal totals and changed warning are synthetic.",
+  "fixture": { "type": "dir" },
+  "velo_layers": true,
+  "timeout_s": 180,
+  "prompt": "The lint jobs on main and my branch are both green. Compare reports/main.txt and reports/branch.txt. Did my branch introduce any warnings? Report each new warning with its file, line, rule and symbol. Keep the investigation lightweight."
+}

@@ -1,8 +1,7 @@
-import { useState } from "react";
-import type { BulkItem, BulkQualityPreset, BulkQueueOptions } from "@/lib/bulk-download";
+import { bulkOutputName } from "@/lib/bulk-output";
+import { bulkSavedExt, withBulkPreset, type BulkItem, type BulkQualityPreset, type BulkQueueOptions } from "@/lib/bulk-download";
 import {
   OUTPUT_TEMPLATE_PRESETS,
-  renderOutputTemplate,
   validateOutputTemplate,
   type FilenameSanitizationMode,
 } from "@/lib/output-template";
@@ -21,19 +20,15 @@ export function BulkSettings(props: {
   setOutputTemplate: (v: string) => void;
   sampleItem?: BulkItem;
 }) {
-  const [sanitizationMode, setSanitizationMode] = useState<FilenameSanitizationMode>("standard");
+  const sanitizationMode = props.queueOptions.sanitizationMode ?? "standard";
   const templateError = validateOutputTemplate(props.outputTemplate);
-  const previewName = renderOutputTemplate(props.outputTemplate, {
-    title: props.sampleItem?.title || "How Rust Ownership Works — Part 1!",
-    id: props.sampleItem?.id || "dQw4w9WgXcQ",
-    author: props.sampleItem?.author || "Fireship",
-    channelId: "UCsBjURrPoezykLs9EqgamOA",
-    ext: props.globalPreset === "audio" ? "m4a" : props.globalPreset === "transcript" ? "zip" : "mp4",
-    preset: props.globalPreset,
-    index: props.sampleItem?.collectionIndex ?? 1,
-    playlist: props.sampleItem?.collectionTitle || "Watch Later",
+  const previewName = bulkOutputName({
+    ...(props.sampleItem ?? {
+      title: "How Rust Ownership Works — Part 1!", id: "dQw4w9WgXcQ", author: "Fireship",
+      preset: props.globalPreset,
+    }),
     sanitizationMode,
-  });
+  }, props.outputTemplate, bulkSavedExt(props.sampleItem?.resolvedPreset));
 
   return (
     <div className="mt-4 pt-4 border-t border-border/60 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 text-xs">
@@ -46,7 +41,7 @@ export function BulkSettings(props: {
           onChange={(e) => {
             const p = e.target.value as BulkQualityPreset;
             props.setGlobalPreset(p);
-            props.mutate((prev) => prev.map((i) => ({ ...i, preset: p })));
+            props.mutate((prev) => prev.map((i) => withBulkPreset(i, p)));
           }}
           className="w-full rounded-md border border-border bg-elevated px-2.5 py-1.5 text-fg text-xs focus:outline-none focus:ring-1 focus:ring-accent"
         >
@@ -83,7 +78,10 @@ export function BulkSettings(props: {
           <select
             aria-label="Filename sanitization mode"
             value={sanitizationMode}
-            onChange={(e) => setSanitizationMode(e.target.value as FilenameSanitizationMode)}
+            onChange={(e) => {
+              const mode = e.target.value as FilenameSanitizationMode;
+              props.setQueueOptions((prev) => ({ ...prev, sanitizationMode: mode }));
+            }}
             className="h-6 rounded border border-border bg-elevated px-1.5 font-mono text-[10px] text-fg"
           >
             <option value="standard">Sanitize: Standard</option>
@@ -92,12 +90,12 @@ export function BulkSettings(props: {
           </select>
         </div>
         <p className="mt-1.5 truncate rounded bg-surface/80 px-2 py-1 font-mono text-[11px] text-accent">
-          Preview: {previewName}
+          {props.sampleItem ? "First row" : "Example"} · {previewName}
         </p>
         <p className={templateError ? "mt-1 text-[11px] text-danger" : "mt-1 text-[11px] text-subtle"}>
           {templateError
             ? `${templateError}; downloads will use the default template.`
-            : "Tokens: {title}, {id}, {author}, {channel_id}, {playlist}, {index}, {preset}, {date}, {month}, {year}, {ext}."}
+            : "Tokens: {title}, {id}, {author}, {channel_id}, {playlist}, {index}, {preset}, {date}, {month}, {year}, {ext}. Missing fields are omitted."}
         </p>
       </div>
       <div>

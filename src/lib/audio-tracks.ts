@@ -59,7 +59,7 @@ export function audioTracksFromFormats(formats: readonly VideoFormat[]): AudioTr
     }
     if (format.formatId) {
       track.exact = true;
-      track.ids[format.itag] ??= format.formatId;
+      track.ids[format.itag] ??= format.formatId.replace(/-dashy$/, "");
     }
   }
   const rank = (role: AudioTrackRole) => (role === "original" ? 0 : role === "dub" ? 1 : 2);

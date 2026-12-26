@@ -13,6 +13,10 @@ const cookiesSchema = z.object({
   cookies: z.string().max(400_000),
 });
 
+// Each save encrypts with a fresh IV, even for identical imports. Use the
+// stored envelope's digest as an opaque revision, never a client timestamp.
+const revisionSchema = z.object({ revision: z.string().regex(/^[0-9a-f]{64}$/) });
+
 export const loadVault = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
@@ -20,8 +24,9 @@ export const loadVault = createServerFn({ method: "GET" })
     const { getSql } = await import("@/lib/db");
     const { decryptCookiesDetailed, encryptCookies } = await import("@/lib/vault-crypto");
     const sql = await getSql();
-    const rows = await sql<{ cookies: string; cookie_count: number }>`
-      select cookies, cookie_count from youtube_vault where user_id = ${context.userId} limit 1
+    const rows = await sql<{ cookies: string; cookie_count: number; revision: string }>`
+      select cookies, cookie_count, encode(sha256(convert_to(cookies, 'UTF8')), 'hex') as revision
+      from youtube_vault where user_id = ${context.userId} limit 1
     `;
     const vault = rows[0];
     if (!vault) return null;
@@ -31,12 +36,15 @@ export const loadVault = createServerFn({ method: "GET" })
     const opened = decryptCookiesDetailed(vault.cookies);
     if (opened.key === "previous") {
       const storedCookies = encryptCookies(opened.plaintext);
-      await sql`
+      const [rotated] = await sql<{ revision: string }>`
         update youtube_vault
         set cookies = ${storedCookies}, updated_at = now()
         where user_id = ${context.userId}
           and cookies = ${vault.cookies}
+        returning encode(sha256(convert_to(cookies, 'UTF8')), 'hex') as revision
       `;
+      if (!rotated) throw new Error("Saved session changed. Retry loading it.");
+      vault.revision = rotated.revision;
     }
     return { ...vault, cookies: opened.plaintext };
   });
@@ -55,7 +63,7 @@ export const saveVault = createServerFn({ method: "POST" })
     // The raw jar is a live Google session credential — encrypt it before it
     // touches the datastore (see vault-crypto for the envelope + key config).
     const storedCookies = encryptCookies(parsed.netscape);
-    const [saved] = await sql<{ count: number }>`
+    const [saved] = await sql<{ count: number; revision: string }>`
       insert into youtube_vault (user_id, cookies, cookie_count, updated_at)
       values (${context.userId}, ${storedCookies}, ${parsed.count}, now())
       on conflict (user_id) do update
@@ -63,33 +71,49 @@ export const saveVault = createServerFn({ method: "POST" })
           cookie_count = excluded.cookie_count,
           updated_at = now()
       where ${data.replaceExisting}::boolean
-      returning cookie_count as count
+      returning cookie_count as count, encode(sha256(convert_to(cookies, 'UTF8')), 'hex') as revision
     `;
-    return saved ?? { count: null };
+    return saved ?? { count: null, revision: null };
   });
 
 export const clearVault = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .handler(async ({ context }) => {
+  .validator((input: unknown) => revisionSchema.parse(input))
+  .handler(async ({ context, data }) => {
     await assertVaultBrowser();
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
-    await sql`delete from youtube_vault where user_id = ${context.userId}`;
-    return { ok: true };
+    // Compare and delete atomically. A retry after a lost response is also
+    // successful if there is no row. Never transfer consent to a newer jar.
+    const [deleted] = await sql`
+      delete from youtube_vault where user_id = ${context.userId}
+        and encode(sha256(convert_to(cookies, 'UTF8')), 'hex') = ${data.revision}
+      returning 1
+    `;
+    if (!deleted) {
+      const [current] = await sql<{ revision: string }>`
+        select encode(sha256(convert_to(cookies, 'UTF8')), 'hex') as revision
+        from youtube_vault where user_id = ${context.userId}
+      `;
+      if (current) return { ok: false as const, revision: current.revision };
+    }
+    return { ok: true as const };
   });
 
 export const validateVaultSession = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .handler(async ({ context }) => {
+  .validator((input: unknown) => revisionSchema.parse(input))
+  .handler(async ({ context, data }) => {
     await assertVaultBrowser();
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
     const rows = await sql<{ cookies: string; cookie_count: number }>`
-      select cookies, cookie_count from youtube_vault where user_id = ${context.userId} limit 1
+      select cookies, cookie_count from youtube_vault where user_id = ${context.userId}
+        and encode(sha256(convert_to(cookies, 'UTF8')), 'hex') = ${data.revision}
     `;
     const vault = rows[0];
     if (!vault || !vault.cookies) {
-      return { probed: false, error: "No credentials saved in vault." };
+      return { probed: false as const, error: "Saved session changed or was cleared. Reload before checking it." };
     }
     const { parseCookieImport, analyzeCookieFormat } = await import("@/lib/cookies");
     const { decryptCookiesDetailed, encryptCookies } = await import("@/lib/vault-crypto");

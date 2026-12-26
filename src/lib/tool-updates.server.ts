@@ -68,7 +68,7 @@ function latestVersion(spec: ToolSpec, force: boolean): Promise<string | null> {
   // A miss (registry down) should be retried on the next check, not cached
   // for ten minutes as "unknown".
   void value.then((v) => {
-    if (v === null) registryCache.delete(key);
+    if (v === null && registryCache.get(key) === entry) registryCache.delete(key);
   });
   return value;
 }

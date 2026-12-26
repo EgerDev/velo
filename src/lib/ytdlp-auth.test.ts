@@ -665,3 +665,16 @@ test("the availability widening never guesses enumeration ids — bestaudio sort
   assert.ok(!/\+140-0|\+140-7|\+251-0|\+251-7/.test(video), video);
   assert.ok(video.includes("bestaudio") || video.includes("+ba"), video);
 });
+
+test("an exact stream never changes video itag or adds a lower-quality fallback", () => {
+  for (const itag of [299, 313]) {
+    const argv = ytdlpArgv({
+      dir: "/tmp/fixture", id: "aaaaaaaaaaa", itag, exact: true, audioItag: 140, client: "web",
+    });
+    assert.equal(argv[argv.indexOf("-f") + 1], `${itag}+140`);
+    assert.equal(argv[argv.indexOf("--print-to-file") + 2], "/tmp/fixture/media.format");
+  }
+  assert.equal(ytdlpFormatSelector(96, null, true), "96");
+  assert.equal(ytdlpFormatSelector(299), "137+140/137+251/96", "automatic presets retain their selector");
+  assert.throws(() => ytdlpFormatSelector(22, { language: "en", ids: { 140: "140-0" } }, true), /exact/);
+});

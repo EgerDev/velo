@@ -51,6 +51,23 @@ async function defaultJwksFetch(url: string): Promise<GateJwks | null> {
 
 const jwksCache = new Map<string, { jwks: GateJwks; fetchedAt: number }>();
 
+// Resolvers are created per request. Share a single in-flight refresh across
+// them, but never cache a failure or delay recovery on the next request.
+const pendingJwks = new Map<string, Promise<GateJwks | null>>();
+
+function refreshJwks(url: string, jwksFetch: JwksFetch): Promise<GateJwks | null> {
+  const pending = pendingJwks.get(url);
+  if (pending) return pending;
+  const request = jwksFetch(url)
+    .then((jwks) => {
+      if (jwks) jwksCache.set(url, { jwks, fetchedAt: Date.now() });
+      return jwks;
+    })
+    .finally(() => pendingJwks.delete(url));
+  pendingJwks.set(url, request);
+  return request;
+}
+
 export function gateKeyResolver(
   url: string,
   jwksFetch: JwksFetch = defaultJwksFetch,
@@ -64,23 +81,13 @@ export function gateKeyResolver(
           k.kty === "OKP" && k.crv === "Ed25519" && (!kid || k.kid === kid),
       );
 
-    let entry = jwksCache.get(url);
-    if (!entry || Date.now() - entry.fetchedAt > JWKS_CACHE_TTL_MS) {
-      const jwks = await jwksFetch(url);
-      if (jwks) {
-        entry = { jwks, fetchedAt: Date.now() };
-        jwksCache.set(url, entry);
-      }
-    }
-
-    let key = entry ? findKey(entry.jwks) : undefined;
-    if (!key) {
-      const jwks = await jwksFetch(url);
-      if (jwks) {
-        entry = { jwks, fetchedAt: Date.now() };
-        jwksCache.set(url, entry);
-        key = findKey(jwks);
-      }
+    const entry = jwksCache.get(url);
+    let key = entry && findKey(entry.jwks);
+    // A new kid can rotate before the TTL expires. A failed refresh may
+    // still use a previously cached matching key, as before.
+    if (!entry || !key || Date.now() - entry.fetchedAt > JWKS_CACHE_TTL_MS) {
+      const jwks = await refreshJwks(url, jwksFetch);
+      if (jwks) key = findKey(jwks);
     }
     if (!key) {
       throw new Error("no gate identity key matches the token kid");

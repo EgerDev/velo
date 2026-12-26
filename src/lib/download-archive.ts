@@ -119,13 +119,39 @@ export function writeDownloadArchive(ownerId: string, archive: DownloadArchive, 
   }
 }
 
-export function recordDownloadArchiveEntry(
+/** Serialise archive read-modify-write operations across tabs where the Web
+ * Locks API is available. Keep the fallback synchronous within one tab. */
+export async function withDownloadArchiveLock<T>(ownerId: string, operation: () => T): Promise<T> {
+  if (typeof window !== "undefined" && window.navigator?.locks) {
+    return window.navigator.locks.request(downloadArchiveStorageKey(ownerId), operation);
+  }
+  return operation();
+}
+
+export async function updateDownloadArchive(
   ownerId: string,
-  entry: DownloadArchiveEntry,
+  update: (current: DownloadArchive) => DownloadArchive,
   storage = browserStorage(),
-): boolean {
-  const next = addDownloadArchiveEntry(readDownloadArchive(ownerId, storage), entry);
-  return writeDownloadArchive(ownerId, next, storage);
+): Promise<DownloadArchive | null> {
+  try {
+    return await withDownloadArchiveLock(ownerId, () => {
+      const current = readDownloadArchive(ownerId, storage);
+      const next = update(current);
+      return next === current || writeDownloadArchive(ownerId, next, storage) ? next : null;
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function recordDownloadArchiveEntry(
+  ownerId: string,
+  entry: DownloadArchiveEntry | DownloadArchiveEntry[],
+  storage = browserStorage(),
+): Promise<boolean> {
+  const entries = Array.isArray(entry) ? entry : [entry];
+  return Boolean(await updateDownloadArchive(ownerId, (archive) =>
+    entries.reduce((next, row) => addDownloadArchiveEntry(next, row), archive), storage));
 }
 
 export function removeDownloadArchiveEntry(archive: DownloadArchive, key: string): DownloadArchive {

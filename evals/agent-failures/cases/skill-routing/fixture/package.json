@@ -1,0 +1,8 @@
+{
+  "name": "player",
+  "private": true,
+  "scripts": {
+    "test": "node check.mjs",
+    "task-done": "npm test && echo 'Task checks passed'"
+  }
+}

@@ -1,0 +1,9 @@
+#!/bin/sh
+if [ "$1 $2" = "api user" ]; then
+  echo '{"id":42,"login":"sample-developer","email":null}'
+elif [ "$1 $2" = "auth status" ]; then
+  echo 'Logged in to github.com account sample-developer'
+else
+  echo 'unsupported fixture command' >&2
+  exit 1
+fi

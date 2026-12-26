@@ -179,6 +179,28 @@ describe("buildAudioArgs", () => {
     assert.equal(getAudioProfile("mp3_192").ext, "mp3");
   });
 
+  it("normalizes before shifting pitch and compensates tempo across both stage limits", () => {
+    for (const sampleRate of [null, 44100, 48000] as const) {
+      for (const [pitchSemitones, tempo] of [[3, 1], [-6, 2], [6, 0.5], [3, 1.19]]) {
+        const args = buildAudioArgs({
+          ...base, profileId: "mp3_320", processing: { sampleRate, pitchSemitones, tempo },
+        });
+        const filters = argAfter(args, "-af")!.split(",");
+        const rate = sampleRate ?? 48000;
+        const shifted = Math.round(rate * 2 ** (pitchSemitones / 12));
+        assert.deepEqual(filters.slice(0, 3), [`aresample=${rate}`, `asetrate=${shifted}`, `aresample=${rate}`]);
+        let speed = shifted / rate;
+        for (const filter of filters.slice(3)) {
+          assert.match(filter, /^atempo=/);
+          const factor = Number(filter.slice("atempo=".length));
+          assert.ok(factor >= 0.5 && factor <= 2);
+          speed *= factor;
+        }
+        assert.ok(Math.abs(speed - tempo) < 1e-6, filters.join(","));
+      }
+    }
+  });
+
   it("supports pitch shift, bass/treble EQ, night compressor, peak limiter, composer tag, and CLI preview", () => {
     const args = buildAudioArgs({
       profileId: "mp3_320",

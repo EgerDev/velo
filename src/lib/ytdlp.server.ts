@@ -1,5 +1,5 @@
 import { run } from "@/lib/ytdlp-proc.server";
-import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withRetry } from "@/lib/retry";
@@ -28,7 +28,7 @@ import {
 import type { ArchivePostprocessOptions } from "@/lib/archive-postprocess";
 import { muxOutputFilename } from "@/lib/split-chapters.server";
 import { downloadCacheVariant, type AudioTrackSelection } from "@/lib/download-variant";
-import { selectDownloadedMedia } from "@/lib/media-output.server";
+import { selectDownloadedMedia, selectedFormat, type SelectedFormat } from "@/lib/media-output.server";
 import {
   acquireYtdlpSlot,
   coalesceFile,
@@ -46,6 +46,8 @@ async function runClient(opts: {
   dir: string;
   id: string;
   itag: number;
+  exact?: boolean;
+  audioItag?: number;
   client: string;
   cookiePath?: string;
   pot?: string;
@@ -60,7 +62,7 @@ async function runClient(opts: {
   postprocess?: Partial<ArchivePostprocessOptions>;
   audioTrack?: AudioTrackSelection | null;
   signal?: AbortSignal;
-}): Promise<string> {
+}): Promise<{ media: string; format: SelectedFormat }> {
   let processProxy = opts.proxy;
   if (opts.proxy) {
     const { resolvePinnedProxyUrl } = await import("@/lib/proxy-transport.server");
@@ -79,7 +81,7 @@ async function runClient(opts: {
       // The availability-widening fallback chain ends in bare `bestaudio` /
       // `+ba` — the ORIGINAL language. For an exact-track download that is a
       // silently-wrong file, so the honest "format not available" error stands.
-      if (result.code !== 0 && !opts.audioTrack && /requested format is not available/i.test(result.stderr)) {
+      if (result.code !== 0 && !opts.exact && !opts.audioTrack && /requested format is not available/i.test(result.stderr)) {
         const altArgs = [...args];
         const fIdx = altArgs.indexOf("-f");
         if (fIdx >= 0) {
@@ -99,7 +101,11 @@ async function runClient(opts: {
       const files = await readdir(opts.dir);
       const media = selectDownloadedMedia(files);
       if (!media) throw new Error(`${opts.client}: produced no file.`);
-      return media;
+      const format = selectedFormat(await readFile(join(opts.dir, "media.format"), "utf8"));
+      if (opts.exact && (format.itag !== opts.itag || format.audioItag !== opts.audioItag)) {
+        throw new Error("The requested format was not delivered.");
+      }
+      return { media, format };
     },
     {
       attempts: 2,
@@ -134,6 +140,8 @@ const BUDGET_MSG = "Save aborted: every route was tried for 8 minutes without a 
 async function muxOne(opts: {
   id: string;
   itag: number;
+  exact?: boolean;
+  audioItag?: number;
   cookies?: string;
   pot?: string;
   sections?: MediaSections;
@@ -187,10 +195,12 @@ async function muxOne(opts: {
 
     const attempt = async (client: string, proxy?: string, trustedProxy = false): Promise<MuxResult> => {
       checkLadder();
-      const mediaFilename = await runClient({
+      const { media: filename, format } = await runClient({
         dir,
         id: opts.id,
         itag: opts.itag,
+        exact: opts.exact,
+        audioItag: opts.audioItag,
         client,
         // A user-configured (trusted) proxy may carry the session — it is the
         // operator's own hop. Pool-SOCKS hops keep the strict no-cookie rule.
@@ -207,12 +217,12 @@ async function muxOne(opts: {
         audioTrack: opts.audioTrack,
         signal: opts.signal,
       });
-      const filename = await muxOutputFilename(dir, mediaFilename, opts.postprocess);
       const filePath = join(dir, filename);
       if (!(await looksLikeMediaFile(filePath))) throw new Error(`${client}: not a media file.`);
       const size = (await stat(filePath)).size;
       return {
         path: filePath,
+        format,
         filename,
         size,
         client,
@@ -353,6 +363,8 @@ async function muxOne(opts: {
 export async function downloadWithYtdlp(opts: {
   id: string;
   itag: number;
+  exact?: boolean;
+  audioItag?: number;
   cookies?: string;
   pot?: string;
   sections?: MediaSections;
@@ -362,19 +374,24 @@ export async function downloadWithYtdlp(opts: {
 }): Promise<Response> {
   const privateMux = Boolean(opts.cookies?.trim());
   const uncachedMux = privateMux || Boolean(opts.sections);
-  const postprocessVariant = downloadCacheVariant({ postprocess: opts.postprocess, audioTrack: opts.audioTrack });
-  if (!uncachedMux) {
-    const cached = await muxCacheGet(opts.id, opts.itag, postprocessVariant);
-    if (cached) {
-      if (opts.signal?.aborted) throw new Error("aborted");
-      return mediaFileResponse(cached.path, cached.filename, "cache", "anon", cached.size);
-    }
-  }
+  const postprocessVariant = downloadCacheVariant(opts);
 
   const runMux = async (signal?: AbortSignal) => {
     const release = await acquireYtdlpSlot(signal);
     try {
-      return await muxOne({ ...opts, signal });
+      const output = await muxOne({ ...opts, signal });
+      // ZIP packaging is local work. Keep the slot until it settles, but run
+      // it outside all transport retry loops and route health accounting.
+      try {
+        signal?.throwIfAborted();
+        const filename = await muxOutputFilename(output.tmpDir, output.filename, opts.postprocess, signal);
+        if (filename === output.filename) return output;
+        const path = join(output.tmpDir, filename);
+        return { ...output, filename, path, size: (await stat(path)).size };
+      } catch (err) {
+        await rm(output.tmpDir, { recursive: true, force: true }).catch(() => undefined);
+        throw err;
+      }
     } finally {
       release();
     }
@@ -391,21 +408,30 @@ export async function downloadWithYtdlp(opts: {
       () => {
         void rm(produced.tmpDir, { recursive: true, force: true }).catch(() => undefined);
       },
+      produced.format,
+      opts.signal,
     );
   }
 
   const stored = await coalesceFile(`${opts.id}.${opts.itag}${postprocessVariant ? `.${postprocessVariant}` : ""}`, async (signal) => {
-    const cached = await muxCacheGet(opts.id, opts.itag, postprocessVariant);
+    const cached = await muxCacheGet(opts.id, opts.itag, postprocessVariant, true);
     if (cached) return cached;
     const produced = await runMux(signal);
     try {
-      return await muxCachePut(opts.id, opts.itag, produced.path, produced.filename, postprocessVariant);
+      return await muxCachePut(opts.id, opts.itag, produced.path, produced.filename, postprocessVariant, {
+        pin: true, format: produced.format,
+      });
     } finally {
       void rm(produced.tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }, opts.signal);
-  if (opts.signal?.aborted) throw new Error("aborted");
-  return mediaFileResponse(stored.path, stored.filename, "cache", "anon", stored.size);
+  if (opts.signal?.aborted) {
+    stored.release?.();
+    throw new Error("aborted");
+  }
+  return mediaFileResponse(
+    stored.path, stored.filename, "cache", "anon", stored.size, stored.release, stored.format, opts.signal,
+  );
 }
 
 /**

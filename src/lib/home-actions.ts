@@ -1,18 +1,36 @@
-import { toast } from "@/lib/lazy-toast";
+import { savedExt } from "./youtube-format.ts";
+import { toast } from "./lazy-toast.ts";
 import type { MutableRefObject } from "react";
-import { parsePlaylistId, parseVideoId, pickMuxedFallback, pickBestPreset, type ResolvedVideo, type VideoPreset } from "@/lib/youtube";
-import { parseChannelInput } from "@/lib/youtube-channel";
-import type { DownloadProgress } from "@/lib/download-client";
-import { beginBuilderSave, discardPendingSave, saveMediaBlob } from "@/lib/builder-save";
-import { classifyDownloadError, downloadHint, isUserAbort, shouldEscalateSave } from "@/lib/download-error";
-import { GUEST } from "@/lib/guest-copy";
-import type { ResultsView } from "@/lib/home-draft";
+import {
+  parsePlaylistId,
+  parseVideoId,
+  pickMuxedFallback,
+  type ResolvedVideo,
+  type VideoPreset,
+} from "./youtube.ts";
+import { parseChannelInput } from "./youtube-channel.ts";
+import type { DownloadProgress } from "./download-client.ts";
+import {
+  beginBuilderSave,
+  discardPendingSave,
+  saveMediaBlob,
+  watchPicker,
+} from "./builder-save.ts";
+import {
+  classifyDownloadError,
+  downloadHint,
+  isUserAbort,
+  shouldEscalateSave,
+} from "./download-error.ts";
+import { GUEST } from "./guest-copy.ts";
+import type { ResultsView } from "./home-draft.ts";
 import type { FallbackPrompt } from "@/components/home-single";
-import { mediaCacheScope } from "@/lib/media-cache-owner";
-import type { HistoryItem } from "@/lib/history-store";
-import { clipFilename } from "@/lib/clip-range";
-import type { MediaSections } from "@/lib/ytdlp-auth";
-import { withMetadataCookies } from "@/lib/metadata-payload";
+import { mediaCacheScope } from "./media-cache-owner.ts";
+import type { HistoryItem } from "./history-store.ts";
+import { formatAsPreset, pairWithTrack } from "./home-format.ts";
+import { clipFilename } from "./clip-range.ts";
+import type { MediaSections } from "./ytdlp-auth.ts";
+import { withMetadataCookies } from "./metadata-payload.ts";
 import {
   archiveDownloadFilename,
   archiveOptionsForPresetKind,
@@ -20,13 +38,39 @@ import {
   hasArchivePostprocess,
   normalizeArchivePostprocess,
   type ArchivePostprocessOptions,
-} from "@/lib/archive-postprocess";
+} from "./archive-postprocess.ts";
 
 let resolveService: Promise<typeof import("@/lib/resolve-video")> | null = null;
 
 function loadResolveService() {
   resolveService ??= import("@/lib/resolve-video");
   return resolveService;
+}
+
+/** Results carry a video URL. Only send a resolved channel to the feed API. */
+export async function watchFromVideo(url: string, author: string | undefined, signedIn: boolean, signal: AbortSignal) {
+  let channel: string | null = url;
+  const id = parseVideoId(url);
+  if (id) {
+    const { resolveVideo } = await loadResolveService();
+    signal.throwIfAborted();
+    const result = await resolveVideo({ signal, data: withMetadataCookies(signedIn, { url }) });
+    channel = result.id === id ? result.authorUrl : null;
+  }
+  signal.throwIfAborted();
+  if (!channel || !parseChannelInput(channel)) throw new Error("Couldn’t find this channel. Try its handle in Channels.");
+  const response = await fetch(`/api/feed?channel=${encodeURIComponent(channel)}`, { signal });
+  const feed: import("./watch-feed.ts").ChannelFeed = await response.json();
+  if (!response.ok || !feed.channelId) throw new Error("Couldn’t load this channel’s feed. Try again.");
+  const { useWatchStore } = await import("./watch-store.ts");
+  signal.throwIfAborted();
+  const title = feed.channelTitle || author || "Channel";
+  const added = useWatchStore.getState().addMany([{
+    channelId: feed.channelId,
+    title,
+    lastSeenMs: feed.videos[0]?.publishedMs ?? Date.now(),
+  }]);
+  toast.success(added ? `Watching ${title}` : `Already watching ${title}`);
 }
 
 export async function lookupVideo(opts: {
@@ -41,7 +85,6 @@ export async function lookupVideo(opts: {
   applyVideo: (result: ResolvedVideo) => void;
   setStatus: (s: "idle" | "loading" | "error") => void;
   setError: (s: string | null) => void;
-  setOffer: (v: null) => void;
   setResults: (v: ResultsView | null) => void;
   setVideo: (v: ResolvedVideo | null) => void;
 }) {
@@ -58,22 +101,28 @@ export async function lookupVideo(opts: {
   const id = parseVideoId(trimmed);
   const keepResults = Boolean(
     id &&
-      (opts.results?.kind === "search"
-        ? opts.results.items.some((item) => item.id === id)
-        : opts.results?.kind === "playlist"
-          ? opts.results.playlist.items.some((item) => item.id === id)
-          : false),
+    (opts.results?.kind === "search"
+      ? opts.results.items.some((item) => item.id === id)
+      : opts.results?.kind === "playlist"
+        ? opts.results.playlist.items.some((item) => item.id === id)
+        : false),
   );
   opts.setStatus("loading");
   opts.setError(null);
-  opts.setOffer(null);
   if (!keepResults) opts.setResults(null);
   const playlistId = parsePlaylistId(trimmed);
   const channelRef = parseChannelInput(trimmed);
+  const showResults = (results: ResultsView) => {
+    opts.setVideo(null);
+    opts.setResults(results);
+    opts.setStatus("idle");
+  };
   try {
     if (id) {
       const { resolveVideo } = await loadResolveService();
-      const result = await resolveVideo({ data: withMetadataCookies(opts.signedIn, { url: trimmed }) });
+      const result = await resolveVideo({
+        data: withMetadataCookies(opts.signedIn, { url: trimmed }),
+      });
       if (requestId !== opts.requestRef.current) return;
       opts.applyVideo(result);
       if (opts.urlRef.current === trimmed) opts.updateUrl(result.url);
@@ -82,36 +131,61 @@ export async function lookupVideo(opts: {
     }
     if (playlistId) {
       const { resolvePlaylist } = await loadResolveService();
-      const playlist = await resolvePlaylist({ data: withMetadataCookies(opts.signedIn, { url: trimmed }) });
+      const playlist = await resolvePlaylist({
+        data: withMetadataCookies(opts.signedIn, { url: trimmed }),
+      });
       if (requestId !== opts.requestRef.current) return;
-      opts.setResults({ kind: "playlist", playlist });
-      opts.setStatus("idle");
+      showResults({ kind: "playlist", playlist });
       return;
     }
     if (channelRef) {
       const { resolveChannel } = await loadResolveService();
-      const playlist = await resolveChannel({ data: withMetadataCookies(opts.signedIn, { url: trimmed }) });
+      const playlist = await resolveChannel({
+        data: withMetadataCookies(opts.signedIn, { url: trimmed }),
+      });
       if (requestId !== opts.requestRef.current) return;
-      opts.setResults({ kind: "playlist", playlist });
-      opts.setStatus("idle");
+      showResults({ kind: "playlist", playlist });
       return;
     }
     const { searchVideos } = await loadResolveService();
-    const items = await searchVideos({ data: withMetadataCookies(opts.signedIn, { query: trimmed }) });
+    const items = await searchVideos({
+      data: withMetadataCookies(opts.signedIn, { query: trimmed }),
+    });
     if (requestId !== opts.requestRef.current) return;
     if (items.length === 0) {
       opts.setError("No videos matched that search.");
       opts.setStatus("error");
       return;
     }
-    opts.setResults({ kind: "search", query: trimmed, items });
-    opts.setStatus("idle");
+    showResults({ kind: "search", query: trimmed, items });
   } catch (err) {
     if (requestId !== opts.requestRef.current) return;
     opts.setStatus("error");
-    opts.setError(err instanceof Error ? err.message : "Couldn’t read that. Try another link or search.");
+    opts.setError(
+      err instanceof Error ? err.message : "Couldn’t read that. Try another link or search.",
+    );
     if (previousVideo) opts.setVideo(previousVideo);
   }
+}
+
+const cancelledProgress: DownloadProgress = {
+  label: "Save cancelled",
+  percent: 0,
+  terminal: "cancelled",
+};
+
+type PendingSave = ReturnType<typeof beginBuilderSave>;
+
+export type HomeSave = AbortController & { pending?: PendingSave };
+
+export function isCommitting(run: HomeSave | null) {
+  return Boolean(run?.pending?.committing || run?.pending?.outcome);
+}
+
+function finishedProgress(pending: PendingSave): DownloadProgress {
+  return pending.outcome === "saved"
+    ? { label: "Saved", percent: 100, terminal: "saved" }
+    : { label: "Sent to browser downloads", percent: 100, terminal: "handed-off" };
 }
 
 export async function runHomeDownload(opts: {
@@ -124,34 +198,47 @@ export async function runHomeDownload(opts: {
   pending?: ReturnType<typeof beginBuilderSave>;
   isPending: boolean;
   signedIn: boolean;
-  abortRef: MutableRefObject<AbortController | null>;
+  abortRef: MutableRefObject<HomeSave | null>;
   rememberPreset: (id: string) => void;
-  record: (item: Omit<HistoryItem, "downloadedAt">) => void;
+  record: (item: Omit<HistoryItem, "downloadedAt">) => Promise<boolean>;
   setDownloading: (v: boolean) => void;
   setFallbackPrompt: (v: FallbackPrompt | null) => void;
-  setProgress: (v: DownloadProgress | ((prev: DownloadProgress | null) => DownloadProgress)) => void;
+  setProgress: (
+    v: DownloadProgress | ((prev: DownloadProgress | null) => DownloadProgress),
+  ) => void;
 }) {
   if (opts.isPending) {
     toast.error("Still checking your session.");
     void discardPendingSave(opts.pending);
     return;
   }
+  if (isCommitting(opts.abortRef.current)) {
+    toast.info("Finishing the current save. Please wait.");
+    return;
+  }
   opts.abortRef.current?.abort();
-  const abort = new AbortController();
+  const abort: HomeSave = new AbortController();
   opts.abortRef.current = abort;
   const postprocess = archiveOptionsForPresetKind(
-    normalizeArchivePostprocess(opts.postprocess),
+    normalizeArchivePostprocess(opts.clip ? undefined : opts.postprocess),
     opts.preset.kind,
   );
+  const audioTrack =
+    opts.preset.kind === "audio" && opts.preset.formatTrack
+      ? opts.preset.formatTrack
+      : (opts.audioTrack ?? opts.preset.formatTrack);
+  const preset = pairWithTrack(opts.preset, audioTrack);
   const downloadName = opts.clip
-    ? clipFilename(opts.target.title, opts.preset.ext, opts.clip)
-    : archiveDownloadFilename(opts.target.title, opts.preset.ext, postprocess);
+    ? clipFilename(opts.target.title, savedExt(preset, audioTrack), opts.clip)
+    : archiveDownloadFilename(opts.target.title, savedExt(preset, audioTrack), postprocess);
   const pendingSave = opts.pending ?? beginBuilderSave(downloadName);
   if (pendingSave.scope !== mediaCacheScope()) {
     void discardPendingSave(pendingSave);
     return;
   }
   const signal = AbortSignal.any([abort.signal, pendingSave.scope.signal]);
+  abort.pending = pendingSave;
+  watchPicker(pendingSave, abort);
   let wrote = false;
   // Race legs that lost can still report after the save settles; letting them
   // through replaced the final failure message (or a newer run's progress).
@@ -168,45 +255,83 @@ export async function runHomeDownload(opts: {
   try {
     if (!opts.preset.id.startsWith("fmt-")) opts.rememberPreset(opts.preset.id);
     const { downloadHomeMedia } = await import("@/lib/home-download-select");
+    signal.throwIfAborted();
     const saved = await downloadHomeMedia({
       videoId: opts.target.id,
       title: opts.target.title,
-      preset: opts.preset,
+      preset,
       signedIn: opts.signedIn,
       pendingSave,
       signal,
       onProgress,
       clip: opts.clip,
       postprocess,
-      audioTrack: opts.audioTrack,
+      audioTrack,
     });
     wrote = true;
     settled = true;
-    if (pendingSave.scope !== mediaCacheScope()) return;
-    opts.record({
+    if (signal.aborted || opts.abortRef.current !== abort) return;
+    const finished = finishedProgress(pendingSave);
+    opts.setProgress((prev) => ({ ...prev, ...finished }));
+    const recorded = await opts.record({
       id: opts.target.id,
       title: opts.target.title,
       author: opts.target.author,
       thumbnail: opts.target.thumbnail,
-      duration: opts.target.duration,
+      duration: opts.clip ? opts.clip.end - opts.clip.start : opts.target.duration,
+      ...(opts.clip ? { clip: opts.clip } : {}),
+      ...(opts.preset.exact ? { exact: true } : {}),
+      ...(saved.audioItag ? { audioItag: saved.audioItag } : {}),
       url: opts.target.url,
       lastItag: saved.itag,
       lastPreset: saved.title,
       lastExt: saved.ext,
       ...(hasArchivePostprocess(postprocess) ? { postprocess } : {}),
-      ...(opts.audioTrack ? { audioTrack: opts.audioTrack } : {}),
+      ...(audioTrack ? { audioTrack } : {}),
     });
-    toast.success(`Saving ${saved.title}`);
+    if (signal.aborted || opts.abortRef.current !== abort) return;
+    if (recorded) toast.success(`${finished.label} · ${saved.title}`);
+    else toast.warning(`${finished.label}, but History could not be updated.`);
   } catch (err) {
     settled = true;
-    if (isUserAbort(err, signal)) return;
+    if (!signal.aborted) await pendingSave.writable;
+    if (opts.abortRef.current !== abort || pendingSave.scope !== mediaCacheScope()) return;
+    if (pendingSave.openFailed) {
+      opts.setProgress({
+        label: "Couldn’t open the chosen file. Choose a writable destination.",
+        percent: 0,
+        failed: true,
+        terminal: "failed",
+        errorCode: "destination",
+      });
+      return;
+    }
+    if (isUserAbort(err, signal)) {
+      opts.setProgress(cancelledProgress);
+      return;
+    }
     // Offline is not "YouTube restricted this quality": offering a lower one
     // would blame YouTube and cost the user quality when a retry would do.
-    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
-    if (!opts.clip && !opts.usedFallback && opts.preset.audioItag && shouldEscalateSave(err) && !offline) {
+    const classified = classifyDownloadError(err);
+    const offline =
+      classified.code !== "destination" &&
+      typeof navigator !== "undefined" &&
+      navigator.onLine === false;
+    if (
+      !opts.clip &&
+      !opts.usedFallback &&
+      opts.preset.audioItag &&
+      shouldEscalateSave(err) &&
+      !offline
+    ) {
       const fallback = pickMuxedFallback(opts.target.presets, opts.preset);
       if (fallback && fallback.itag !== opts.preset.itag) {
-        opts.setDownloading(false);
+        opts.setProgress({
+          label: classified.message,
+          percent: 0,
+          terminal: "failed",
+          failed: true,
+        });
         opts.setFallbackPrompt({
           scope: pendingSave.scope,
           target: opts.target,
@@ -214,32 +339,39 @@ export async function runHomeDownload(opts: {
           fallbackPreset: fallback,
           errorText: err instanceof Error ? err.message : "YouTube restricted this stream.",
           postprocess,
+          audioTrack: audioTrack ?? null,
         });
         toast.warning(`YouTube restricted ${opts.preset.title}. Fallback option available below.`);
         return;
       }
     }
-    const classified = classifyDownloadError(err);
     const offlineMsg = "You’re offline — the save stopped. Reconnect, then Save again.";
     opts.setProgress((prev) => ({
       label: offline ? offlineMsg : classified.code === "queue" ? GUEST.busy : classified.message,
       percent: 100,
       failed: true,
+      terminal: "failed",
       errorCode: classified.code,
-      hint: offline ? undefined : downloadHint(classified.code, !opts.signedIn, classified.retryAfterSec),
+      hint: offline
+        ? undefined
+        : downloadHint(classified.code, !opts.signedIn, classified.retryAfterSec),
       steps: prev?.steps,
     }));
     toast.error(offline ? offlineMsg : classified.message);
   } finally {
     if (!wrote) void discardPendingSave(pendingSave);
-    if (opts.abortRef.current === abort) opts.setDownloading(false);
+    if (opts.abortRef.current === abort) {
+      opts.abortRef.current = null;
+      opts.setDownloading(false);
+    }
   }
 }
 
 export async function redownloadHistoryItem(opts: {
   item: HistoryItem;
+  requestRef: MutableRefObject<number>;
   signedIn: boolean;
-  abortRef: MutableRefObject<AbortController | null>;
+  abortRef: MutableRefObject<HomeSave | null>;
   updateUrl: (url: string) => void;
   applyVideo: (result: ResolvedVideo, itag?: number) => void;
   runDownload: (
@@ -247,71 +379,107 @@ export async function redownloadHistoryItem(opts: {
     preset: VideoPreset,
     usedFallback: boolean,
     pending: ReturnType<typeof beginBuilderSave>,
-    clip?: MediaSections,
-    postprocess?: ArchivePostprocessOptions,
-    audioTrack?: import("@/lib/download-variant").AudioTrackSelection,
+    clip: MediaSections | undefined,
+    postprocess: ArchivePostprocessOptions,
+    audioTrack: import("@/lib/download-variant").AudioTrackSelection | null,
   ) => Promise<void>;
   setDownloading: (v: boolean) => void;
   setProgress: (v: DownloadProgress) => void;
 }) {
+  if (isCommitting(opts.abortRef.current)) {
+    toast.info("Finishing the current save. Please wait.");
+    return;
+  }
   opts.abortRef.current?.abort();
-  const abort = new AbortController();
+  const abort: HomeSave = new AbortController();
   opts.abortRef.current = abort;
+  const generation = ++opts.requestRef.current;
+  const stillCurrent = () => {
+    if (generation !== opts.requestRef.current) abort.abort();
+    signal.throwIfAborted();
+  };
   const artifact = archivedHistoryArtifact(opts.item);
   const pendingSave = beginBuilderSave(artifact.filename);
-  const { getCachedMedia, persistStorage, planRecentSave } = await import("@/lib/media-cache");
-  void persistStorage();
-  const cached = await getCachedMedia(opts.item.id, opts.item.lastItag, pendingSave.scope, artifact.cacheVariant);
-  if (pendingSave.scope !== mediaCacheScope()) {
-    void discardPendingSave(pendingSave);
-    return;
-  }
-  const plan = planRecentSave(Boolean(cached));
-  if (plan.action === "local" && cached) {
-    opts.setDownloading(true);
-    opts.setProgress({ label: plan.label, percent: 90 });
-    try {
-      await saveMediaBlob(cached.blob, cached.filename, pendingSave, {
-        videoId: opts.item.id,
-        itag: cached.itag,
-        scope: pendingSave.scope,
-        cacheVariant: artifact.cacheVariant,
-      }, abort.signal);
-      opts.setProgress({ label: "Saved from this browser", percent: 100 });
-      toast.success("Saved from Recent — skipped YouTube");
-    } catch (err) {
-      void discardPendingSave(pendingSave);
-      toast.error(err instanceof Error ? err.message : "Couldn’t save the copy.");
-    } finally {
-      opts.setDownloading(false);
-    }
-    return;
-  }
-  opts.updateUrl(opts.item.url);
+  const signal = AbortSignal.any([abort.signal, pendingSave.scope.signal]);
+  abort.pending = pendingSave;
+  watchPicker(pendingSave, abort);
   opts.setDownloading(true);
-  opts.setProgress({ label: plan.label, percent: 8 });
-  toast.message("No local copy — fetching from YouTube again");
+  opts.setProgress({ label: "Looking for a local copy", percent: 4 });
+  let transferred = false;
   try {
-    const { resolveVideo } = await loadResolveService();
-    const result = await resolveVideo({ data: withMetadataCookies(opts.signedIn, { url: opts.item.url }) });
-    if (pendingSave.scope !== mediaCacheScope()) {
-      void discardPendingSave(pendingSave);
-      if (opts.abortRef.current === abort) opts.setDownloading(false);
+    const { getCachedMedia, planRecentSave } = await import("./media-cache.ts");
+    stillCurrent();
+    const cached = await getCachedMedia(
+      opts.item.id,
+      opts.item.lastItag,
+      pendingSave.scope,
+      artifact.cacheVariant,
+    );
+    stillCurrent();
+    const plan = planRecentSave(Boolean(cached));
+    if (cached) {
+      opts.setProgress({ label: plan.label, percent: 90 });
+      await saveMediaBlob(cached.blob, cached.filename, pendingSave, undefined, signal);
+      signal.throwIfAborted();
+      const finished = finishedProgress(pendingSave);
+      opts.setProgress(finished);
+      toast.success(`${finished.label} · local copy`);
       return;
     }
+    opts.updateUrl(opts.item.url);
+    opts.setProgress({ label: plan.label, percent: 8 });
+    const { resolveVideo } = await loadResolveService();
+    stillCurrent();
+    const result = await resolveVideo({
+      signal,
+      data: withMetadataCookies(opts.signedIn, { url: opts.item.url }),
+    });
+    stillCurrent();
+    const preset = historyPreset(result, opts.item);
     opts.applyVideo(result, opts.item.lastItag);
-    const preset =
-      result.presets.find((p) => p.itag === opts.item.lastItag) ?? pickBestPreset(result.presets) ?? result.presets[0];
-    if (preset) {
-      await opts.runDownload(result, preset, false, pendingSave, undefined, artifact.postprocess, opts.item.audioTrack ?? undefined);
+    // Transfer the open picker to the new run. Never default missing replay
+    // options to the currently visible video's controls.
+    transferred = true;
+    await opts.runDownload(
+      result,
+      preset,
+      false,
+      pendingSave,
+      opts.item.clip,
+      artifact.postprocess ?? normalizeArchivePostprocess(),
+      opts.item.audioTrack ?? null,
+    );
+  } catch (err) {
+    if (opts.abortRef.current !== abort || pendingSave.scope !== mediaCacheScope()) return;
+    if (!pendingSave.openFailed && isUserAbort(err, signal)) {
+      opts.setProgress(cancelledProgress);
+      return;
     }
-    else {
-      void discardPendingSave(pendingSave);
+    const label = pendingSave.openFailed
+      ? "Couldn’t open the chosen file."
+      : classifyDownloadError(err).message;
+    opts.setProgress({ label, percent: 0, failed: true, terminal: "failed" });
+    toast.error(label);
+  } finally {
+    if (!transferred) void discardPendingSave(pendingSave);
+    if (opts.abortRef.current === abort) {
+      opts.abortRef.current = null;
       opts.setDownloading(false);
     }
-  } catch (err) {
-    void discardPendingSave(pendingSave);
-    opts.setDownloading(false);
-    toast.error(err instanceof Error ? err.message : "Couldn’t fetch that video again.");
   }
+}
+
+export function historyPreset(result: ResolvedVideo, item: HistoryItem): VideoPreset {
+  if (result.id !== item.id) throw new Error("This link no longer matches the saved video.");
+  const raw = result.formats.find((format) => format.itag === item.lastItag);
+  const preset = result.presets.find((candidate) => candidate.itag === item.lastItag);
+  const choice =
+    item.exact && raw
+      ? formatAsPreset(raw, result.formats)
+      : (preset ?? (raw && formatAsPreset(raw, result.formats)));
+  if (!choice) throw new Error("This format is no longer available. Choose a new format to save.");
+  // The same family can enumerate several languages. A menu change must
+  // never turn the first matching raw row into an implicit language choice.
+  if (!item.exact && !item.audioItag) return { ...choice, formatTrack: item.audioTrack };
+  return { ...choice, exact: true, audioItag: item.audioItag, formatTrack: item.audioTrack };
 }

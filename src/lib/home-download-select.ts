@@ -8,6 +8,7 @@ import type { AudioTrackSelection } from "./download-variant.ts";
 export type HomeDownloadOutcome = {
   mode: "merged";
   itag: number;
+  audioItag?: number;
   ext: string;
   title: string;
 };

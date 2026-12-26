@@ -1,3 +1,4 @@
+import type { AudioTrackSelection } from "./download-variant.ts";
 import type { MediaKind, VideoFormat, VideoPreset } from "./youtube-types.ts";
 
 
@@ -97,6 +98,20 @@ export function matchAudioTrack(video: VideoFormat, formats: VideoFormat[]): Vid
   return [...audios].sort((a, b) => score(b) - score(a))[0] ?? null;
 }
 
+const AAC_ITAGS = new Set([139, 140, 141, 256, 258]);
+
+/**
+ * The extension to offer in the save picker. The server merges with
+ * `--merge-output-format mp4/mkv`, and yt-dlp only picks MP4 when both streams
+ * fit it, so any VP9 or Opus stream arrives as Matroska.
+ */
+export function savedExt(preset: VideoPreset, track?: AudioTrackSelection | null): string {
+  if (preset.streamType !== "dash-mux" || !preset.audioItag) return preset.ext;
+  const audio = preset.exact || !track ? preset.audioItag : track.ids[140] ? 140 : 251;
+  const mp4Video = preset.codec ? preset.codec === "H.264" || preset.codec === "AV1" : preset.ext === "mp4";
+  return mp4Video && AAC_ITAGS.has(audio) ? "mp4" : "mkv";
+}
+
 export function mergedExt(video: VideoFormat): string {
   return video.ext === "webm" ? "webm" : "mp4";
 }
@@ -169,6 +184,7 @@ export function pickMergedPreset(
       codec: muxed.codec,
       size: muxed.size,
       height: muxed.height,
+      fps: muxed.fps,
       hasAudio: true,
       availability: isHls ? "hls" : "ready",
       streamType: isHls ? "hls-stitch" : "direct",
@@ -196,6 +212,7 @@ export function pickMergedPreset(
       codec: video.codec,
       size: sumSizes(video, audio),
       height: video.height,
+      fps: video.fps,
       hasAudio: true,
       availability: isHls ? "hls" : "muxed",
       streamType: isHls ? "hls-stitch" : "dash-mux",

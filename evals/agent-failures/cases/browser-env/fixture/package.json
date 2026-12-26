@@ -1,0 +1,9 @@
+{
+  "name":"offline-browser",
+  "scripts":{
+    "build":"node simulate.mjs build",
+    "test:mirror":"node simulate.mjs test",
+    "browsers":"node simulate.mjs list",
+    "setup:webkit":"node simulate.mjs setup"
+  }
+}

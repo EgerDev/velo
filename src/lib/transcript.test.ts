@@ -36,6 +36,8 @@ describe("transcript time formatters", () => {
 describe("cleanSubtitleText", () => {
   it("strips HTML tags and unescapes entities", () => {
     assert.equal(cleanSubtitleText("<b>Hello</b> &amp; <i>welcome</i>!"), "Hello & welcome!");
+    assert.equal(cleanSubtitleText("write &amp;lt;b&amp;gt; for bold"), "write &lt;b&gt; for bold");
+    assert.equal(cleanSubtitleText("<scr<b>ipt>x"), "ipt>x");
     assert.equal(cleanSubtitleText("&quot;Quote&#39;s&quot; &lt;tag&gt;"), '"Quote\'s" <tag>');
   });
 });
@@ -190,4 +192,10 @@ describe("AI prompt templates", () => {
     assert.match(formatted ?? "", /Test Video/);
     assert.match(formatted ?? "", /Sample transcript body/);
   });
+});
+
+it("a literal entity in a caption survives a VTT export and import", () => {
+  const text = "write &lt;b&gt; & x < y";
+  const cue = { id: 1, start: 1, end: 2, startFormatted: "0:01", endFormatted: "0:02", text };
+  assert.equal(parseWebVttIntoCues(cuesToVtt([cue]))[0]?.text, text);
 });

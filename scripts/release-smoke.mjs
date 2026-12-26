@@ -22,6 +22,9 @@ try {
       const menu = page.locator(`[id="${await trigger.getAttribute("aria-controls")}"]`);
       await menu.getByText("Loading…", { exact: true }).waitFor({ state: "hidden" });
       const box = await menu.boundingBox();
+      // A trigger-width popover fits in the viewport but clips every tab label.
+      assert.ok(box && box.width >= 300, `${name} controls are too narrow to read`);
+      if (name === "Library") await menu.getByText("Backup", { exact: true }).waitFor();
       assert.ok(box && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= 720, name);
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "detached" });

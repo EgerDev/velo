@@ -43,6 +43,21 @@
     return null;
   }
 
+  // The popup can read a time without requesting the scripting permission.
+  chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+    if (message?.type !== "VELO_PLAYBACK_TIME") return;
+    const id = extractVideoId();
+    const player = window.location.pathname.startsWith("/shorts/")
+      ? document.querySelector("ytd-reel-video-renderer[is-active] video")
+      : document.querySelector("#movie_player video, video.html5-main-video");
+    const seconds = player?.currentTime;
+    reply({
+      id,
+      seconds: id === message.id && !player?.closest(".ad-showing") &&
+        Number.isFinite(seconds) && seconds >= 0 ? Math.floor(seconds) : null,
+    });
+  });
+
   // 1. Show Toast inside YouTube
   function showToast(message, icon = "⚡") {
     let container = document.getElementById("velo-yt-toast-container");

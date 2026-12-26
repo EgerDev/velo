@@ -1,3 +1,5 @@
+// test-isolation: process
+// The dual-stack test temporarily replaces the process DNS lookup function.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import dns from "node:dns";
@@ -19,7 +21,7 @@ test("loading YouTube networking preserves process DNS, socket, and dispatcher s
   const dispatchers = [Reflect.get(globalThis, legacy), Reflect.get(globalThis, modern)];
   await import("./ipv4-bind.server.ts");
   const family = await new Promise<number>((resolve, reject) => {
-    dns.lookup("localhost", { family: 6 }, (error, _address, family) => {
+    dns.lookup("::1", { family: 6 }, (error, _address, family) => {
       if (error) reject(error);
       else resolve(family);
     });
@@ -52,11 +54,21 @@ test("direct YouTube fetch uses IPv4 and preserves the Request's body and signal
     server.closeAllConnections();
     server.close();
   });
-  const order = dns.getDefaultResultOrder();
-  dns.setDefaultResultOrder("ipv6first");
-  t.after(() => dns.setDefaultResultOrder(order));
+  // Some hosts only return IPv4 for localhost, even with ipv6first. Give
+  // both real clients the same dual-stack name and prefer IPv6 by default.
+  const lookup: net.LookupFunction = (hostname, options, callback) => {
+    assert.equal(hostname, "player.test");
+    const v4 = { address: "127.0.0.1", family: 4 };
+    const v6 = { address: "::1", family: 6 };
+    const addresses = options.family === 4 ? [v4] : options.family === 6 ? [v6] : [v6, v4];
+    queueMicrotask(() => {
+      if (options.all) callback(null, addresses);
+      else callback(null, addresses[0].address, addresses[0].family);
+    });
+  };
+  t.mock.method(dns, "lookup", lookup);
   const { port } = server.address() as net.AddressInfo;
-  const url = `http://localhost:${port}/player`;
+  const url = `http://player.test:${port}/player`;
   const controller = new AbortController();
   const request = new Request(url, {
     method: "POST",
@@ -147,16 +159,18 @@ test("direct player fetch keeps compressed response headers over TLS", async () 
     res.end(gzipSync(body));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const prior = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  // Trust only the loopback fixture in this isolated worker. Keep TLS
+  // verification enabled so the certificate and host are still checked.
+  const tls = await import("node:tls");
+  const prior = tls.getCACertificates();
   try {
+    tls.setDefaultCACertificates([TEST_CERT]);
     const { port } = server.address() as { port: number };
     const res = await fetchDirectIpv4(`https://127.0.0.1:${port}/iframe_api`);
     assert.equal(res.headers.get("content-encoding"), "gzip");
     assert.equal(await res.text(), body);
   } finally {
-    if (prior === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prior;
+    tls.setDefaultCACertificates(prior);
     server.close();
   }
 });

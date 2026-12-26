@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import { PrioritySchema, ProxyIdSchema, type SafeProxyView } from "./proxy-operations.ts";
 import { abortProxyValidationRun, createDatabaseRunStore, runAllProxyChecks, type ProxyRunStore } from "./proxy-run-service.server.ts";
 
+import type { ProxyValidation } from "./proxy-validator.server.ts";
 import { createUserProxyRepository } from "./user-proxy-repository.server.ts";
 
 const rows: readonly SafeProxyView[] = ["a", "b", "c"].map((id, index) => ({ id: ProxyIdSchema.parse(id), routeRef: id.repeat(64), maskedLabel: `HTTP ${id.repeat(8)} ••••:80`, protocol: "http", priority: PrioritySchema.parse(index + 1), enabled: true, eligible: true, verdict: "unknown", stale: false, lastCheckedAt: null, evidence: [] }));
@@ -261,4 +262,145 @@ test("A misconfigured ineligible route can be retested and recovered by consecut
   assert.equal(attempts, 2);
   const afterSecond = await database.query<{ eligible: boolean; verdict: string }>("select eligible,verdict from velo_proxy where id=$1", [route.id]);
   assert.deepEqual(afterSecond.rows, [{ eligible: true, verdict: "healthy" }]);
+});
+
+test("disabled routes are excluded up front and a disable during validation prevents a stale verdict", async (context) => {
+  const { database, repository, routes, runs } = await databaseFixture(context);
+  await repository.setEnabled(routes[0].id, false);
+  const attempted: string[] = [];
+  const result = await runs.start(await repository.list(), async (url) => {
+    const host = new URL(url).hostname;
+    attempted.push(host);
+    if (host === "b.example") {
+      await repository.setEnabled(routes[1].id, false);
+      return { classification: { attribution: "route", verdict: "unreachable" }, errorCode: "timeout", evidence: [] };
+    }
+    return healthy;
+  }, 1, "run");
+  assert.deepEqual(attempted, ["b.example", "c.example"]);
+  assert.deepEqual(result, { runId: "run", total: 2, completed: 1, failed: 0, nextCursor: 2, done: true });
+  for (const route of routes.slice(0, 2)) await repository.setEnabled(route.id, true);
+  const after = await repository.list();
+  assert.ok(after.slice(0, 2).every((row) => row.eligible && row.verdict === "unknown"));
+  assert.equal((await database.query("select id from velo_proxy_validation_result")).rows.length, 1);
+  const checked = (await repository.history()).filter((item) => item.eventType === "validated");
+  assert.deepEqual(checked.map((item) => item.proxyId), [routes[2].id]);
+});
+
+test("an early cancellation reserves the key before the delayed start reaches the database", async (context) => {
+  const { runs, routes } = await databaseFixture(context);
+  await runs.cancel("early");
+  const result = await runs.start(routes, async () => assert.fail("cancelled before start"), 2, "early");
+  assert.equal(result.completed, 0);
+  assert.equal((await runs.get("early"))?.status, "cancelled");
+});
+
+test("committed validations show once in history, and clearing removes cached stages immediately", async (context) => {
+  const { runs, routes, repository } = await databaseFixture(context);
+  await runs.start(routes, async () => ({
+    ...healthy, evidence: [{ stage: "connection", outcome: "passed", code: null, durationMs: null, httpStatus: null, bytesRead: null }],
+  }), 2, "once");
+  await runs.start(routes, validate, 2, "once");
+  assert.equal((await repository.history()).filter((event) => event.eventType === "validated").length, 3);
+  await repository.delete(routes[1].id);
+  assert.deepEqual((await repository.list()).map((row) => row.evidence.length), [1, 1]);
+  await repository.clearHistory();
+  assert.deepEqual((await repository.list()).map((row) => row.evidence.length), [0, 0]);
+  const events = await repository.history();
+  assert.ok(events.some((event) => event.eventType === "deleted"));
+  assert.ok(events.every((event) => event.eventType !== "validated"));
+});
+
+test("a route disabled before secret lookup cannot be marked misconfigured after re-enabling", async (context) => {
+  const { repository, routes, runs } = await databaseFixture(context);
+  await repository.setEnabled(routes[0].id, false);
+  const result = await runs.start(routes, async () => {
+    await repository.setEnabled(routes[0].id, true);
+    return healthy;
+  }, 2);
+  assert.equal(result.completed, 2);
+  assert.equal(result.failed, 0);
+  const [first] = await repository.list();
+  assert.equal(first.verdict, "unknown");
+  assert.equal(first.eligible, true);
+});
+
+test("clearing evidence retains cancellation keys for delayed and replayed starts", async (context) => {
+  const { routes, database, repository, runs } = await databaseFixture(context, Array.from({ length: 9 }, (_, i) => "p" + i));
+  await runs.start(routes, validate, 2, "interrupted");
+  await runs.cancel("interrupted");
+  await runs.cancel("early");
+  await repository.clearHistory();
+  for (const id of ["early", "interrupted"]) {
+    await runs.start(routes, async () => assert.fail("cancelled id cannot restart"), 2, id);
+    assert.equal((await runs.get(id))?.status, "cancelled");
+  }
+  assert.deepEqual((await database.query("select * from velo_proxy_validation_result")).rows, []);
+  assert.deepEqual((await database.query("select route_ids from velo_proxy_validation_run")).rows, [{ route_ids: [] }, { route_ids: [] }]);
+});
+
+test("a disable and re-enable invalidates an in-flight check even when the route is enabled at commit", async (context) => {
+  const { routes, repository, runs } = await databaseFixture(context, ["a"]);
+  const [route] = routes;
+  const result = await runs.start(routes, async () => {
+    await repository.setEnabled(route.id, false);
+    await repository.setEnabled(route.id, true);
+    return { classification: { attribution: "configuration", verdict: "misconfigured" }, errorCode: "credential_missing", evidence: [] };
+  }, 1);
+  assert.equal(result.failed, 0);
+  assert.equal(result.completed, 0);
+  assert.equal((await repository.list())[0].eligible, true);
+});
+
+test("health and order changes during a check keep its verdict, but a re-enable or new credential drops it", async (context) => {
+  const { database, repository, routes, runs } = await databaseFixture(context);
+  const completed = async (runId: string, change: () => Promise<unknown>) => {
+    const result = await runs.start([routes[0]], async () => { await change(); return healthy; }, 1, runId);
+    assert.equal(result.done, true);
+    return result.completed;
+  };
+  const id = routes[0].id;
+  assert.equal(await completed("health", () => repository.rememberVerdict(id, { ok: true, exitIp: null })), 1);
+  assert.equal(await completed("order", () => repository.reorder(routes.map((route) => route.id).reverse())), 1);
+  assert.equal(await completed("toggle", async () => {
+    await repository.setEnabled(id, false);
+    await repository.setEnabled(id, true);
+  }), 0);
+  assert.equal(await completed("credential", () =>
+    database.query("update velo_proxy set url_encrypted=url_encrypted||'x' where id=$1", [id])), 0);
+});
+
+test("a finished check counts at once, so a later check of the same route follows it", async (context) => {
+  const failed = (verdict: "misconfigured" | "unreachable", errorCode: "proxy_authentication_failed" | "timeout"): ProxyValidation => ({
+    classification: verdict === "misconfigured" ? { attribution: "configuration", verdict } : { attribution: "route", verdict },
+    errorCode, evidence: [],
+  });
+  const down = failed("unreachable", "timeout");
+  const cases = [
+    { name: "recovery", held: false, first: failed("misconfigured", "proxy_authentication_failed"), second: healthy,
+      expected: { verdict: "healthy", eligible: false, hard_failures: 0, full_passes: 1 } },
+    { name: "two failures", held: false, first: down, second: down,
+      expected: { verdict: "unreachable", eligible: false, hard_failures: 2, full_passes: 0 } },
+    { name: "two passes", held: true, first: healthy, second: healthy,
+      expected: { verdict: "healthy", eligible: true, hard_failures: 0, full_passes: 2 } },
+  ];
+  for (const { name, held, first, second, expected } of cases) {
+    const { database, routes, runs } = await databaseFixture(context, ["a", "b"]);
+    if (held) await database.query("update velo_proxy set eligible=false where id=$1", [routes[0].id]);
+    const batch = await runs.start(routes, async (url) => {
+      if (new URL(url).hostname === "a.example") return first;
+      // Route b is slow. Route a must be stored before b finishes.
+      for (let tries = 0; ; tries += 1) {
+        const { rows } = await database.query("select id from velo_proxy_validation_result where run_id='batch'");
+        if (rows.length === 1) break;
+        assert.ok(tries < 200, `${name}: the finished check waited for the slow one`);
+        await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      }
+      await runs.start([routes[0]], async () => second, 1, "single");
+      return healthy;
+    }, 2, "batch");
+    assert.deepEqual([batch.completed, batch.nextCursor, batch.done], [2, 2, true], name);
+    const { rows } = await database.query("select verdict,eligible,hard_failures,full_passes from velo_proxy where id=$1", [routes[0].id]);
+    assert.deepEqual(rows, [expected], name);
+  }
 });

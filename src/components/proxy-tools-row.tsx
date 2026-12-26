@@ -179,7 +179,7 @@ export function ProxyToolsRow({
               type="button"
               size="default"
               variant="outline"
-              disabled={working}
+              disabled={working || !route.enabled}
               onClick={() => onTest(route)}
             >
               {busy === `test:${route.id}` ? <Loader2 className="animate-spin" /> : <RefreshCw />}

@@ -20,12 +20,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { SAMPLES, useDraftUrl } from "@/lib/home-draft";
 import { formatAsPreset } from "@/lib/home-format";
 import type { ResultsView } from "@/lib/home-draft";
-import type { DownloadProgress, OfferedFile } from "@/lib/download-client";
+import type { DownloadProgress } from "@/lib/download-client";
 import { formatDuration, parsePlaylistId, parseVideoId, type ResolvedVideo, type VideoFormat, type VideoPreset } from "@/lib/youtube";
 import { parseChannelInput } from "@/lib/youtube-channel";
 import { canonicalizeYoutubeUrl, parseUrlTimestamp } from "@/lib/url-tools";
 import { usePreferencesStore } from "@/lib/preferences-store";
-import { useRecentSearchesStore } from "@/lib/recent-searches-store";
+import { hydrateRecentSearches, useRecentSearchesStore } from "@/lib/recent-searches-store";
 import type { ArchivePostprocessOptions } from "@/lib/archive-postprocess";
 import type { AudioTrack } from "@/lib/audio-tracks";
 
@@ -33,10 +33,6 @@ const loadResultList = () => import("@/components/result-list");
 const ResultList = lazy(() => loadResultList().then((module) => ({ default: module.ResultList })));
 const loadVideoPanel = () => import("@/components/video-panel");
 const VideoPanel = lazy(() => loadVideoPanel().then((module) => ({ default: module.VideoPanel })));
-const SaveStage = lazy(() =>
-  import("@/components/save-stage").then((module) => ({ default: module.SaveStage })),
-);
-
 export type FallbackPrompt = {
   scope: MediaCacheScope;
   target: ResolvedVideo;
@@ -44,6 +40,7 @@ export type FallbackPrompt = {
   fallbackPreset: VideoPreset;
   errorText?: string;
   postprocess?: ArchivePostprocessOptions;
+  audioTrack?: import("@/lib/download-variant").AudioTrackSelection | null;
 };
 
 export function HomeSingle(props: {
@@ -57,7 +54,6 @@ export function HomeSingle(props: {
   selected: VideoPreset | null;
   downloading: boolean;
   progress: DownloadProgress | null;
-  offer: OfferedFile[] | null;
   results: ResultsView | null;
   fallbackPrompt: FallbackPrompt | null;
   archiveOptions: ArchivePostprocessOptions;
@@ -68,11 +64,10 @@ export function HomeSingle(props: {
   onUrl: (value: string) => void;
   onLookup: (raw?: string) => void;
   onClearError: () => void;
-  onDownload: (target: ResolvedVideo, preset: VideoPreset, usedFallback?: boolean, postprocess?: ArchivePostprocessOptions) => void;
+  onDownload: (target: ResolvedVideo, preset: VideoPreset, usedFallback?: boolean, postprocess?: ArchivePostprocessOptions, track?: FallbackPrompt["audioTrack"]) => void;
   onDownloadClip: (target: ResolvedVideo, preset: VideoPreset, range: { start: number; end: number }) => void;
   onSelectPreset: (id: string | null) => void;
   onResetVideo: () => void;
-  onCloseOffer: () => void;
   onFallback: (prompt: FallbackPrompt | null) => void;
   onQueueIds?: (videoIds: string[]) => void;
   onOpenTranscript?: (videoUrl: string) => void;
@@ -87,6 +82,7 @@ export function HomeSingle(props: {
     void preload().catch(() => undefined); // React.lazy handles errors on actual use.
   }, [props.status, props.urlRef]);
 
+  useEffect(hydrateRecentSearches, []);
   const recentSearches = useRecentSearchesStore((s) => s.items);
   const recordSearch = useRecentSearchesStore((s) => s.record);
   const removeSearch = useRecentSearchesStore((s) => s.remove);
@@ -226,7 +222,7 @@ export function HomeSingle(props: {
                     const prompt = props.fallbackPrompt;
                     if (!prompt || prompt.scope.signal.aborted) return;
                     props.onFallback(null);
-                    void props.onDownload(prompt.target, prompt.fallbackPreset, true, prompt.postprocess);
+                    void props.onDownload(prompt.target, prompt.fallbackPreset, true, prompt.postprocess, prompt.audioTrack);
                   }}
                 >
                   <DownloadIcon className="size-4 mr-1.5" />
@@ -271,6 +267,7 @@ export function HomeSingle(props: {
       {props.video && props.status !== "loading" ? (
         <Suspense fallback={<VideoPanelSkeleton />}>
           <VideoPanel
+            key={`${props.video.id}:${props.initialClipStart ?? 0}`}
             video={props.video}
             signedIn={props.signedIn}
             selected={props.selected}
@@ -306,17 +303,6 @@ export function HomeSingle(props: {
             onQueueIds={props.onQueueIds}
             onOpenTranscript={props.onOpenTranscript}
             onWatchChannel={props.onWatchChannel}
-          />
-        </Suspense>
-      ) : null}
-
-      {props.offer && props.video ? (
-        <Suspense fallback={null}>
-          <SaveStage
-            files={props.offer}
-            videoId={props.video.id}
-            thumbnail={props.video.thumbnail}
-            onClose={props.onCloseOffer}
           />
         </Suspense>
       ) : null}

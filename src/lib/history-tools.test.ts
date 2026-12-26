@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { HistoryItem } from "./history-store.ts";
 import {
   buildCollectionShareLink,
+  collectionShareIds,
   buildDailyActivitySeries,
   computeDownloadStats,
   exportCollectionJson,
@@ -97,4 +98,16 @@ test("notes/tags search, 14-day activity chart, and collection export suite work
     buildCollectionShareLink("https://velo.app", col),
     "https://velo.app/?tab=bulk&batch=jNQXAC9IVRw",
   );
+});
+
+test("a 41-video list reports the bounded share count and keeps the full JSON manifest", () => {
+  const items = Array.from({ length: 41 }, (_, i) => ({
+    ...ITEMS[0], savedAt: NOW, id: String(i).padStart(11, "0"),
+  }));
+  const list = { id: "a", name: "Study", items, createdAt: NOW };
+  const ids = collectionShareIds(list);
+  const link = new URL(buildCollectionShareLink("https://velo.app", list));
+  assert.equal(ids.length, 40);
+  assert.deepEqual(link.searchParams.get("batch")?.split(","), ids);
+  assert.deepEqual(JSON.parse(exportCollectionJson(list)).items, items);
 });

@@ -2,6 +2,7 @@ import { type RefObject, useState } from "react";
 import { History, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import type { ProxyHistoryQuery } from "@/lib/proxy-action-contracts";
 import type { ProxyHistory } from "@/lib/user-proxy-repository.server";
 
 const EVENT_FILTERS = ["all", "added", "enabled", "disabled", "validated", "deleted"] as const;
@@ -48,6 +49,7 @@ export function ProxyToolsHistory({
   hasMore,
   loadingMore,
   onLoadMore,
+  onFilter,
   clearTriggerRef,
   onClear,
 }: {
@@ -57,26 +59,26 @@ export function ProxyToolsHistory({
   readonly hasMore: boolean;
   readonly loadingMore: boolean;
   readonly onLoadMore: () => void;
+  readonly onFilter: (query: ProxyHistoryQuery) => void;
   readonly clearTriggerRef: RefObject<HTMLButtonElement | null>;
   readonly onClear: () => void;
 }) {
   const [filter, setFilter] = useState<EventFilter>("all");
   const [protocol, setProtocol] = useState<"all" | ProxyHistory["protocol"]>("all");
   const [date, setDate] = useState<DateFilter>("all");
-  const now = Date.now();
-  const rows = history.filter((row) => {
-    const age = now - row.createdAt;
-    const dateMatch =
-      date === "all" ||
-      (date === "today" && age < 86_400_000) ||
-      (date === "7d" && age < 604_800_000) ||
-      (date === "older" && age >= 604_800_000);
-    return (
-      dateMatch &&
-      (filter === "all" || row.eventType === filter) &&
-      (protocol === "all" || row.protocol === protocol)
-    );
-  });
+  function changeFilters(next: EventFilter, transport: typeof protocol, range: DateFilter) {
+    setFilter(next);
+    setProtocol(transport);
+    setDate(range);
+    const now = Date.now();
+    onFilter({
+      limit: 50,
+      event: next === "all" ? undefined : next,
+      protocol: transport === "all" ? undefined : transport,
+      from: range === "today" ? now - 86_400_000 : range === "7d" ? now - 604_800_000 : undefined,
+      to: range === "older" ? now - 604_800_000 - 1 : undefined,
+    });
+  }
 
   return (
     <section
@@ -118,7 +120,7 @@ export function ProxyToolsHistory({
             key={option}
             type="button"
             aria-pressed={filter === option}
-            onClick={() => setFilter(option)}
+            onClick={() => changeFilters(option, protocol, date)}
             className={cn(
               "min-h-11 shrink-0 rounded-md px-3 font-mono text-xs uppercase transition-colors duration-[var(--motion-quick)]",
               filter === option
@@ -135,7 +137,7 @@ export function ProxyToolsHistory({
           aria-label="Filter history by protocol"
           value={protocol}
           onChange={(event) => {
-            if (isProtocolFilter(event.target.value)) setProtocol(event.target.value);
+            if (isProtocolFilter(event.target.value)) changeFilters(filter, event.target.value, date);
           }}
           className="min-h-11 rounded-md bg-elevated px-3 font-mono text-xs text-fg shadow-[var(--shadow-border)]"
         >
@@ -147,19 +149,19 @@ export function ProxyToolsHistory({
           aria-label="Filter history by date"
           value={date}
           onChange={(event) => {
-            if (isDateFilter(event.target.value)) setDate(event.target.value);
+            if (isDateFilter(event.target.value)) changeFilters(filter, protocol, event.target.value);
           }}
           className="min-h-11 rounded-md bg-elevated px-3 font-mono text-xs text-fg shadow-[var(--shadow-border)]"
         >
           <option value="all">All dates</option>
-          <option value="today">Today</option>
+          <option value="today">Last 24 hours</option>
           <option value="7d">Last 7 days</option>
           <option value="older">Older</option>
         </select>
       </div>
-      {rows.length ? (
+      {history.length ? (
         <ul className="divide-y divide-border">
-          {rows.map((row) => (
+          {history.map((row) => (
             <li
               key={row.id}
               className="grid gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:px-5"
@@ -179,7 +181,7 @@ export function ProxyToolsHistory({
         </ul>
       ) : (
         <div className="px-4 py-8 text-sm text-muted sm:px-5">
-          No matching history is retained yet.
+          {loadingMore ? "Loading history…" : "No matching history is retained yet."}
         </div>
       )}
       {hasMore ? (

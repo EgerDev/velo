@@ -3,6 +3,8 @@ import { z } from "zod";
 export const builderRequestSchema = z.object({
   id: z.string(),
   itag: z.number().int().positive(),
+  exact: z.boolean().optional(),
+  audioItag: z.number().int().positive().max(9999).optional(),
   cookies: z.string().max(400_000).optional(),
   pot: z.string().max(4000).optional(),
   start: z.number().finite().nonnegative().optional(),
@@ -19,9 +21,11 @@ export const builderRequestSchema = z.object({
     embedChapters: z.boolean().optional(),
     embedThumbnail: z.boolean().optional(),
     embedSubtitles: z.boolean().optional(),
-    subtitleLang: z.string().max(40).optional(),
+    subtitleLang: z.string().max(40).nullable().optional(),
     subtitleAuto: z.boolean().optional(),
     removeSponsorblock: z.boolean().optional(),
     splitChapters: z.boolean().optional(),
   }).optional(),
 });
+
+export type BuilderRequest = z.input<typeof builderRequestSchema>;

@@ -18,18 +18,8 @@ import {
   type ArchivePostprocessOptions,
 } from "./archive-postprocess.ts";
 
-export type MediaSections = {
-  start: number;
-  end: number;
-};
-
-export function validateMediaSections(sections: MediaSections): MediaSections {
-  const { start, end } = sections;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < 1) {
-    throw new Error("Invalid media section: use a finite start at or after 0 and an end at least one second later.");
-  }
-  return { start, end };
-}
+import { validateMediaSections, type MediaSections } from "./clip-range.ts";
+export { validateMediaSections, type MediaSections };
 
 const SESSION_NAMES = /^(SID|HSID|SSID|SAPISID|LOGIN_INFO|__SECURE-1PSID|__SECURE-3PSID)$/i;
 
@@ -162,7 +152,23 @@ function exactAudioId(track: YtdlpAudioTrackSelection, itag: number): string {
   return lang ? `${raw}[language=${lang}]` : raw;
 }
 
-export function ytdlpFormatSelector(itag: number, audioTrack?: YtdlpAudioTrackSelection | null): string {
+export function ytdlpFormatSelector(
+  itag: number,
+  audioTrack?: YtdlpAudioTrackSelection | null,
+  exact = false,
+  audioItag?: number,
+): string {
+  if (exact) {
+    if (audioItag) {
+      const audio = audioTrack ? exactAudioId(audioTrack, audioItag) : String(audioItag);
+      return `${itag}+${audio}`;
+    }
+    if (audioTrack) {
+      if (isAudioItag(itag)) return exactAudioId(audioTrack, itag);
+      throw new Error("This exact stream cannot change audio tracks. Choose a paired video stream.");
+    }
+    return String(itag);
+  }
   if (!audioTrack) {
     if (itag === 18 || itag === 22) return String(itag);
     if (isAudioItag(itag)) return String(itag);
@@ -407,6 +413,8 @@ export function ytdlpArgv(opts: {
   sections?: MediaSections;
   postprocess?: Partial<ArchivePostprocessOptions>;
   audioTrack?: YtdlpAudioTrackSelection | null;
+  exact?: boolean;
+  audioItag?: number;
 }): string[] {
   const client = resolvePlayerClient(opts.client);
   const args = [
@@ -451,7 +459,14 @@ export function ytdlpArgv(opts: {
     "--merge-output-format",
     "mp4/mkv",
     "-f",
-    ytdlpFormatSelector(opts.itag, opts.audioTrack),
+    ytdlpFormatSelector(opts.itag, opts.audioTrack, opts.exact, opts.audioItag),
+    // A preset may choose a different stream. Keep its selection alongside
+    // the output without parsing progress logs or buffering process stdout.
+    "--no-simulate",
+    "--progress",
+    "--print-to-file",
+    "after_move:%(format_id)s|%(height)s|%(fps)s",
+    `${opts.dir}/media.format`,
   );
   if (opts.sections) {
     const sections = validateMediaSections(opts.sections);

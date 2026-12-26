@@ -1,3 +1,4 @@
+import { workspaceScope } from "@/lib/workspace-owner";
 import { Command } from "cmdk";
 import {
   Bell,
@@ -23,7 +24,7 @@ import {
 } from "lucide-react";
 import type { ViewMode } from "@/lib/view-mode";
 import { usePreferencesStore, type AccentPalette } from "@/lib/preferences-store";
-import { useHistoryStore, type HistoryItem } from "@/lib/history-store";
+import { historyItemKey, useHistoryStore, type HistoryItem } from "@/lib/history-store";
 import { useCollectionsStore } from "@/lib/collections-store";
 import { toast } from "@/lib/lazy-toast";
 
@@ -122,21 +123,21 @@ export function CommandPalette({
             hint: "Read link from clipboard",
             keywords: ["clipboard", "paste", "fetch", "url"],
             icon: ClipboardPaste,
-            run: () => {
-              void navigator.clipboard
-                .readText()
-                .then((text) => {
-                  const trimmed = text.trim();
-                  if (!trimmed) {
-                    toast.info("Clipboard is empty.");
-                    return;
-                  }
-                  onPasteUrl(trimmed);
-                })
-                .catch(() => {
-                  toast.error("Clipboard access denied — paste into the link field instead.");
-                  onFocusSearch();
-                });
+            run: async () => {
+              const owner = workspaceScope();
+              let text;
+              try {
+                text = await navigator.clipboard.readText();
+              } catch {
+                if (owner !== workspaceScope()) return;
+                toast.error("Clipboard unavailable. Paste into the link field instead.");
+                onFocusSearch();
+                return;
+              }
+              if (owner !== workspaceScope()) return;
+              const trimmed = text.trim();
+              if (!trimmed) toast.info("Clipboard is empty.");
+              else onPasteUrl(trimmed);
             },
           } as Action,
         ]
@@ -300,10 +301,10 @@ export function CommandPalette({
           <Command.Group heading="Recent saves" className="velo-cmdk-group">
             {recentHistory.map((item) => (
               <CommandRow
-                key={`recent-${item.id}-${item.downloadedAt}`}
+                key={`recent-${historyItemKey(item)}-${item.downloadedAt}`}
                 action={{
-                  id: `recent-${item.id}`,
-                  label: item.title,
+                  id: `recent-${historyItemKey(item)}`,
+                  label: item.clip ? `${item.title} (${item.clip.start}–${item.clip.end}s)` : item.title,
                   hint: item.author,
                   keywords: ["history", "recent", item.author, item.lastPreset],
                   icon: Clock,

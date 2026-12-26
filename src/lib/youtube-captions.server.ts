@@ -2,6 +2,10 @@ import { fetchDirectIpv4 } from "@/lib/ipv4-bind.server";
 import type { CaptionTrack, TranslationLanguage } from "@/lib/youtube";
 import { YOUTUBE_TRANSLATE_LANGUAGES } from "@/lib/youtube";
 import { fileBasename } from "@/lib/safe-filename";
+import { parseTimeToSeconds, parseWebVttIntoCues, type TranscriptCue } from "@/lib/transcript";
+import { getClient, getPlayableInfo, type PlayableInfo } from "@/lib/youtube-client.server";
+import type { MetadataSessionOptions } from "@/lib/ytdlp-auth";
+import { sharedMetadataCacheKey } from "@/lib/metadata-cache-policy";
 
 function contentDisposition(title: string, ext: string): string {
   const base = fileBasename(title);
@@ -9,9 +13,6 @@ function contentDisposition(title: string, ext: string): string {
   const encoded = encodeURIComponent(`${base}.${ext}`).replace(/'/g, "%27");
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
-import { getClient, getPlayableInfo, type PlayableInfo } from "@/lib/youtube-client.server";
-import type { MetadataSessionOptions } from "@/lib/ytdlp-auth";
-import { sharedMetadataCacheKey } from "@/lib/metadata-cache-policy";
 
 // VTT cache — avoids re-fetching the same caption track from YouTube's
 // timedtext endpoint, which is the primary cause of 429 rate-limiting.
@@ -102,15 +103,52 @@ export async function streamYoutubeCaptions(
     "Cache-Control": "no-store",
   };
 
-  // --- VTT cache: serve immediately if we already have this track -----------
-  const cacheKey = vttCacheKey(id, vssId, undefined, session);
-  const cached = cacheKey ? vttCache.get(cacheKey) : undefined;
-  if (cached && cached.expires > Date.now()) {
-    return new Response(cached.vtt, { status: 200, headers: responseHeaders });
+  const { vtt } = await loadCaptionTrack(id, track, undefined, session);
+  return new Response(vtt, { status: 200, headers: responseHeaders });
+}
+
+// The editor parser is intentionally permissive for imported files and folds
+// rolling captions together. Inspect every upstream timing before that pass.
+function validCueTimings(vtt: string): boolean {
+  const timing = /^((?:\d{2,6}:)?[0-5]\d:[0-5]\d\.\d{3})[ \t]+-->[ \t]+((?:\d{2,6}:)?[0-5]\d:[0-5]\d\.\d{3})(?:[ \t]+.*)?$/;
+  const [header, ...blocks] = vtt.replace(/\r\n?/g, "\n").trimEnd().split(/\n{2,}/);
+  if (header.includes("-->") || !header.split("\n").slice(1).every(
+    (line) => /^(?:Kind:|Language:|X-TIMESTAMP-MAP=)/.test(line),
+  )) return false;
+  let previousStart = -1;
+  for (const block of blocks) {
+    if (/^(?:NOTE(?:[ \t\n]|$)|(?:STYLE|REGION)(?:\n|$))/.test(block)) {
+      if (block.includes("-->")) return false;
+      continue;
+    }
+    // A cue has an optional identifier and exactly one timing line. Checking
+    // only lines that already contain an arrow misses malformed delimiters.
+    const [first, second] = block.split("\n", 2);
+    const line = first.includes("-->") ? first : second;
+    const match = line && timing.exec(line);
+    if (!match || block.lastIndexOf("-->") !== block.indexOf("-->")) return false;
+    const start = parseTimeToSeconds(match[1]);
+    const end = parseTimeToSeconds(match[2]);
+    if (start < previousStart || end <= start) return false;
+    previousStart = start;
   }
+  return true;
+}
+
+async function loadCaptionTrack(
+  id: string,
+  track: { base_url: string; language_code: string; vss_id: string },
+  tlang: string | undefined,
+  session: MetadataSessionOptions | undefined,
+): Promise<{ vtt: string; cues?: TranscriptCue[] }> {
+  const cacheKey = vttCacheKey(id, track.vss_id, tlang, session);
+  const cached = cacheKey ? vttCache.get(cacheKey) : undefined;
+  if (cached && cached.expires > Date.now()) return { vtt: cached.vtt };
 
   const target = new URL(track.base_url);
   target.searchParams.set("fmt", "vtt");
+  if (tlang) target.searchParams.set("tlang", tlang);
+  let vtt: string | null = null;
   const upstream = await fetchDirectIpv4(target.toString(), {
     headers: {
       accept: "text/vtt, text/plain, */*",
@@ -120,35 +158,40 @@ export async function streamYoutubeCaptions(
     signal: AbortSignal.timeout(12_000),
   });
 
-  if (upstream.ok && upstream.body) {
-    // Read the full body so we can cache it, then return it as a Response.
-    const vttText = await upstream.text();
-    if (cacheKey) {
-      evictVttCache();
-      vttCache.set(cacheKey, { vtt: vttText, expires: Date.now() + VTT_TTL_MS });
-    }
-    return new Response(vttText, { status: 200, headers: responseHeaders });
-  }
-
-  // 429/502: try yt-dlp over SOCKS (different IP bypasses rate-limiting)
-  if (upstream.status === 429 || upstream.status === 502) {
+  if (upstream.ok) {
+    vtt = await upstream.text();
+  } else if (upstream.status === 429 || upstream.status === 502) {
+    // timedtext is throttling this server's IP — route through yt-dlp over
+    // SOCKS so the request comes from a different IP entirely.
     try {
       const { fetchSubtitlesViaYtdlp } = await import("@/lib/ytdlp.server");
-      const vttText = await fetchSubtitlesViaYtdlp({ id, lang: languageCode });
-      if (vttText) {
-        if (cacheKey) {
-          evictVttCache();
-          vttCache.set(cacheKey, { vtt: vttText, expires: Date.now() + VTT_TTL_MS });
-        }
-        return new Response(vttText, { status: 200, headers: responseHeaders });
-      }
+      vtt = await fetchSubtitlesViaYtdlp({
+        id,
+        lang: track.language_code,
+        tlang,
+      });
     } catch {
-      /* yt-dlp best-effort */
+      /* yt-dlp best-effort; fall through to the error below */
     }
-    throw new Error("YouTube is rate-limiting caption fetches from this server right now. Try again in a minute.");
+    if (!vtt) {
+      throw new Error("YouTube is rate-limiting caption fetches from this server right now. Try again in a minute.");
+    }
+  } else {
+    throw new Error(`YouTube timedtext responded with status ${upstream.status}`);
   }
 
-  throw new Error("Could not fetch captions.");
+  if (!/^\uFEFF?WEBVTT(?:[ \t\r\n]|$)/.test(vtt) || !validCueTimings(vtt)) {
+    throw new Error("YouTube returned invalid WebVTT captions. Please retry.");
+  }
+  const cues = parseWebVttIntoCues(vtt);
+  if (!cues.length && vtt.includes("-->")) {
+    throw new Error("Could not read the WebVTT captions. Please retry.");
+  }
+  if (cacheKey) {
+    vttCache.set(cacheKey, { vtt, expires: Date.now() + VTT_TTL_MS });
+    evictVttCache();
+  }
+  return { vtt, cues };
 }
 
 export async function getTranscriptText(
@@ -166,14 +209,7 @@ export async function getTranscriptText(
   /** Set when the cues were machine-translated by YouTube (`tlang=`). */
   translatedTo: TranslationLanguage | null;
   vtt: string;
-  cues: Array<{
-    id: number;
-    start: number;
-    end: number;
-    startFormatted: string;
-    endFormatted: string;
-    text: string;
-  }>;
+  cues: TranscriptCue[];
   totalWords: number;
   readingMinutes: number;
 }> {
@@ -184,24 +220,18 @@ export async function getTranscriptText(
     throw new Error("No captions or transcripts are available for this video.");
   }
 
-  // vss_id alone identifies a track; a caller that only knows it must not be
-  // handed the first manual track instead (the studio picked English and got
-  // Arabic).
-  const track =
-    (languageCode && vssId
-      ? tracks.find((item) => item.language_code === languageCode && item.vss_id === vssId)
-      : null) ??
-    (vssId ? tracks.find((item) => item.vss_id === vssId) : null) ??
-    (languageCode ? tracks.find((item) => item.language_code === languageCode) : null) ??
-    tracks.find((item) => item.kind !== "asr") ??
-    tracks[0];
+  // Every explicit constraint must match. Otherwise the UI and exported
+  // filename can advertise the requested language while serving another.
+  const track = languageCode !== undefined || vssId !== undefined
+    ? tracks.find((item) =>
+        (languageCode === undefined || item.language_code === languageCode) &&
+        (vssId === undefined || item.vss_id === vssId))
+    : tracks.find((item) => item.kind !== "asr") ?? tracks[0];
 
   if (!track?.base_url) {
     throw new Error("Could not find a valid caption track URL.");
   }
 
-  const target = new URL(track.base_url);
-  target.searchParams.set("fmt", "vtt");
   // YouTube's own machine translation — the same free "Auto-translate" the
   // player offers. Only translatable tracks accept it; ignore it otherwise
   // rather than fail the whole transcript.
@@ -209,71 +239,8 @@ export async function getTranscriptText(
     tlang && track.is_translatable
       ? (collectTranslationLanguages(info).find((lang) => lang.code === tlang) ?? { code: tlang, name: tlang })
       : null;
-  if (translatedTo) target.searchParams.set("tlang", translatedTo.code);
 
-  // --- VTT cache: return immediately if we already have this track ----------
-  const cacheKey = vttCacheKey(id, track.vss_id, translatedTo?.code, session);
-  const cached = cacheKey ? vttCache.get(cacheKey) : undefined;
-  if (cached && cached.expires > Date.now()) {
-    const { parseWebVttIntoCues } = await import("@/lib/transcript");
-    const cues = parseWebVttIntoCues(cached.vtt);
-    const totalWords = cues.reduce((acc, cue) => acc + cue.text.split(/\s+/).filter(Boolean).length, 0);
-    return {
-      videoId: id,
-      languageCode: track.language_code,
-      languageName: track.name?.text || track.language_code,
-      kind: track.kind === "asr" ? "asr" : "manual",
-      vssId: track.vss_id,
-      translatedTo,
-      vtt: cached.vtt,
-      cues,
-      totalWords,
-      readingMinutes: Math.max(1, Math.round(totalWords / 200)),
-    };
-  }
-
-  // --- Direct fetch with yt-dlp fallback on 429 ----------------------------
-  let vttText: string | null = null;
-
-  const upstream = await fetchDirectIpv4(target.toString(), {
-    headers: {
-      accept: "text/vtt, text/plain, */*",
-      referer: "https://www.youtube.com/",
-      ...(session ? { cookie: session.cookie } : {}),
-    },
-    signal: AbortSignal.timeout(12_000),
-  });
-
-  if (upstream.ok) {
-    vttText = await upstream.text();
-  } else if (upstream.status === 429 || upstream.status === 502) {
-    // timedtext is throttling this server's IP — route through yt-dlp over
-    // SOCKS so the request comes from a different IP entirely.
-    try {
-      const { fetchSubtitlesViaYtdlp } = await import("@/lib/ytdlp.server");
-      vttText = await fetchSubtitlesViaYtdlp({
-        id,
-        lang: track.language_code,
-        tlang: translatedTo?.code,
-      });
-    } catch {
-      /* yt-dlp best-effort; fall through to the error below */
-    }
-    if (!vttText) {
-      throw new Error("YouTube is rate-limiting caption fetches from this server right now. Try again in a minute.");
-    }
-  } else {
-    throw new Error(`YouTube timedtext responded with status ${upstream.status}`);
-  }
-
-  // --- Cache and return -----------------------------------------------------
-  if (cacheKey) {
-    evictVttCache();
-    vttCache.set(cacheKey, { vtt: vttText, expires: Date.now() + VTT_TTL_MS });
-  }
-
-  const { parseWebVttIntoCues } = await import("@/lib/transcript");
-  const cues = parseWebVttIntoCues(vttText);
+  const { vtt, cues = parseWebVttIntoCues(vtt) } = await loadCaptionTrack(id, track, translatedTo?.code, session);
   const totalWords = cues.reduce((acc, cue) => acc + cue.text.split(/\s+/).filter(Boolean).length, 0);
   const readingMinutes = Math.max(1, Math.round(totalWords / 200));
 
@@ -284,7 +251,7 @@ export async function getTranscriptText(
     kind: track.kind === "asr" ? "asr" : "manual",
     vssId: track.vss_id,
     translatedTo,
-    vtt: vttText,
+    vtt,
     cues,
     totalWords,
     readingMinutes,

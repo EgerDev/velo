@@ -157,3 +157,51 @@ test("clip downloads carry the exact audio track to the builder", async () => {
   );
   assert.deepEqual(bodies[0]?.audioTrack, { language: "fr", ids: { 140: "140-12" } });
 });
+
+test("clips, full copies, languages, delivered pairs and containers have separate replay identities", async () => {
+  const { archivedHistoryArtifact, downloadCacheVariant } = await import("./archive-postprocess.ts");
+  const keys = new Set([downloadCacheVariant({ ext: "mp4" }), ""]);
+  for (const start of [10, 20]) {
+    for (const language of ["en", "de"]) {
+      const audioTrack = { language, ids: { 140: "140-2" } };
+      const clip = { start, end: start + 5 };
+      const target = { ...preset(), exact: true, itag: 299, audioItag: 140 };
+      const result = await downloadClipFile({
+        videoId: "aaaaaaaaaaa", title: "Fixture", preset: target, ...clip, audioTrack,
+        pendingSave: pendingSave(), onProgress() {},
+      }, {
+        fetchImpl: async (_url, init) => {
+          const body = JSON.parse(String(init?.body));
+          assert.equal(body.exact, true);
+          assert.equal(body.audioItag, 140);
+          assert.deepEqual(body.audioTrack, audioTrack);
+          const response = mediaResponse();
+          response.headers.set("X-Velo-Itag", "299");
+          response.headers.set("X-Velo-Height", "720");
+          response.headers.set("X-Velo-Audio-Itag", "140");
+          const bytes = new Uint8Array(2048);
+          bytes.set([0x1a, 0x45, 0xdf, 0xa3]);
+          response.headers.set("Content-Type", "video/x-matroska");
+          return new Response(bytes, { headers: response.headers });
+        },
+        makeHeaders: () => new Headers(), cookiesForDownload: () => "", mintPoToken: async () => "",
+        save: async (_blob, filename, _pending, cache) => {
+          const replay = archivedHistoryArtifact({
+            title: "Fixture", lastExt: "mkv", clip, audioTrack, exact: true, audioItag: 140,
+            postprocess: { embedMetadata: true },
+          });
+          assert.equal(filename, replay.filename);
+          assert.equal(replay.postprocess, undefined);
+          assert.equal(cache?.cacheVariant, replay.cacheVariant);
+          assert.equal(cache?.itag, 299);
+          keys.add(replay.cacheVariant);
+          return "download";
+        },
+      });
+      assert.equal(result.ext, "mkv");
+      assert.equal(result.audioItag, 140);
+    }
+  }
+  assert.equal(keys.size, 6);
+  assert.notEqual(downloadCacheVariant({ ext: "mp4", audioItag: 140 }), downloadCacheVariant({ ext: "mp4", audioItag: 251 }));
+});

@@ -1,3 +1,4 @@
+import { onWorkspaceData, workspaceKey } from "./workspace-owner.ts";
 import { create } from "zustand";
 import { browserStorage } from "./browser-storage.ts";
 
@@ -18,10 +19,9 @@ export type VideoCollection = {
   createdAt: number;
 };
 
-const STORAGE_KEY = "velo-collections:v1";
 const FAVORITES_ID = "favorites";
-const MAX_COLLECTIONS = 30;
-const MAX_ITEMS_PER_COLLECTION = 200;
+export const MAX_COLLECTIONS = 30;
+export const MAX_ITEMS_PER_COLLECTION = 200;
 
 export function defaultCollections(): VideoCollection[] {
   return [{ id: FAVORITES_ID, name: "Favorites", items: [], createdAt: 0 }];
@@ -74,12 +74,12 @@ export function sanitizeCollections(raw: unknown): VideoCollection[] {
   if (!seenIds.has(FAVORITES_ID)) {
     list.unshift({ id: FAVORITES_ID, name: "Favorites", items: [], createdAt: 0 });
   }
-  return list;
+  return list.slice(0, MAX_COLLECTIONS);
 }
 
 export function readCollections(storage = browserStorage()): VideoCollection[] {
   try {
-    const raw = storage.getItem(STORAGE_KEY);
+    const raw = storage.getItem(workspaceKey("collections"));
     return raw ? sanitizeCollections(JSON.parse(raw)) : defaultCollections();
   } catch {
     return defaultCollections();
@@ -88,7 +88,7 @@ export function readCollections(storage = browserStorage()): VideoCollection[] {
 
 export function writeCollections(collections: VideoCollection[], storage = browserStorage()): boolean {
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(collections));
+    storage.setItem(workspaceKey("collections"), JSON.stringify(collections));
     return true;
   } catch {
     return false;
@@ -98,10 +98,12 @@ export function writeCollections(collections: VideoCollection[], storage = brows
 type CollectionsState = {
   collections: VideoCollection[];
   createCollection: (name: string) => VideoCollection | null;
-  deleteCollection: (id: string) => void;
-  toggleVideoInCollection: (collectionId: string, video: Omit<SavedVideoEntry, "savedAt">) => boolean;
-  toggleFavorite: (video: Omit<SavedVideoEntry, "savedAt">) => boolean;
-  removeVideoFromCollection: (collectionId: string, videoId: string) => void;
+  deleteCollection: (id: string) => boolean;
+  toggleVideoInCollection: (
+    collectionId: string, video: Omit<SavedVideoEntry, "savedAt">, desired?: boolean,
+  ) => boolean | null;
+  toggleFavorite: (video: Omit<SavedVideoEntry, "savedAt">, desired?: boolean) => boolean | null;
+  removeVideoFromCollection: (collectionId: string, videoId: string) => boolean;
   isFavorite: (videoId: string) => boolean;
   replaceAll: (collections: VideoCollection[]) => void;
 };
@@ -110,58 +112,57 @@ export const useCollectionsStore = create<CollectionsState>((set, get) => ({
   collections: readCollections(),
   createCollection: (name) => {
     const clean = name.trim().slice(0, 50);
-    if (!clean) return null;
+    const current = readCollections();
+    if (!clean || current.length >= MAX_COLLECTIONS) return null;
     const created: VideoCollection = {
       id: `col-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name: clean,
       items: [],
       createdAt: Date.now(),
     };
-    set((state) => {
-      const next = [...state.collections, created].slice(0, MAX_COLLECTIONS);
-      writeCollections(next);
-      return { collections: next };
-    });
+    const next = [...current, created];
+    if (!writeCollections(next)) return null;
+    set({ collections: next });
     return created;
   },
   deleteCollection: (id) => {
-    if (id === FAVORITES_ID) return;
-    set((state) => {
-      const next = state.collections.filter((c) => c.id !== id);
-      writeCollections(next);
-      return { collections: next };
-    });
+    if (id === FAVORITES_ID) return false;
+    const next = readCollections().filter((c) => c.id !== id);
+    if (!writeCollections(next)) return false;
+    set({ collections: next });
+    return true;
   },
-  toggleVideoInCollection: (collectionId, video) => {
-    let added = false;
-    set((state) => {
-      const next = state.collections.map((c) => {
-        if (c.id !== collectionId) return c;
-        const exists = c.items.some((v) => v.id === video.id);
-        if (exists) {
-          added = false;
-          return { ...c, items: c.items.filter((v) => v.id !== video.id) };
-        }
-        added = true;
-        return {
-          ...c,
-          items: [{ ...video, savedAt: Date.now() }, ...c.items].slice(0, MAX_ITEMS_PER_COLLECTION),
-        };
-      });
-      writeCollections(next);
-      return { collections: next };
-    });
-    return added;
+  toggleVideoInCollection: (collectionId, video, desired) => {
+    // Take the action from the displayed state, then apply it to the latest
+    // stored list. Another tab may have already done exactly what we want.
+    const displayed = get().collections.find((c) => c.id === collectionId);
+    const save = desired ?? !displayed?.items.some((v) => v.id === video.id);
+    if (!save) return get().removeVideoFromCollection(collectionId, video.id) ? false : null;
+    const current = readCollections();
+    const target = current.find((c) => c.id === collectionId);
+    if (!target) return null;
+    if (target.items.some((v) => v.id === video.id)) {
+      set({ collections: current });
+      return true;
+    }
+    if (target.items.length >= MAX_ITEMS_PER_COLLECTION) return null;
+    const items = [{ ...video, savedAt: Date.now() }, ...target.items];
+    const next = current.map((c) => c === target ? { ...c, items } : c);
+    if (!writeCollections(next)) return null;
+    set({ collections: next });
+    return true;
   },
-  toggleFavorite: (video) => get().toggleVideoInCollection(FAVORITES_ID, video),
-  removeVideoFromCollection: (collectionId, videoId) =>
-    set((state) => {
-      const next = state.collections.map((c) =>
-        c.id === collectionId ? { ...c, items: c.items.filter((v) => v.id !== videoId) } : c,
-      );
-      writeCollections(next);
-      return { collections: next };
-    }),
+  toggleFavorite: (video, desired) => get().toggleVideoInCollection(FAVORITES_ID, video, desired),
+  removeVideoFromCollection: (collectionId, videoId) => {
+    const current = readCollections();
+    const target = current.find((c) => c.id === collectionId);
+    if (!target) return false;
+    const items = target.items.filter((v) => v.id !== videoId);
+    const next = current.map((c) => c === target ? { ...c, items } : c);
+    if (items.length !== target.items.length && !writeCollections(next)) return false;
+    set({ collections: next });
+    return true;
+  },
   isFavorite: (videoId) => {
     const fav = get().collections.find((c) => c.id === FAVORITES_ID);
     return Boolean(fav?.items.some((v) => v.id === videoId));
@@ -169,7 +170,8 @@ export const useCollectionsStore = create<CollectionsState>((set, get) => ({
   replaceAll: (collections) =>
     set(() => {
       const next = sanitizeCollections(collections);
-      writeCollections(next);
-      return { collections: next };
+      return writeCollections(next) ? { collections: next } : {};
     }),
 }));
+
+onWorkspaceData("collections", () => useCollectionsStore.setState({ collections: readCollections() }));

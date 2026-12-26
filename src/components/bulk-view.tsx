@@ -1,6 +1,9 @@
 import { ConfirmAction } from "@/components/ui/confirm-action";
 import { VirtualRows } from "@/components/virtual-rows";
-import { useMemo, useRef, useState } from "react";
+import { planBulkSelectionToggle } from "@/lib/bulk-selection";
+import { readDownloadArchive } from "@/lib/download-archive";
+import { transcriptBatchZipFilename } from "@/lib/bulk-output";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArrowUpDown,
@@ -47,6 +50,7 @@ import { ArchiveManager } from "@/components/archive-manager";
 
 export type BulkViewProps = {
   ownerId: string;
+  persistFailed: boolean;
   inputText: string;
   setInputText: (v: string) => void;
   showOptions: boolean;
@@ -63,6 +67,7 @@ export type BulkViewProps = {
   outputTemplate: string;
   setOutputTemplate: (v: string) => void;
   extracted: { totalUnique: number; playlistIds: string[]; videoIds: string[]; channelInputs: string[] };
+  loadingLinks: boolean;
   handleLoadLinks: () => void;
   pasteSampleBatch: () => void;
   importFromFile: (file: File) => void;
@@ -76,11 +81,15 @@ export type BulkViewProps = {
     ready: number;
     skipped: number;
     selected: number;
+    selectedOutputs: number;
+    selectedCompleted: number;
+    selectedFailed: number;
     hasSelectedWork: boolean;
     totalProgress: number;
     isAllDone: boolean;
   };
   isProcessing: boolean;
+  pausing: boolean;
   drainingAfterCurrent: boolean;
   startQueue: () => void;
   pauseQueue: () => void;
@@ -107,7 +116,7 @@ export type BulkViewProps = {
   renameItemFilename: (id: string, customFilename: string | null) => void;
   loadSnapshotIds: (videoIds: string[], preset: BulkQualityPreset) => void;
   applyPresetToSelected: (preset: BulkQualityPreset) => void;
-  toggleItemSelected: (id: string, index: number, shiftKey: boolean) => void;
+  toggleItemSelected: (ids: Set<string>, selected: boolean) => void;
   selectAllItems: (selected: boolean) => void;
   invertSelection: () => void;
   selectRange: (expr: string) => void;
@@ -116,6 +125,7 @@ export type BulkViewProps = {
 
 export function BulkView({
   ownerId,
+  persistFailed,
   inputText,
   setInputText,
   showOptions,
@@ -132,12 +142,14 @@ export function BulkView({
   outputTemplate,
   setOutputTemplate,
   extracted,
+  loadingLinks,
   handleLoadLinks,
   pasteSampleBatch,
   importFromFile,
   items,
   stats,
   isProcessing,
+  pausing,
   drainingAfterCurrent,
   startQueue,
   pauseQueue,
@@ -204,11 +216,16 @@ export function BulkView({
     return sortBulkItems(filtered, sortMode);
   }, [items, queueSearch, statusTab, hideShorts, minMinInput, titleRegex, sortMode]);
 
-  const dryRunRows = useMemo(
-    () => (showDryRun ? buildQueueDryRunPreview(items, outputTemplate) : []),
-    [showDryRun, items, outputTemplate],
-  );
+  const anchor = useRef<string | null>(null);
+  useEffect(() => {
+    if (anchor.current && !visibleItems.some((item) => item.id === anchor.current)) anchor.current = null;
+  }, [visibleItems]);
 
+  const dryRunRows = useMemo(
+    () => showDryRun ? buildQueueDryRunPreview(items, outputTemplate, queueOptions.sanitizationMode, readDownloadArchive(ownerId)) : [],
+    [showDryRun, items, outputTemplate, queueOptions.sanitizationMode, ownerId],
+  );
+  const transcriptCount = dryRunRows.filter((row) => !row.willSkip && row.preset === "transcript").length;
   const backlog = useMemo(() => estimateQueueBacklog(items), [items]);
   const breakdown = useMemo(() => analyzeQueueBreakdown(items), [items]);
   const indexById = useMemo(() => new Map(items.map((item, i) => [item.id, i])), [items]);
@@ -252,7 +269,7 @@ export function BulkView({
               className="text-xs cursor-pointer gap-1.5"
             >
               <Bookmark className="size-3.5" />
-              Snapshots ({snapshots.length})
+              Saved lists ({snapshots.length})
             </Button>
             <Button
               variant="outline"
@@ -278,6 +295,7 @@ export function BulkView({
         {showArchive ? <ArchiveManager ownerId={ownerId} onClose={() => setShowArchive(false)} /> : null}
 
         {showOptions ? (
+          <fieldset disabled={isProcessing}>
           <BulkSettings
             globalPreset={globalPreset}
             setGlobalPreset={setGlobalPreset}
@@ -292,6 +310,7 @@ export function BulkView({
             setOutputTemplate={setOutputTemplate}
             sampleItem={items[0]}
           />
+          </fieldset>
         ) : null}
 
         {/* Input Box Area with File Drop */}
@@ -404,17 +423,22 @@ export function BulkView({
 
               <Button
                 onClick={handleLoadLinks}
-                disabled={!extracted.totalUnique && !extracted.playlistIds.length && !extracted.channelInputs.length}
+                disabled={isProcessing || loadingLinks || (!extracted.totalUnique && !extracted.playlistIds.length && !extracted.channelInputs.length)}
                 className="cursor-pointer gap-1.5 text-xs h-8 bg-accent text-accent-fg font-medium hover:bg-accent/90"
               >
                 <ListPlus className="size-3.5" />
-                Add to Queue
+                {loadingLinks ? "Adding to Queue…" : "Add to Queue"}
               </Button>
             </div>
           </div>
         </div>
       </div>
 
+      {persistFailed && (
+        <p role="alert" className="rounded-lg border border-danger/40 p-3 text-sm text-danger">
+          This queue could not be saved. Free browser storage or export your queue as JSON before leaving.
+        </p>
+      )}
       {/* Queue Section */}
       {items.length > 0 ? (
         <div className="rounded-2xl border border-border bg-card/70 backdrop-blur-md overflow-hidden shadow-sm">
@@ -425,7 +449,7 @@ export function BulkView({
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-semibold text-fg">Download Queue</h3>
                   <Badge variant="outline" className="font-mono text-xs">
-                    {stats.completed} / {stats.total} Finished
+                    {stats.selectedCompleted} / {stats.selectedOutputs} selected outputs finished
                   </Badge>
                   {backlog.remainingCount > 0 ? (
                     <Badge variant="outline" className="font-mono text-[11px] text-muted border-border/80">
@@ -467,7 +491,7 @@ export function BulkView({
                       size="sm"
                       variant="outline"
                       onClick={pauseAfterCurrent}
-                      disabled={drainingAfterCurrent}
+                      disabled={drainingAfterCurrent || pausing}
                       className="cursor-pointer gap-1 text-xs h-8 text-muted hover:text-fg"
                       title="Finish currently downloading item, then pause cleanly"
                     >
@@ -477,10 +501,11 @@ export function BulkView({
                       size="sm"
                       variant="outline"
                       onClick={pauseQueue}
+                      disabled={pausing}
                       className="cursor-pointer gap-1.5 text-xs h-8 text-warn border-warn/30 hover:bg-warn/10"
                     >
                       <Pause className="size-3.5" />
-                      Pause now
+                      {pausing ? "Pausing…" : "Pause now"}
                     </Button>
                   </>
                 ) : (
@@ -491,11 +516,11 @@ export function BulkView({
                     className="cursor-pointer gap-1.5 text-xs h-8 bg-accent text-accent-fg hover:bg-accent/90"
                   >
                     <Play className="size-3.5" />
-                    {stats.completed > 0 ? "Resume Selected" : "Start Selected Downloads"}
+                    {stats.selectedCompleted > 0 ? "Resume Selected" : "Start Selected Downloads"}
                   </Button>
                 )}
 
-                {stats.failed > 0 ? (
+                {!isProcessing && stats.selectedFailed > 0 ? (
                   <>
                     <Button
                       size="sm"
@@ -504,7 +529,7 @@ export function BulkView({
                       className="cursor-pointer gap-1.5 text-xs h-8 text-danger border-danger/30 hover:bg-danger/10"
                     >
                       <RefreshCw className="size-3.5" />
-                      Retry ({stats.failed})
+                      Retry ({stats.selectedFailed})
                     </Button>
                     <Button
                       size="sm"
@@ -530,6 +555,7 @@ export function BulkView({
                 </Button>
 
                 <BulkExportMenu
+                  selected={stats.selected}
                   open={showExportMenu}
                   setOpen={setShowExportMenu}
                   onScript={copyScript}
@@ -545,6 +571,7 @@ export function BulkView({
                   <Button
                     size="sm"
                     variant="ghost"
+                    disabled={isProcessing}
                     onClick={clearCompleted}
                     className="cursor-pointer gap-1 text-xs h-8 text-subtle hover:text-fg"
                     title="Remove completed rows from queue"
@@ -675,6 +702,7 @@ export function BulkView({
               </div>
             </div>
 
+            <fieldset disabled={isProcessing} className="min-w-0 space-y-3">
             {/* Smart Queue Auto-Rules Engine + Failure Breakdown Drawer */}
             {showRules || stats.failed > 0 ? (
               <div className="rounded-xl border border-border bg-elevated/40 p-3 space-y-2.5 text-xs">
@@ -791,20 +819,25 @@ export function BulkView({
             {/* Named Queue Snapshots Drawer */}
             {showSnapshots ? (
               <div className="rounded-xl border border-border bg-elevated/40 p-3 space-y-2.5 text-xs">
+                <p>Saved lists keep video IDs and the global preset. Only your active queue retains custom names, selections and per-video settings.</p>
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (!items.length) return;
                     const titles: Record<string, string> = {};
                     for (const it of items) if (it.title) titles[it.id] = it.title;
-                    saveSnapshot({
+                    const saved = saveSnapshot({
                       name: snapshotName || `Queue (${items.length})`,
                       preset: globalPreset,
                       videoIds: items.map((i) => i.id),
                       titles,
                     });
+                    if (!saved) {
+                      toast.error("Could not save the list. Check browser storage and try again.");
+                      return;
+                    }
                     setSnapshotName("");
-                    toast.success("Saved named queue snapshot.");
+                    toast.success("Saved video list.");
                   }}
                   className="flex flex-wrap items-center gap-2"
                 >
@@ -812,12 +845,12 @@ export function BulkView({
                     type="text"
                     value={snapshotName}
                     onChange={(e) => setSnapshotName(e.target.value)}
-                    placeholder="Save current queue as snapshot…"
-                    aria-label="Queue snapshot name"
+                    placeholder="Name this video list…"
+                    aria-label="Video list name"
                     className="h-7 flex-1 min-w-44 rounded border border-border bg-surface px-2 text-xs text-fg"
                   />
                   <Button type="submit" size="sm" variant="secondary" className="h-7 text-[11px]">
-                    Save Snapshot ({items.length})
+                    Save List ({items.length})
                   </Button>
                 </form>
                 {snapshots.length > 0 ? (
@@ -848,7 +881,7 @@ export function BulkView({
                     ))}
                   </div>
                 ) : (
-                  <p className="text-[11px] text-subtle">No saved queue snapshots yet.</p>
+                  <p className="text-[11px] text-subtle">No saved video lists yet.</p>
                 )}
               </div>
             ) : null}
@@ -868,6 +901,12 @@ export function BulkView({
                     Hide
                   </button>
                 </div>
+                {transcriptCount > 1 ? (
+                  <p>Transcript ZIPs are grouped into {transcriptBatchZipFilename()} when they fit in memory.
+                    Larger batches and single successful exports save separately.</p>
+                ) : null}
+                <p className="text-subtle">Estimated names may change after metadata resolves. Missing template fields are omitted.
+                  A different delivered container changes the file extension.</p>
                 <VirtualRows
                   items={dryRunRows}
                   getKey={(row) => row.id}
@@ -877,7 +916,7 @@ export function BulkView({
                   renderRow={(row) => (
                     <div key={row.id} className="flex items-center justify-between gap-2 py-1">
                       <span className={cn("truncate", row.willSkip ? "text-subtle line-through" : "text-fg")}>
-                        {row.resolvedFilename}
+                        {row.estimatedName ? "Estimated · " : ""}{row.resolvedFilename}
                       </span>
                       <span className="shrink-0 text-[10px] text-muted">
                         {row.reason ?? `${row.preset.toUpperCase()}${row.estimatedMb != null ? ` · ~${row.estimatedMb} MB` : ""}`}
@@ -972,10 +1011,11 @@ export function BulkView({
                 </button>
               </div>
             </div>
+            </fieldset>
           </div>
 
           {/* Queue Item List */}
-          <div className="p-2 sm:p-3">
+          <fieldset disabled={isProcessing} className="min-w-0 p-2 sm:p-3">
             {visibleItems.length === 0 ? (
               <p className="py-8 text-center text-xs text-muted">No queue items match that filter.</p>
             ) : (
@@ -1000,13 +1040,18 @@ export function BulkView({
                       onRedownload={redownloadItem}
                       onPresetChange={changeItemPreset}
                       onRenameFilename={renameItemFilename}
-                      onToggleSelect={toggleItemSelected}
+                      onToggleSelect={(id, _index, shift) => {
+                        const plan = planBulkSelectionToggle(visibleItems, id, shift, anchor.current);
+                        if (!plan) return;
+                        anchor.current = id;
+                        toggleItemSelected(plan.ids, plan.selected);
+                      }}
                     />
                   );
                 }}
               />
             )}
-          </div>
+          </fieldset>
         </div>
       ) : null}
     </div>

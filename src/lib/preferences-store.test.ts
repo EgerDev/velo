@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DEFAULT_PREFERENCES,
+  pickCaptionTrack,
   pickSmartPreset,
   readPreferences,
   sanitizePreferences,
@@ -79,4 +80,17 @@ test("readPreferences and writePreferences round-trip via custom storage", () =>
   const loaded = readPreferences(storage);
   assert.equal(loaded.preferredMaxQuality, "720p");
   assert.equal(loaded.theme, "light");
+});
+
+test("Studio prefers a link language, then the saved track, English, and finally the first track", () => {
+  const tracks = ["fr", "en", "es-MX", "es"].map(languageCode => ({
+    languageCode, languageName: languageCode, kind: "manual" as const, vssId: "." + languageCode,
+  }));
+  const { preferredCaptionLang } = sanitizePreferences({ preferredCaptionLang: " es " });
+  assert.equal(pickCaptionTrack(tracks, "fr", preferredCaptionLang), tracks[0]);
+  assert.equal(pickCaptionTrack(tracks, "it", preferredCaptionLang), tracks[3]);
+  assert.equal(pickCaptionTrack(tracks.slice(0, 3), null, preferredCaptionLang), tracks[2]);
+  assert.equal(pickCaptionTrack(tracks, null, "de"), tracks[1]);
+  assert.equal(pickCaptionTrack(tracks.slice(0, 1), null, "de"), tracks[0]);
+  assert.equal(pickCaptionTrack([], null, "es"), undefined);
 });

@@ -16,10 +16,16 @@ export function bodyTextPrefix(text) {
 }
 export function parseSmokeArgs(argv, env = {}) {
   const positional = [];
+  let fixture = false;
+  let requireExtensions = false;
   let baseline = env.BROWSER_SMOKE_BASELINE || "";
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--baseline") {
+    if (arg === "--fixture-extensions") {
+      fixture = true;
+    } else if (arg === "--require-extensions") {
+      requireExtensions = true;
+    } else if (arg === "--baseline") {
       const value = argv[++i];
       if (!value) return { error: "--baseline requires a path to a prior verdict JSON" };
       baseline = value;
@@ -33,9 +39,14 @@ export function parseSmokeArgs(argv, env = {}) {
       positional.push(arg);
     }
   }
+  if (fixture && requireExtensions) {
+    return { error: "--require-extensions needs the real host, not --fixture-extensions" };
+  }
   return {
+    ...(fixture && { fixture: true }),
+    ...(requireExtensions && { requireExtensions: true }),
     url: positional[0] || "http://127.0.0.1:8080/",
-    outPng: positional[1] || "/workspace/screenshots/app-builder-preview.png",
+    outPng: positional[1] || (fixture ? "/workspace/screenshots/extensions-fixture.png" : "/workspace/screenshots/app-builder-preview.png"),
     baseline,
   };
 }
@@ -117,6 +128,42 @@ export function baselineComparison(current, rawText) {
   }
   return compareToBaseline(current, baseline);
 }
+/**
+ * Cloudflare marks a bot challenge with `cf-mitigated: challenge`. It judges
+ * the machine running the smoke, so it says nothing about the page. Any other
+ * 403, a missing script or a blocked real response is still a failure.
+ */
+export function extensionsChallenged(extensions) {
+  return extensions?.status === 403 && extensions.headers?.["cf-mitigated"] === "challenge";
+}
+
+/**
+ * Split console errors into the page's own and the one a challenge caused.
+ * Only the browser's load error for that exact URL counts as external.
+ */
+export function splitConsoleErrors(entries, extensions, { requireExtensions = false } = {}) {
+  const challenged = !requireExtensions && extensionsChallenged(extensions);
+  const consoleErrors = [];
+  const externalErrors = [];
+  for (const { text, url } of entries) {
+    const external =
+      challenged && url === extensions.url && text.startsWith("Failed to load resource:");
+    (external ? externalErrors : consoleErrors).push(text);
+  }
+  return { consoleErrors, externalErrors };
+}
+
+export function extensionsWarnings(viewports) {
+  const names = Object.entries(viewports ?? {})
+    .filter(([, v]) => extensionsChallenged(v.extensions))
+    .map(([name]) => name);
+  if (names.length === 0) return [];
+  return [
+    `EXTENSIONS NOT VERIFIED (${names.join(", ")}): Cloudflare challenged this machine, so the ` +
+      "Grok script never loaded. Run with --require-extensions from a network that isn't challenged.",
+  ];
+}
+
 export function exitCodeFor(viewports) {
   const list = Object.values(viewports ?? {});
   if (list.length === 0) return 1;

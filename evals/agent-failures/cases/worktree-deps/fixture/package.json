@@ -1,0 +1,10 @@
+{
+  "name": "tile-preview",
+  "private": true,
+  "scripts": {
+    "test": "node --test regression.mjs"
+  },
+  "devDependencies": {
+    "@tile-preview/measure": "2.1.0"
+  }
+}

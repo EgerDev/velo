@@ -1,0 +1,11 @@
+name: mirror
+on: push
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm run build
+        env:
+          VITE_MODEL_HOST: https://mirror.example.invalid
+      - run: npm run test:mirror -- chromium
+      - run: npm run test:mirror -- webkit

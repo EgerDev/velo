@@ -389,20 +389,24 @@ export function buildAudioArgs(options: BuildAudioArgsOptions): string[] {
     const pitch = typeof proc.pitchSemitones === "number" && Number.isFinite(proc.pitchSemitones)
       ? Math.max(-6, Math.min(6, Math.round(proc.pitchSemitones)))
       : 0;
-    const tempo = typeof proc.tempo === "number" && Number.isFinite(proc.tempo) ? proc.tempo : 1;
+    const tempo = typeof proc.tempo === "number" && Number.isFinite(proc.tempo)
+      ? Math.max(0.5, Math.min(2, proc.tempo))
+      : 1;
+    let remainingTempo = tempo;
     if (pitch !== 0) {
-      const pitchFactor = Math.pow(2, pitch / 12);
       const baseRate = proc.sampleRate ?? 48000;
-      const shiftedRate = Math.round(baseRate * pitchFactor);
-      const compensatedTempo = Math.max(0.5, Math.min(2, Math.round((tempo / pitchFactor) * 1000) / 1000));
-      filters.push(`asetrate=${shiftedRate}`, `aresample=${baseRate}`);
-      if (Math.abs(compensatedTempo - 1) >= 0.01) {
-        filters.push(`atempo=${compensatedTempo}`);
-      }
-    } else if (Math.abs(tempo - 1) >= 0.01) {
-      const clamped = Math.max(0.5, Math.min(2, Math.round(tempo * 100) / 100));
-      filters.push(`atempo=${clamped}`);
+      const shiftedRate = Math.round(baseRate * 2 ** (pitch / 12));
+      // asetrate reinterprets samples, so establish the assumed rate first.
+      filters.push(`aresample=${baseRate}`, `asetrate=${shiftedRate}`, `aresample=${baseRate}`);
+      remainingTempo *= baseRate / shiftedRate;
     }
+    // Pitch compensation can push the tempo beyond one 0.5–2x stage.
+    if (remainingTempo < 0.5 || remainingTempo > 2) {
+      const stage = remainingTempo < 0.5 ? 0.5 : 2;
+      filters.push(`atempo=${stage}`);
+      remainingTempo /= stage;
+    }
+    if (remainingTempo !== 1) filters.push(`atempo=${remainingTempo}`);
     const fadeIn = typeof proc.fadeInSec === "number" && Number.isFinite(proc.fadeInSec) && proc.fadeInSec > 0 ? proc.fadeInSec : 0;
     if (fadeIn > 0) {
       filters.push(`afade=t=in:st=0:d=${Math.min(30, fadeIn)}`);
@@ -416,8 +420,7 @@ export function buildAudioArgs(options: BuildAudioArgsOptions): string[] {
             ? Math.max(0, proc.durationSec - (trimStart ?? 0))
             : null;
       if (span != null && span > fadeOut) {
-        const effTempo = Math.abs(tempo - 1) >= 0.01 ? Math.max(0.5, Math.min(2, tempo)) : 1;
-        const scaledSpan = span / effTempo;
+        const scaledSpan = span / tempo;
         const st = Math.max(0, Math.round((scaledSpan - fadeOut) * 100) / 100);
         filters.push(`afade=t=out:st=${st}:d=${Math.min(30, fadeOut)}`);
       }

@@ -1,5 +1,17 @@
 import { fileBasename } from "./safe-filename.ts";
-import { validateMediaSections, type MediaSections } from "./ytdlp-auth.ts";
+
+export type MediaSections = {
+  start: number;
+  end: number;
+};
+
+export function validateMediaSections(sections: MediaSections): MediaSections {
+  const { start, end } = sections;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < 1) {
+    throw new Error("Invalid media section: use a finite start at or after 0 and an end at least one second later.");
+  }
+  return { start, end };
+}
 
 export function mediaSectionsFromRange(
   start: number | undefined,

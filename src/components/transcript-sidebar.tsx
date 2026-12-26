@@ -1,3 +1,4 @@
+import { useTextCopy } from "@/components/use-text-copy";
 import { ConfirmAction } from "@/components/ui/confirm-action";
 import { useMemo, useState, type FormEvent } from "react";
 import { Check, Copy, Languages, Plus, Sparkles, SplitSquareHorizontal, Trash2 } from "lucide-react";
@@ -36,18 +37,12 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
   const [showNewPrompt, setShowNewPrompt] = useState(false);
   const [promptName, setPromptName] = useState("");
   const [promptBody, setPromptBody] = useState("");
-  const [copiedLocalId, setCopiedLocalId] = useState<string | null>(null);
+  const { copy, copiedKey: copiedLocalId, fallback } = useTextCopy(activeCues);
 
   const plainText = useMemo(() => cuesToPlainText(activeCues), [activeCues]);
   const chunks = useMemo(() => chunkTranscriptForPrompts(plainText, 12000), [plainText]);
 
   if (!video) return null;
-
-  function markCopied(id: string, msg: string) {
-    setCopiedLocalId(id);
-    toast.success(msg);
-    window.setTimeout(() => setCopiedLocalId((p) => (p === id ? null : p)), 2000);
-  }
 
   function handleSaveCustomPrompt(e: FormEvent) {
     e.preventDefault();
@@ -178,7 +173,11 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
       )}
 
       {/* External Chatbot Prompt Templates + Custom Prompt Builder + Chunker */}
-      <div className="panel p-4 sm:p-5 space-y-3.5">
+      <fieldset
+        disabled={props.loading || props.loadingTranscript || loadingSecondary || !activeCues.length}
+        className="panel min-w-0 p-4 sm:p-5 space-y-3.5 disabled:opacity-60"
+      >
+        {fallback}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sparkles className="size-4 text-accent" />
@@ -279,8 +278,7 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
                         url: video.url,
                         transcript: plainText,
                       });
-                      void navigator.clipboard.writeText(rendered);
-                      markCopied(cp.id, `Copied "${cp.name}" with transcript.`);
+                      void copy(cp.id, rendered, `Copied "${cp.name}" with transcript.`);
                     }}
                     className="flex flex-1 items-center justify-between gap-2 text-left cursor-pointer"
                   >
@@ -321,8 +319,7 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
                     type="button"
                     onClick={() => {
                       const header = `[Part ${chunk.index}/${chunk.total} — ${video.title}]\n\n`;
-                      void navigator.clipboard.writeText(header + chunk.text);
-                      markCopied(key, `Copied Part ${chunk.index}/${chunk.total} (~${chunk.approxTokens} tokens).`);
+                      void copy(key, header + chunk.text, `Copied Part ${chunk.index}/${chunk.total} (~${chunk.approxTokens} tokens).`);
                     }}
                     className={cn(
                       "rounded-lg border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer",
@@ -338,7 +335,7 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
             </div>
           </div>
         ) : null}
-      </div>
+      </fieldset>
     </div>
   );
 }
