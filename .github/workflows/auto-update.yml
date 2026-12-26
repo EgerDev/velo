@@ -1,14 +1,22 @@
-# Weekly dependency refresh.
+# Weekly refresh of the libraries that track the YouTube player (youtubei.js,
+# bgutils-js, jsdom, undici, socks-proxy-agent). They go stale within weeks of a
+# player change, and the extraction failures look like bugs in this repo.
+# Dependabot (.github/dependabot.yml) updates everything else.
 #
-# The libraries that reverse the YouTube player (youtubei.js, bgutils-js) and
-# the yt-dlp Python module go stale within weeks of a player change, and the
-# resulting extraction failures look like bugs in this repo. This keeps them
-# moving without anyone having to remember.
+# yt-dlp is not here: nothing in the repo pins its version, so upgrading it on a
+# runner changed nothing. `npm run update:deps` still upgrades a local install.
 #
-# `npm run update:deps` verifies every install with typecheck + test + lint and
-# rolls back anything that fails, so this job only ever opens a PR against a
-# green tree. Range bumps (`--major`) are deliberately NOT automated — those
-# rewrite specs and want a human.
+# Two jobs, so brand-new third-party code never runs next to a write token:
+#   update  - read-only. Installs without lifecycle scripts, keeps only what
+#             passes typecheck + test + lint, uploads package-lock.json.
+#   open-pr - runs no package code. Checks that lockfile, then opens the PR with
+#             a GitHub App token: PRs opened with the workflow's own token
+#             do not trigger ci.yml, and this repo does not let it open any.
+#             Skipped until the App is set up: variable DEPS_BOT_CLIENT_ID and
+#             secret DEPS_BOT_PRIVATE_KEY.
+#
+# In-range updates only, so package.json never changes here. Dependabot proposes
+# the majors.
 name: auto-update
 
 on:
@@ -16,44 +24,107 @@ on:
     - cron: "0 6 * * 1" # Mondays, 06:00 UTC
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
+
+concurrency:
+  group: auto-update
+  cancel-in-progress: false
 
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # No npm cache on purpose: this job runs new package code and must not be
+      # able to write a cache that ci.yml restores.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          cache: npm
-
-      - uses: actions/setup-python@v5
+      - run: npm ci --ignore-scripts
+      - name: Update (releases at least 3 days old, no install scripts)
+        env:
+          NPM_CONFIG_IGNORE_SCRIPTS: "true"
+        run: |
+          NPM_CONFIG_BEFORE="$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+          export NPM_CONFIG_BEFORE
+          npm run update:deps -- --skip-ytdlp --only=youtubei.js,bgutils-js,jsdom,undici,socks-proxy-agent
+      - id: diff
+        env:
+          CAN_OPEN_PR: ${{ vars.DEPS_BOT_CLIENT_ID != '' }}
+        run: |
+          if git diff --quiet -- package-lock.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          if [ "$CAN_OPEN_PR" != true ]; then
+            echo "::warning::Verified updates are in the lockfile artifact, but no PR was opened: set DEPS_BOT_CLIENT_ID and DEPS_BOT_PRIVATE_KEY."
+          fi
+      - if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          python-version: "3.12"
+          name: lockfile
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 7
 
-      # The updater checks the installed yt-dlp against PyPI, so it has to be
-      # present for the Python half of the run to mean anything.
-      - run: python3 -m pip install --user "yt-dlp[default,curl-cffi]"
-
-      - run: npm ci
-
-      - run: npm run update:deps
-
-      - uses: peter-evans/create-pull-request@v6
+  open-pr:
+    needs: update
+    if: needs.update.outputs.changed == 'true' && vars.DEPS_BOT_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # the App token below does the writing
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
+      # The job that made this artifact ran untrusted code, so it lands outside
+      # the checkout and is checked before anything uses it.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: lockfile
+          path: ${{ runner.temp }}/lockfile
+      - name: Accept only a lockfile whose packages all come from registry.npmjs.org
+        env:
+          DIR: ${{ runner.temp }}/lockfile
+        run: |
+          set -euo pipefail
+          if [ "$(ls -A "$DIR")" != package-lock.json ] || [ ! -f "$DIR/package-lock.json" ] || [ -L "$DIR/package-lock.json" ]; then
+            echo "::error::the artifact must hold exactly one regular file, package-lock.json"
+            exit 1
+          fi
+          if ! jq -e '[.packages[] | .resolved? // empty | select(startswith("https://registry.npmjs.org/") | not)] | length == 0' "$DIR/package-lock.json" > /dev/null; then
+            echo "::error::package-lock.json is invalid or resolves a package outside https://registry.npmjs.org/"
+            exit 1
+          fi
+          cp "$DIR/package-lock.json" .
+      - id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DEPS_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DEPS_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          token: ${{ steps.app-token.outputs.token }}
           branch: auto-update/dependencies
-          title: "chore(deps): weekly verified dependency update"
-          commit-message: "chore(deps): weekly verified dependency update"
+          title: "chore(deps): weekly extraction-library update"
+          commit-message: "chore(deps): weekly extraction-library update"
+          add-paths: package-lock.json
+          delete-branch: true
           body: |
             Automated by `.github/workflows/auto-update.yml`.
 
-            Every package here was installed and then verified with
-            `typecheck` + `test` + `lint`; anything that failed was rolled
-            back and is absent from this diff. Out-of-range majors and
-            exact-pinned specs are not touched — run `npm run update:deps
-            --major` locally for those.
-          delete-branch: true
+            Each version is at least 3 days old, was installed without lifecycle
+            scripts in a read-only job, and passed `typecheck` + `test` + `lint`;
+            anything that failed was rolled back and is absent from this diff.
+            Out-of-range majors are not touched; Dependabot proposes those.

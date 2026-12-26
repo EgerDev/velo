@@ -236,6 +236,7 @@ async function createMinter(): Promise<Minter> {
   }
 
   const { webPoSignalOutput, botguardResponse } = await withBgWindow(async () => {
+    // eslint-disable-next-line no-new-func -- BotGuard's interpreter only exists as downloaded script
     const vm = new Function(
       "window",
       "self",

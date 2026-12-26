@@ -92,6 +92,9 @@ let browser = null;
 try {
   browser = await chromium.launch({
     headless: true,
+    // "chrome" uses an installed Google Chrome instead of Playwright's own
+    // download, which CI's runners already have.
+    channel: process.env.BROWSER_SMOKE_CHANNEL || undefined,
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
 

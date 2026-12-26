@@ -4,6 +4,7 @@ import type { MetadataSessionOptions } from "@/lib/ytdlp-auth";
 import { sharedMetadataCacheKey } from "@/lib/metadata-cache-policy";
 import { createPlayerScriptCache } from "@/lib/player-script-cache";
 
+// eslint-disable-next-line no-new-func -- youtubei.js deciphers stream URLs with YouTube's own player script
 Platform.shim.eval = (data) => new Function(data.output)();
 
 export const STREAM_HEADERS = {
