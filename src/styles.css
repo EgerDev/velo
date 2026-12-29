@@ -26,7 +26,7 @@
   --color-fg: #f4f4f5;
   --color-muted: #c4c4cc;
   --color-subtle: #9a9aa3;
-  --color-accent: #e0a43c;
+  --color-accent: var(--palette-amber);
   --color-accent-fg: #191006;
   --color-border: color-mix(in oklab, var(--color-fg) 14%, transparent);
   --color-border-strong: color-mix(in oklab, var(--color-fg) 24%, transparent);
@@ -96,6 +96,33 @@
     -moz-osx-font-smoothing: grayscale;
     -webkit-text-size-adjust: 100%;
     color-scheme: dark;
+    --palette-amber: #e0a43c;
+    --palette-crimson: #f05a5a;
+    --palette-emerald: #38c98a;
+    --palette-cobalt: #5ba4ff;
+    --palette-violet: #b78cff;
+
+    /* Existing accent-[var(--accent)] utilities and plain native controls. */
+    --accent: var(--color-accent);
+    accent-color: var(--color-accent);
+  }
+
+  /* The palette previews and selected accent share the current theme's colors. */
+  html[data-accent="crimson"] {
+    --color-accent: var(--palette-crimson);
+    --color-accent-fg: #1d0707;
+  }
+  html[data-accent="emerald"] {
+    --color-accent: var(--palette-emerald);
+    --color-accent-fg: #051c12;
+  }
+  html[data-accent="cobalt"] {
+    --color-accent: var(--palette-cobalt);
+    --color-accent-fg: #061428;
+  }
+  html[data-accent="violet"] {
+    --color-accent: var(--palette-violet);
+    --color-accent-fg: #160928;
   }
 
   html[data-theme="light"] {
@@ -106,7 +133,11 @@
     --color-fg: #171614;
     --color-muted: #4b473f;
     --color-subtle: #625d53;
-    --color-accent: #855407;
+    --palette-amber: #855407;
+    --palette-crimson: #b32727;
+    --palette-emerald: #106442;
+    --palette-cobalt: #1757af;
+    --palette-violet: #6d3cc4;
     --color-accent-fg: #ffffff;
     --color-danger: #a32f21;
     --color-success: #20653d;
@@ -123,54 +154,12 @@
       linear-gradient(180deg, #faf8f4 0%, var(--color-bg) 34%, var(--color-bg) 100%);
   }
 
-  /* Custom Accent Palettes (dark + accessible light overrides) */
-  html[data-accent="crimson"] {
-    --color-accent: #f05a5a;
-    --color-accent-fg: #1d0707;
-  }
-  html[data-theme="light"][data-accent="crimson"] {
-    --color-accent: #b32727;
-    --color-accent-fg: #ffffff;
-  }
-  html[data-accent="emerald"] {
-    --color-accent: #38c98a;
-    --color-accent-fg: #051c12;
-  }
-  html[data-theme="light"][data-accent="emerald"] {
-    --color-accent: #106442;
-    --color-accent-fg: #ffffff;
-  }
-  html[data-accent="cobalt"] {
-    --color-accent: #5ba4ff;
-    --color-accent-fg: #061428;
-  }
-  html[data-theme="light"][data-accent="cobalt"] {
-    --color-accent: #1757af;
-    --color-accent-fg: #ffffff;
-  }
-  html[data-accent="violet"] {
-    --color-accent: #b78cff;
-    --color-accent-fg: #160928;
-  }
-  html[data-theme="light"][data-accent="violet"] {
-    --color-accent: #6d3cc4;
-    --color-accent-fg: #ffffff;
-  }
-
   /* UI Font Scale presets */
   html[data-font-scale="sm"] {
     font-size: 93.75%;
   }
   html[data-font-scale="lg"] {
     font-size: 106.25%;
-  }
-
-  html[data-density="compact"] {
-    font-size: 14.5px;
-  }
-
-  html[data-density="compact"] .panel {
-    padding-block: 0.75rem;
   }
 
   /* Accessibility: High-Contrast & Reduced-Motion overrides */
@@ -228,6 +217,18 @@
   }
   body {
     padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+}
+
+/* Tighten existing panel spacing without adding padding to edge-to-edge panels
+   or scaling text, icons and touch targets alongside the gaps. */
+@layer utilities {
+  html[data-density="compact"] .panel:is(.p-4, .p-5, .py-4, .py-5) {
+    padding-block: 0.75rem;
+  }
+
+  html[data-density="compact"] .panel.mt-8 {
+    margin-block-start: 1.25rem;
   }
 }
 

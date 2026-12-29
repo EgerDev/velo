@@ -245,11 +245,13 @@ test("history edits and selective restore use the same owner lock and reject del
   assert.equal(readPersistedShelf(owner).items.length, 0);
 });
 
-test("changing source or language clears previous cues, exclusions and undo before export", async (t) => {
+test("new sources clear previous work while a failed track change preserves it", async (t) => {
   const root = await mount(t);
   window.reader = () => null;
   const { TranscriptStudio } = await import("../src/components/transcript-studio.tsx");
   await act(async () => root.render(createElement(TranscriptStudio, { initialUrl: "aaaaaaaaaaa" })));
+  let confirmations = 0;
+  window.confirm = () => { confirmations++; return true; };
   await act(async () => window.view.editCueText(0, "private edit"));
   await act(async () => window.view.toggleDeleteCue(0));
   const pending = Promise.withResolvers();
@@ -260,6 +262,7 @@ test("changing source or language clears previous cues, exclusions and undo befo
   assert.deepEqual(window.view.originalCues, []);
   assert.equal(window.view.canUndoEdits, false);
   window.view.downloadTranscriptFile("zip"); // must be a no-op without ready captions
+  assert.equal(confirmations, 1);
   const cue = { id: 0, text: "safe", start: 0, end: 2 };
   await act(async () => pending.resolve({ cues: [cue] }));
   await act(async () => window.view.editCueText(0, "second edit"));
@@ -267,12 +270,98 @@ test("changing source or language clears previous cues, exclusions and undo befo
   window.captions = async () => { throw new Error("offline"); };
   await act(async () => window.view.handleLanguageChange("de"));
   assert.equal(window.view.error, "offline");
-  assert.equal(window.view.canUndoEdits, false);
+  assert.equal(window.view.selectedLanguage, "en");
+  assert.equal(window.view.activeCues[0].text, "second edit");
+  assert.equal(window.view.canExport, true);
+  assert.equal(window.view.canUndoEdits, true);
+  assert.equal(confirmations, 1);
   await act(async () => window.view.undoEdits());
-  assert.deepEqual(window.view.activeCues, []);
+  assert.deepEqual(window.view.activeCues, [cue]);
   window.captions = async () => ({ cues: [{ ...cue, text: "retry" }] });
   await act(async () => window.view.handleLanguageChange("de"));
   assert.equal(window.view.activeCues[0].text, "retry");
+  assert.equal(window.view.selectedLanguage, "de");
+  assert.equal(confirmations, 1, "an untouched track should not prompt");
+});
+
+test("language replacements confirm recent edits only on success and reject stale responses", async (t) => {
+  const root = await mount(t);
+  window.reader = () => null;
+  const { TranscriptStudio } = await import("../src/components/transcript-studio.tsx");
+  await act(async () => root.render(createElement(TranscriptStudio, { initialUrl: "aaaaaaaaaaa" })));
+  const requests = [];
+  window.captions = (_, signal) => {
+    const request = { ...Promise.withResolvers(), signal };
+    requests.push(request);
+    return request.promise;
+  };
+  let confirmations = 0;
+  window.confirm = () => { confirmations++; return false; };
+  const original = window.view.cues;
+  const replacement = { cues: [{ id: 0, text: "new", start: 0, end: 2 }] };
+  await act(async () => window.view.handleLanguageChange("de"));
+  assert.equal(window.view.cues, original);
+  assert.equal(window.view.canExport, false);
+  await act(async () => window.view.cancelTrackLoad());
+  assert.ok(requests[0].signal.aborted);
+  assert.equal(window.view.canExport, true);
+  await act(async () => requests[0].resolve(replacement));
+  assert.equal(window.view.cues, original);
+  await act(async () => window.view.handleTranslateChange("fr"));
+  await act(async () => window.view.handleLanguageChange("de"));
+  assert.ok(requests[1].signal.aborted);
+  await act(async () => requests[1].resolve(replacement));
+  assert.equal(window.view.loadingTranscript, true);
+  assert.equal(window.view.cues, original);
+  await act(async () => window.view.editCueText(0, "new edit while loading"));
+  await act(async () => requests[2].resolve(replacement));
+  assert.equal(confirmations, 1);
+  assert.equal(window.view.selectedLanguage, "en");
+  assert.equal(window.view.cues[0].text, "new edit while loading");
+  assert.equal(window.view.canExport, true);
+  await act(async () => window.view.toggleDeleteCue(0));
+  await act(async () => window.view.handleLanguageChange("de"));
+  assert.ok(window.view.deletedCueIds.has(0));
+  window.confirm = () => { confirmations++; return true; };
+  await act(async () => requests[3].resolve(replacement));
+  assert.equal(confirmations, 2);
+  assert.equal(window.view.selectedLanguage, "de");
+  assert.equal(window.view.activeCues[0].text, "new");
+  assert.equal(window.view.canUndoEdits, false);
+  assert.equal(window.view.deletedCueIds.size, 0);
+});
+
+test("a failed or declined second track leaves the cue draft open", async (t) => {
+  const root = await mount(t);
+  const { TranscriptReader } = await import("../src/components/transcript-reader.tsx");
+  window.reader = (props) => createElement(TranscriptReader, props);
+  const { TranscriptStudio } = await import("../src/components/transcript-studio.tsx");
+  await act(async () => root.render(createElement(TranscriptStudio, { initialUrl: "aaaaaaaaaaa" })));
+  await act(async () => document.querySelector('[title="Edit cue text"]').click());
+  const input = document.querySelector('input[aria-label="Edit cue text"]');
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    setter.call(input, "work in progress");
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  let confirmations = 0;
+  window.confirm = () => { confirmations++; return false; };
+  const pending = Promise.withResolvers();
+  window.captions = () => pending.promise;
+  await act(async () => { void window.view.handleSecondaryLanguageChange("de"); });
+  assert.equal(window.view.loadingSecondary, true);
+  assert.equal(window.view.secondaryLanguage, "");
+  assert.equal(window.view.canExport, false);
+  await act(async () => pending.reject(new Error("offline")));
+  assert.equal(window.view.canExport, true);
+  assert.equal(confirmations, 0);
+  assert.ok(input.isConnected);
+  window.captions = null;
+  await act(async () => window.view.handleSecondaryLanguageChange("de"));
+  assert.equal(confirmations, 1);
+  assert.equal(window.view.secondaryLanguage, "");
+  assert.ok(input.isConnected);
+  assert.equal(input.value, "work in progress");
 });
 
 test("unmount aborts metadata and translation without starting a stale caption request", async (t) => {

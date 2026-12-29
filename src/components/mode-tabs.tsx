@@ -2,10 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { cn } from "@/lib/utils";
 import type { ModeTab, ViewMode } from "@/lib/view-mode";
 
-/**
- * Centered segmented control with a gold pill that slides between tabs.
- * While traveling, the pill skews like the splice mark in the wordmark.
- */
+const shortLabels: Partial<Record<ViewMode, string>> = { single: "Single", bulk: "Bulk" };
+
+/** While traveling, the active pill skews like the splice mark in the wordmark. */
 export function ModeTabs({
   tabs,
   value,
@@ -27,7 +26,16 @@ export function ModeTabs({
     if (!list) return;
     const update = () => {
       const active = list.querySelector<HTMLElement>("[data-active='true']");
-      if (active) setPill({ left: active.offsetLeft, width: active.offsetWidth });
+      if (!active) return;
+      const left = active.offsetLeft;
+      const width = active.offsetWidth;
+      setPill({ left, width });
+      // Keep large-text selections in view without scrolling the page.
+      const focusMargin = 4;
+      if (left - focusMargin < list.scrollLeft) list.scrollLeft = left - focusMargin;
+      else if (left + width + focusMargin > list.scrollLeft + list.clientWidth) {
+        list.scrollLeft = left + width + focusMargin - list.clientWidth;
+      }
     };
     update();
     const observer = new ResizeObserver(update);
@@ -49,10 +57,17 @@ export function ModeTabs({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
     const index = tabs.findIndex((tab) => tab.mode === value);
-    const next = tabs[(index + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+    let next: ModeTab;
+    switch (event.key) {
+      case "ArrowLeft": next = tabs[(index + tabs.length - 1) % tabs.length]; break;
+      case "ArrowRight": next = tabs[(index + 1) % tabs.length]; break;
+      case "Home": next = tabs[0]; break;
+      case "End": next = tabs[tabs.length - 1]; break;
+      default: return;
+    }
+    event.preventDefault();
     select(next.mode);
     listRef.current?.querySelector<HTMLElement>(`[data-mode='${next.mode}']`)?.focus();
   }
@@ -63,14 +78,14 @@ export function ModeTabs({
       aria-label="Downloader mode"
       ref={listRef}
       onKeyDown={onKeyDown}
-      className="relative mx-auto mt-7 flex w-fit max-w-full items-center gap-1 overflow-x-auto no-scrollbar rounded-2xl border border-border bg-elevated/70 p-1 shadow-xs"
+      className="relative flex w-full max-w-full items-center overflow-x-auto overscroll-x-contain rounded-2xl border border-border bg-elevated/70 p-[4px] shadow-xs min-[22.5rem]:gap-1 min-[26.25rem]:w-fit"
     >
       {pill ? (
         <span
           aria-hidden
           className={cn(
-            "absolute bottom-1 top-1 z-0 rounded-xl bg-accent shadow-sm transition-[left,width,transform] duration-[var(--motion-medium)] ease-[var(--ease-smooth-out)]",
-            sliding && "-skew-x-6",
+            "absolute inset-y-[4px] z-0 rounded-xl bg-accent shadow-sm transition-[left,width,transform] duration-[var(--motion-medium)] ease-[var(--ease-smooth-out)]",
+            sliding && "-skew-x-6 reduced:skew-x-0",
           )}
           style={{ left: pill.left, width: pill.width }}
         />
@@ -80,31 +95,32 @@ export function ModeTabs({
         return (
           <button
             key={mode}
+            id={`mode-${mode}`}
             type="button"
             role="tab"
+            aria-controls="mode-panel"
             aria-selected={active}
-            aria-label={label}
+            aria-label={attention === mode ? `${label} (update available)` : label}
             tabIndex={active ? 0 : -1}
             data-active={active}
             data-mode={mode}
             onClick={() => select(mode)}
             className={cn(
-              "relative z-10 flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-medium transition-colors duration-[var(--motion-medium)]",
+              "relative z-10 flex min-h-[44px] min-w-[44px] grow shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-1.5 py-1.5 text-xs font-medium transition-colors duration-[var(--motion-medium)] min-[26.25rem]:px-2.5 md:px-3.5",
+              tabs.length > 4 && "max-[22.5rem]:px-0.5",
               active ? "text-accent-fg" : "text-muted hover:text-fg",
               active && !pill && "bg-accent",
             )}
           >
-            <span className="relative">
-              <Icon className="size-3.5 shrink-0" />
-              {attention === mode && !active ? (
-                <span
-                  aria-hidden
-                  className="absolute -right-1 -top-1 size-1.5 rounded-full bg-accent ring-2 ring-elevated"
-                />
-              ) : null}
-            </span>
-            {attention === mode ? <span className="sr-only">(update available)</span> : null}
-            <span className={cn(!active && "hidden sm:inline")}>{label}</span>
+            <Icon aria-hidden className="hidden size-3.5 shrink-0 sm:block" />
+            {attention === mode && !active ? (
+              <span
+                aria-hidden
+                className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-accent ring-2 ring-elevated"
+              />
+            ) : null}
+            <span className="sm:hidden">{shortLabels[mode] ?? label}</span>
+            <span className="hidden sm:inline">{label}</span>
           </button>
         );
       })}

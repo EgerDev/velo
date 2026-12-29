@@ -9,6 +9,14 @@ export type ShortcutHandlers = {
   onClear?: () => void;
 };
 
+export function claimPaletteShortcut(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
+      event.key.toLowerCase() !== "k" || (!event.metaKey && !event.ctrlKey)) return false;
+  // Keep repeats out of browser shortcuts and the palette's own key navigation.
+  event.preventDefault();
+  return !event.repeat;
+}
+
 /**
  * Global Keyboard Navigation Hook for Velo
  */
@@ -17,6 +25,10 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers, enabled = true)
     if (!enabled) return;
 
     function handleKeyDown(e: KeyboardEvent) {
+      // A held Escape must not clear the page after the first press dismisses
+      // a panel or blurs a field. Leave composed text and claimed keys alone.
+      if (e.defaultPrevented || e.repeat || e.isComposing) return;
+
       const target = e.target as HTMLElement | null;
       const isInput =
         target &&
@@ -28,9 +40,6 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers, enabled = true)
 
       // 1. Esc: Clear / Escape (if typing, blur input first)
       if (e.key === "Escape") {
-        // A popover that just closed on this Esc (header menus, the ⌘K
-        // palette) already claimed it — don't also wipe the resolved video.
-        if (e.defaultPrevented) return;
         if (isInput) {
           target?.blur();
           return;
@@ -39,7 +48,8 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers, enabled = true)
         return;
       }
 
-      if (isInput || e.defaultPrevented || e.repeat || e.isComposing ||
+      const choice = target?.matches?.('input[type="radio"], input[type="checkbox"]');
+      if ((isInput && !choice) ||
           target?.closest?.('[contenteditable]:not([contenteditable="false"]), [role="textbox"]') ||
           document.querySelector('[data-header-panel], dialog[open], [role="dialog"]:not([hidden]), [aria-modal="true"], [role="alertdialog"]')) return;
 

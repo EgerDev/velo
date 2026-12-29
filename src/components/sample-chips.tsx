@@ -1,3 +1,4 @@
+import { Film } from "lucide-react";
 import { parseVideoId } from "@/lib/youtube";
 import { cn } from "@/lib/utils";
 
@@ -37,18 +38,20 @@ export function SampleChipRow({ samples, onPick, className }: SampleChipRowProps
             key={sample.label}
             type="button"
             onClick={() => onPick(sample)}
-            className="group flex shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-border/80 bg-elevated/60 p-1 pr-3 text-left shadow-xs transition-interactive hover:border-accent/40 hover:bg-elevated active:scale-95"
+            className="group flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-border/80 bg-elevated/60 p-1 pr-3 text-left shadow-xs transition-interactive hover:border-accent/40 hover:bg-elevated active:scale-95"
           >
             {id ? (
-              <span className="relative shrink-0">
+              <span className="relative grid h-7 w-12 shrink-0 place-items-center rounded-lg bg-surface text-subtle [&:has(img:not([hidden]))_svg]:invisible">
+                <Film aria-hidden className="size-4" />
                 <img
+                  onError={(event) => { event.currentTarget.hidden = true; }}
                   // 120x90 (~3 KB) is plenty for a 48x28 chip even at 2x DPR;
                   // mqdefault (320x180, ~11 KB) was 4x the bytes on first paint.
                   src={`https://i.ytimg.com/vi/${id}/default.jpg`}
                   alt=""
                   loading="lazy"
                   decoding="async"
-                  className="h-7 w-12 rounded-lg object-cover opacity-80 transition-opacity duration-[var(--motion-quick)] group-hover:opacity-100"
+                  className="absolute inset-0 h-7 w-12 rounded-lg object-cover opacity-80 transition-opacity duration-[var(--motion-quick)] group-hover:opacity-100"
                 />
                 <span
                   aria-hidden

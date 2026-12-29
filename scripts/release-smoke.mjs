@@ -28,7 +28,36 @@ try {
       assert.ok(box && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= 720, name);
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "detached" });
+      assert.ok(await trigger.evaluate((node) => node === document.activeElement));
     }
+
+    // Switching disclosures from the keyboard must leave just one panel open.
+    const library = page.getByRole("button", { name: "Library", exact: true });
+    await page.getByRole("button", { name: "Defaults", exact: true }).click();
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await library.evaluate((node) => node === document.activeElement));
+    await page.locator("[data-header-panel]").waitFor({ state: "detached" });
+    await page.keyboard.press("Enter");
+    const tabs = page.getByRole("tablist", { name: "Library" });
+    await tabs.waitFor();
+    assert.equal(await page.locator("[data-header-panel]").count(), 1);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("End");
+    const backupTab = tabs.getByRole("tab", { name: "Backup", selected: true });
+    await backupTab.waitFor();
+    assert.ok(await backupTab.evaluate((node) => {
+      const tab = node.getBoundingClientRect();
+      const row = node.parentElement.getBoundingClientRect();
+      return node === document.activeElement && tab.left >= row.left && tab.right <= row.right && tab.height >= 44;
+    }));
+    await page.keyboard.press("Escape");
+    assert.ok(await library.evaluate((node) => node === document.activeElement));
+
+    await page.getByRole("button", { name: /^No session/ }).click();
+    const session = page.getByRole("region", { name: "YouTube session" });
+    assert.ok(await session.evaluate((node) => node === document.activeElement));
+    await page.keyboard.press("Tab");
+    assert.ok(await session.evaluate((node) => node.contains(document.activeElement)));
 
     const shortcuts = page.getByRole("button", { name: "Keyboard shortcuts" });
     await shortcuts.click();
@@ -55,6 +84,21 @@ try {
     if (width === 375) {
       const size = await page.locator('input[type="email"]').evaluate((node) => getComputedStyle(node).fontSize);
       assert.ok(parseFloat(size) >= 16, size);
+      await page.setViewportSize({ width: 320, height: 720 });
+      await page.route("**/api/auth/get-session*", (route) => route.fulfill({ json: {
+        user: { id: "fixture", name: "A long display name", email: "person@example.test" },
+        session: { id: "test", userId: "fixture" },
+      } }));
+      await page.goto(origin);
+      const account = page.getByRole("button", { name: "Account", exact: true });
+      await account.waitFor();
+      assert.ok(await account.evaluate((button) =>
+        button.getBoundingClientRect().top < document.querySelector("header a").getBoundingClientRect().bottom,
+      ));
+      await account.click();
+      await page.getByRole("button", { name: "Sign out", exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      assert.ok(await account.evaluate((button) => document.activeElement === button));
     }
     assert.deepEqual(errors, []);
     await page.close();

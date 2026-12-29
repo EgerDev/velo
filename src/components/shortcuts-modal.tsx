@@ -88,21 +88,21 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
             type="button"
             onClick={onClose}
             aria-label="Close shortcuts"
-            className="rounded-md p-1.5 text-subtle hover:bg-elevated hover:text-fg cursor-pointer"
+            className="grid size-11 shrink-0 place-items-center rounded-md text-subtle hover:bg-elevated hover:text-fg cursor-pointer"
           >
             <X className="size-4" />
           </button>
         </div>
 
         <div className="relative">
-          <Search className="absolute left-2.5 top-2.5 size-3.5 text-subtle" />
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-subtle" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter shortcuts by key or action…"
             aria-label="Search keyboard shortcuts"
-            className="h-9 w-full rounded-lg border border-border bg-elevated pl-8 pr-3 text-xs text-fg focus:outline-none focus:ring-1 focus:ring-accent"
+            className="h-11 w-full rounded-lg border border-border bg-elevated pl-8 pr-3 text-xs text-fg focus:outline-none focus:ring-1 focus:ring-accent"
           />
         </div>
 

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ChevronDown, Cookie, Lock } from "lucide-react";
+import { ChevronDown, Cookie } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { PendingCookieImport } from "@/components/cookie-import";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
@@ -104,15 +104,15 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
 
   if (!user) {
     return (
-      <div id="session-cookies" className="panel mt-8 px-5 py-5 scroll-mt-20">
-        <p className="flex items-center gap-2 text-sm text-fg font-medium">
-          <Lock className="size-4 text-muted" />
-          {GUEST.vaultTitle}
-        </p>
-        <p className="mt-2 text-xs leading-relaxed text-muted">{GUEST.vaultBody}</p>
-        <Button asChild className="mt-4 h-11 w-full text-xs font-semibold">
-          <Link to="/login">Sign in to add YouTube Credentials</Link>
-        </Button>
+      <div id="session-cookies" className="panel mt-6 flex scroll-mt-20 items-center justify-between gap-3 px-4 py-2">
+        <p className="text-sm leading-relaxed text-muted">{GUEST.vaultBody}</p>
+        <Link
+          to="/login"
+          aria-label="Sign in to add a YouTube session"
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-md text-sm font-medium text-accent underline-offset-4 hover:underline"
+        >
+          Sign in
+        </Link>
       </div>
     );
   }
@@ -123,7 +123,7 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
         <button
           type="button"
           aria-expanded={false}
-          className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-elevated/30"
+          className="flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-elevated/30"
           onClick={() => setExpanded(true)}
           onPointerEnter={() => void loadCookieImport()}
           onFocus={() => void loadCookieImport()}
@@ -151,7 +151,7 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
   if (vaultRead?.accountId !== user.id) {
     return (
       <div id="session-cookies" className="panel mt-8 px-4 py-3 text-xs text-muted" aria-busy="true">
-        Loading saved YouTube credentials…
+        Loading saved YouTube session…
       </div>
     );
   }
@@ -159,12 +159,13 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
   if (vaultRead.status === "failed") {
     return (
       <div id="session-cookies" className="panel mt-8 flex flex-wrap items-center gap-3 px-4 py-3 text-xs text-muted">
-        <p role="status">Could not load saved YouTube credentials.</p>
-        <Button size="sm" variant="outline" onClick={() => setReadAttempt((attempt) => attempt + 1)}>
+        <p role="status">Could not load your saved YouTube session.</p>
+        <Button size="sm" className="min-h-[44px]" variant="outline" onClick={() => setReadAttempt((attempt) => attempt + 1)}>
           Retry
         </Button>
         <Button
           size="sm"
+          className="min-h-[44px]"
           variant="outline"
           onClick={() => setVaultRead({ accountId: user.id, status: "recovery" })}
         >

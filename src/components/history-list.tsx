@@ -1,5 +1,5 @@
 import { ConfirmAction } from "@/components/ui/confirm-action";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   BarChart3,
   Bookmark,
@@ -88,6 +88,108 @@ type HistoryListProps = {
 };
 
 type LibraryTab = "history" | "collections" | "bookmarks" | "stats" | "backup";
+
+// Only scroll the row, leaving the header and page in place.
+function revealSelectedTab(list: HTMLDivElement) {
+  const selected = list.querySelector<HTMLElement>('[aria-selected="true"]');
+  if (selected) list.scrollLeft = selected.offsetLeft - (list.clientWidth - selected.offsetWidth) / 2;
+}
+
+function LibraryTabs({ tab, onChange, historyCount, bookmarkCount, children }: {
+  historyCount: number;
+  bookmarkCount: number;
+  tab: LibraryTab;
+  onChange: (tab: LibraryTab) => void;
+  children: ReactNode;
+}) {
+  const panelId = useId();
+  const listRef = useRef<HTMLDivElement>(null);
+  const [moreLeft, setMoreLeft] = useState(false);
+  const [moreRight, setMoreRight] = useState(false);
+
+  function updateEdges(list: HTMLDivElement) {
+    setMoreLeft(list.scrollLeft > 1);
+    setMoreRight(list.scrollWidth - list.scrollLeft - list.clientWidth > 1);
+  }
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const reveal = () => {
+      revealSelectedTab(list);
+      updateEdges(list);
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    for (const button of list.querySelectorAll("button")) observer.observe(button);
+    return () => observer.disconnect();
+  }, [tab]);
+
+  const tabItems: Array<{ id: LibraryTab; label: string; Icon: typeof Clock }> = [
+    { id: "history", label: `History (${historyCount})`, Icon: Clock },
+    { id: "collections", label: "Lists", Icon: FolderHeart },
+    { id: "bookmarks", label: `Notes (${bookmarkCount})`, Icon: Bookmark },
+    { id: "stats", label: "Stats", Icon: BarChart3 },
+    { id: "backup", label: "Backup", Icon: HardDriveDownload },
+  ];
+
+  return (
+    <div className="flex flex-col gap-3 [&_:is(button,a,select,label,input[type=text])]:min-h-[44px] [&_:is(button,a,select)]:min-w-[44px]">
+      <div className="relative overflow-hidden rounded-lg border border-border bg-elevated/60">
+        <div
+          ref={listRef}
+          role="tablist"
+          aria-label="Library"
+          onScroll={(event) => updateEdges(event.currentTarget)}
+          className="relative flex gap-1 overflow-x-auto overscroll-x-contain p-[4px]"
+        >
+          {tabItems.map(({ id, label, Icon }, index) => (
+            <button
+              key={id}
+              id={`${panelId}-${id}`}
+              type="button"
+              role="tab"
+              aria-controls={panelId}
+              aria-selected={tab === id}
+              tabIndex={tab === id ? 0 : -1}
+              onClick={() => {
+                if (tab === id && listRef.current) revealSelectedTab(listRef.current);
+                else onChange(id);
+              }}
+              onKeyDown={(event) => {
+                let next: number;
+                switch (event.key) {
+                  case "ArrowLeft": next = (index + tabItems.length - 1) % tabItems.length; break;
+                  case "ArrowRight": next = (index + 1) % tabItems.length; break;
+                  case "Home": next = 0; break;
+                  case "End": next = tabItems.length - 1; break;
+                  default: return;
+                }
+                event.preventDefault();
+                onChange(tabItems[next].id);
+                listRef.current?.querySelectorAll("button")[next]?.focus({ preventScroll: true });
+              }}
+              className={cn(
+                "inline-flex grow shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                tab === id ? "bg-accent text-accent-fg" : "text-muted hover:text-fg",
+              )}
+            >
+              <Icon aria-hidden className="size-3.5 shrink-0" />
+              {label}
+            </button>
+          ))}
+        </div>
+        {moreLeft && <span aria-hidden className="pointer-events-none absolute inset-y-0 left-0 w-7 bg-linear-to-r from-surface to-transparent" />}
+        {moreRight && <span aria-hidden className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-linear-to-l from-surface to-transparent" />}
+      </div>
+      <div role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${tab}`} tabIndex={0}>
+        {children}
+      </div>
+    </div>
+  );
+}
 
 export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: HistoryListProps) {
   const ownerId = useHistoryStore((s) => s.ownerId);
@@ -295,34 +397,8 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
     });
   }, [allBookmarks, bookmarkQuery, bookmarkTagFilter]);
 
-  const tabItems: Array<{ id: LibraryTab; label: string; Icon: typeof Clock }> = [
-    { id: "history", label: `History (${items.length})`, Icon: Clock },
-    { id: "collections", label: "Lists", Icon: FolderHeart },
-    { id: "bookmarks", label: `Notes (${allBookmarks.length})`, Icon: Bookmark },
-    { id: "stats", label: "Stats", Icon: BarChart3 },
-    { id: "backup", label: "Backup", Icon: HardDriveDownload },
-  ];
-
   return (
-    <div className="flex flex-col gap-3 max-h-[75dvh] overflow-y-auto pr-0.5">
-      {/* Library Tabs */}
-      <div className="grid grid-cols-5 gap-1 rounded-lg border border-border bg-elevated/60 p-1">
-        {tabItems.map(({ id, label, Icon }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={cn(
-              "inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] font-medium transition-colors cursor-pointer",
-              tab === id ? "bg-accent text-accent-fg" : "text-muted hover:text-fg",
-            )}
-          >
-            <Icon className="size-3 shrink-0" />
-            <span className="truncate">{label}</span>
-          </button>
-        ))}
-      </div>
-
+    <LibraryTabs tab={tab} onChange={setTab} historyCount={items.length} bookmarkCount={allBookmarks.length}>
       {tab === "history" ? (
         items.length === 0 ? (
           <div className="px-2 py-6">
@@ -333,14 +409,14 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
           </div>
         ) : (
           <div className="flex flex-col gap-3">
-            <div className="flex items-start justify-between gap-2">
-              <div>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-[1_1_12rem]">
                 <p className="text-xs text-subtle">
                   {persistHint}
                   {quotaLabel ? ` · ${quotaLabel}` : ""}
                 </p>
               </div>
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex flex-wrap items-center gap-1">
                 <Button
                   variant="ghost"
                   size="sm"
@@ -384,9 +460,9 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
             </div>
 
             {/* Search & Kind Filter */}
-            <div className="flex items-center gap-1.5">
-              <div className="relative flex-1">
-                <Search className="absolute left-2.5 top-2 size-3.5 text-subtle" />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="relative min-w-0 flex-[1_1_12rem]">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-subtle" />
                 <input
                   type="text"
                   value={query}
@@ -396,21 +472,24 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                   className="h-8 w-full rounded-lg border border-border bg-elevated pl-8 pr-2.5 text-xs text-fg focus:outline-none focus:ring-1 focus:ring-accent"
                 />
               </div>
-              {(["all", "video", "audio"] as const).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setKind(k)}
-                  className={cn(
-                    "h-8 rounded-lg border px-2 text-[11px] capitalize cursor-pointer",
-                    kind === k
-                      ? "border-accent/50 bg-accent/15 text-accent font-medium"
-                      : "border-border bg-elevated text-muted hover:text-fg",
-                  )}
-                >
-                  {k}
-                </button>
-              ))}
+              <div className="flex items-center gap-1.5">
+                {(["all", "video", "audio"] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    aria-pressed={kind === k}
+                    onClick={() => setKind(k)}
+                    className={cn(
+                      "h-8 rounded-lg border px-2 text-[11px] capitalize cursor-pointer",
+                      kind === k
+                        ? "border-accent/50 bg-accent/15 text-accent font-medium"
+                        : "border-border bg-elevated text-muted hover:text-fg",
+                    )}
+                  >
+                    {k}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {filteredHistory.length === 0 ? (
@@ -424,7 +503,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                   const starred = favoriteIds.has(item.id);
                   return (
                     <li key={key}>
-                      <article className="lift glass group flex gap-2.5 rounded-xl p-2">
+                      <article className="lift glass group grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 gap-y-1 rounded-xl p-2">
                         <button
                           type="button"
                           tabIndex={-1}
@@ -465,112 +544,112 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                               ))}
                             </div>
                           ) : null}
-                          {editingMeta?.key === key ? (
-                            <form
-                              onSubmit={async (e) => {
-                                e.preventDefault();
-                                const patch = {
-                                  ...(noteDraft !== editingMeta.note ? { note: noteDraft } : {}),
-                                  ...(tagsDraft !== editingMeta.tags ? { tags: tagsDraft.split(/[,\s]+/) } : {}),
-                                };
-                                if (Object.keys(patch).length) {
-                                  const session = workspaceScope();
-                                  const saved = await updateMeta(key, patch);
-                                  if (session !== workspaceScope()) return;
-                                  if (!saved) {
-                                    toast.error("Could not save. Check storage or reopen the history item.");
-                                    return;
-                                  }
-                                  toast.success("Saved history changes.");
+                        </div>
+                        {editingMeta?.key === key ? (
+                          <form
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              const patch = {
+                                ...(noteDraft !== editingMeta.note ? { note: noteDraft } : {}),
+                                ...(tagsDraft !== editingMeta.tags ? { tags: tagsDraft.split(/[,\s]+/) } : {}),
+                              };
+                              if (Object.keys(patch).length) {
+                                const session = workspaceScope();
+                                const saved = await updateMeta(key, patch);
+                                if (session !== workspaceScope()) return;
+                                if (!saved) {
+                                  toast.error("Could not save. Check storage or reopen the history item.");
+                                  return;
                                 }
-                                setEditingMeta((prev) => prev === editingMeta ? null : prev);
-                              }}
-                              className="mt-1.5 space-y-1 rounded border border-border bg-surface p-1.5 text-[10px]"
-                            >
+                                toast.success("Saved history changes.");
+                              }
+                              setEditingMeta((prev) => prev === editingMeta ? null : prev);
+                            }}
+                            className="col-span-2 mt-1.5 space-y-1 rounded border border-border bg-surface p-1.5 text-[10px]"
+                          >
+                            <input
+                              type="text"
+                              value={noteDraft}
+                              onChange={(e) => setNoteDraft(e.target.value)}
+                              placeholder="Personal note…"
+                              aria-label="History item note"
+                              className="h-6 w-full rounded border border-border bg-elevated px-1.5 text-[10px] text-fg"
+                            />
+                            <div className="flex items-center gap-1">
                               <input
                                 type="text"
-                                value={noteDraft}
-                                onChange={(e) => setNoteDraft(e.target.value)}
-                                placeholder="Personal note…"
-                                aria-label="History item note"
-                                className="h-6 w-full rounded border border-border bg-elevated px-1.5 text-[10px] text-fg"
+                                value={tagsDraft}
+                                onChange={(e) => setTagsDraft(e.target.value)}
+                                placeholder="Tags: music, study"
+                                aria-label="History item tags"
+                                className="h-6 min-w-0 flex-1 rounded border border-border bg-elevated px-1.5 font-mono text-[10px] text-fg"
                               />
-                              <div className="flex items-center gap-1">
-                                <input
-                                  type="text"
-                                  value={tagsDraft}
-                                  onChange={(e) => setTagsDraft(e.target.value)}
-                                  placeholder="Tags: music, study"
-                                  aria-label="History item tags"
-                                  className="h-6 flex-1 rounded border border-border bg-elevated px-1.5 font-mono text-[10px] text-fg"
-                                />
-                                <button
-                                  type="submit"
-                                  className="h-6 rounded bg-accent px-2 text-[10px] font-medium text-accent-fg cursor-pointer"
-                                >
-                                  Save
-                                </button>
-                              </div>
-                            </form>
-                          ) : null}
-                          <div className="mt-1 flex flex-wrap items-center gap-0.5">
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              className="size-6"
-                              disabled={downloading}
-                              aria-label={local ? "Save copy" : "Fetch from YouTube again"}
-                              onClick={() => onRedownload(item)}
-                            >
-                              <Download className="size-3" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              className={cn("size-6", (item.note || item.tags?.length) && "text-accent")}
-                              aria-label="Edit note and tags"
-                              onClick={() => {
-                                if (editingMeta?.key === key) {
-                                  setEditingMeta(null);
-                                } else {
-                                  const note = item.note ?? "";
-                                  const tags = (item.tags ?? []).join(", ");
-                                  setEditingMeta({ key, note, tags });
-                                  setNoteDraft(note);
-                                  setTagsDraft(tags);
-                                }
-                              }}
-                            >
-                              <Pencil className="size-3" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              className={cn("size-6", starred && "text-accent")}
-                              aria-label={starred ? "Remove from Favorites" : "Add to Favorites"}
-                              onClick={() => toggleList("favorites", item)}
-                            >
-                              <Star className={cn("size-3", starred && "fill-current")} />
-                            </Button>
-                            {listPicker(item)}
-                            <Button variant="ghost" size="icon-sm" className="size-6" asChild>
-                              <a href={item.url} target="_blank" rel="noreferrer" aria-label="Open on YouTube">
-                                <ExternalLink className="size-3" />
-                              </a>
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              className="size-6"
-                              aria-label="Remove from history"
-                              onClick={() => {
-                                void removeCachedKey(mediaKey).catch(() => undefined);
-                                remove(key);
-                              }}
-                            >
-                              <Trash2 className="size-3" />
-                            </Button>
-                          </div>
+                              <button
+                                type="submit"
+                                className="h-6 rounded bg-accent px-2 text-[10px] font-medium text-accent-fg cursor-pointer"
+                              >
+                                Save
+                              </button>
+                            </div>
+                          </form>
+                        ) : null}
+                        <div className="col-span-2 flex flex-wrap items-center gap-0.5">
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="size-6"
+                            disabled={downloading}
+                            aria-label={local ? "Save copy" : "Fetch from YouTube again"}
+                            onClick={() => onRedownload(item)}
+                          >
+                            <Download className="size-3" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className={cn("size-6", (item.note || item.tags?.length) && "text-accent")}
+                            aria-label="Edit note and tags"
+                            onClick={() => {
+                              if (editingMeta?.key === key) {
+                                setEditingMeta(null);
+                              } else {
+                                const note = item.note ?? "";
+                                const tags = (item.tags ?? []).join(", ");
+                                setEditingMeta({ key, note, tags });
+                                setNoteDraft(note);
+                                setTagsDraft(tags);
+                              }
+                            }}
+                          >
+                            <Pencil className="size-3" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className={cn("size-6", starred && "text-accent")}
+                            aria-label={starred ? "Remove from Favorites" : "Add to Favorites"}
+                            onClick={() => toggleList("favorites", item)}
+                          >
+                            <Star className={cn("size-3", starred && "fill-current")} />
+                          </Button>
+                          {listPicker(item)}
+                          <Button variant="ghost" size="icon-sm" className="size-6" asChild>
+                            <a href={item.url} target="_blank" rel="noreferrer" aria-label="Open on YouTube">
+                              <ExternalLink className="size-3" />
+                            </a>
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="size-6"
+                            aria-label="Remove from history"
+                            onClick={() => {
+                              void removeCachedKey(mediaKey).catch(() => undefined);
+                              remove(key);
+                            }}
+                          >
+                            <Trash2 className="size-3" />
+                          </Button>
                         </div>
                       </article>
                     </li>
@@ -587,9 +666,10 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
               <button
                 key={c.id}
                 type="button"
+                aria-pressed={activeCollection?.id === c.id}
                 onClick={() => setActiveCollectionId(c.id)}
                 className={cn(
-                  "rounded-full border px-2.5 py-0.5 font-mono text-[11px] cursor-pointer",
+                  "max-w-full rounded-full border px-2.5 py-0.5 font-mono text-[11px] break-all cursor-pointer",
                   activeCollection?.id === c.id
                     ? "border-accent/50 bg-accent/15 text-accent font-medium"
                     : "border-border bg-elevated text-muted hover:text-fg",
@@ -607,7 +687,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
               onChange={(e) => setNewCollectionName(e.target.value)}
               placeholder="New collection name…"
               aria-label="New collection name"
-              className="h-8 flex-1 rounded-lg border border-border bg-elevated px-2.5 text-xs text-fg focus:outline-none focus:ring-1 focus:ring-accent"
+              className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-elevated px-2.5 text-xs text-fg focus:outline-none focus:ring-1 focus:ring-accent"
             />
             <Button type="submit" size="sm" className="h-8 gap-1 text-xs" disabled={!newCollectionName.trim() || collections.length >= MAX_COLLECTIONS}>
               <Plus className="size-3" />
@@ -742,7 +822,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                   {activeCollection.items.map((v) => (
                     <li
                       key={v.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-elevated/40 p-2"
+                      className="flex flex-wrap items-center justify-end gap-2 rounded-lg border border-border/60 bg-elevated/40 p-2"
                     >
                       <button
                         type="button"
@@ -755,7 +835,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                             downloadedAt: v.savedAt,
                           })
                         }
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                        className="flex min-w-0 flex-[1_1_10rem] items-center gap-2 text-left cursor-pointer"
                       >
                         <img src={v.thumbnail} alt="" loading="lazy" className="h-9 w-16 shrink-0 rounded object-cover" />
                         <span className="min-w-0 flex-1">
@@ -775,7 +855,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                           }
                         }}
                         aria-label={`Remove ${v.title}`}
-                        className="p-1 text-subtle hover:text-danger cursor-pointer"
+                        className="grid place-items-center p-1 text-subtle hover:text-danger cursor-pointer"
                       >
                         <Trash2 className="size-3" />
                       </button>
@@ -790,7 +870,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
         <div className="space-y-3 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="relative flex-1 min-w-[160px]">
-              <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-subtle" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-subtle" />
               <input
                 type="text"
                 value={bookmarkQuery}
@@ -834,6 +914,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
           <div className="flex flex-wrap gap-1 text-[10px]">
             <button
               type="button"
+              aria-pressed={bookmarkTagFilter === "all"}
               onClick={() => setBookmarkTagFilter("all")}
               className={cn(
                 "rounded-full border px-2 py-0.5 font-mono cursor-pointer",
@@ -848,6 +929,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
               <button
                 key={t.id}
                 type="button"
+                aria-pressed={bookmarkTagFilter === t.id}
                 onClick={() => setBookmarkTagFilter(t.id)}
                 className={cn(
                   "rounded-full border px-2 py-0.5 font-mono cursor-pointer",
@@ -901,7 +983,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                           downloadedAt: b.createdAt,
                         })
                       }
-                      className="rounded p-1 text-subtle hover:bg-elevated hover:text-accent cursor-pointer"
+                      className="grid place-items-center rounded p-1 text-subtle hover:bg-elevated hover:text-accent cursor-pointer"
                       title="Open video at timestamp"
                       aria-label={`Open ${b.videoTitle} at ${formatDuration(b.timestampSec)}`}
                     >
@@ -910,7 +992,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                     <button
                       type="button"
                       onClick={() => removeBookmark(b.id)}
-                      className="rounded p-1 text-subtle hover:bg-danger/10 hover:text-danger cursor-pointer"
+                      className="grid place-items-center rounded p-1 text-subtle hover:bg-danger/10 hover:text-danger cursor-pointer"
                       aria-label="Delete bookmark"
                     >
                       <Trash2 className="size-3.5" />
@@ -1014,7 +1096,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
               Choose what to export or restore. Preferences apply to everyone using this browser.
               Other sections belong to the current workspace.
             </p>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 pt-0.5 text-[11px] text-fg">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(7rem,1fr))] gap-1.5 pt-0.5 text-[11px] text-fg">
               {(
                 [
                   ["preferences", "Shared preferences"],
@@ -1032,7 +1114,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                     disabled={restoring || (preview !== null && !preview.included.includes(key))}
                     checked={backupScope[key] && (!preview || preview.included.includes(key))}
                     onChange={(e) => setBackupScope((prev) => ({ ...prev, [key]: e.target.checked }))}
-                    className="size-3.5 rounded border-border accent-[var(--accent)]"
+                    className="size-3.5 shrink-0 rounded border-border accent-accent"
                   />
                   <span>{label}</span>
                 </label>
@@ -1202,7 +1284,7 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
                         });
                       }}
                       aria-label={`Delete cached ${file.filename}`}
-                      className="p-1 text-subtle hover:text-danger cursor-pointer"
+                      className="grid place-items-center p-1 text-subtle hover:text-danger cursor-pointer"
                     >
                       <Trash2 className="size-3" />
                     </button>
@@ -1213,6 +1295,6 @@ export function HistoryList({ onOpen, onRedownload, onQueueIds, downloading }: H
           </div>
         </div>
       )}
-    </div>
+    </LibraryTabs>
   );
 }

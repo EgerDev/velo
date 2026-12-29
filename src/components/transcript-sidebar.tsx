@@ -1,7 +1,7 @@
 import { useTextCopy } from "@/components/use-text-copy";
 import { ConfirmAction } from "@/components/ui/confirm-action";
 import { useMemo, useState, type FormEvent } from "react";
-import { Check, Copy, Languages, Plus, Sparkles, SplitSquareHorizontal, Trash2 } from "lucide-react";
+import { Check, Copy, Plus, Sparkles, SplitSquareHorizontal, Trash2 } from "lucide-react";
 import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -18,18 +18,161 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
     handleLanguageChange,
     secondaryLanguage,
     handleSecondaryLanguageChange,
-    loadingSecondary,
     translationLanguages,
     canTranslate,
     translateTo,
     handleTranslateChange,
     selectedTrack,
-    copyAiPrompt,
-    copiedPromptId,
-    activeCues,
     playingTime,
   } = props;
 
+  if (!video?.url) return null;
+  const secondTrack = video.captions.find((track) => track.vssId === secondaryLanguage);
+
+  return (
+    <div className="min-w-0 space-y-3 lg:col-span-5">
+      {/* Synchronized Player */}
+      <div className="panel overflow-hidden">
+        <div className="relative aspect-video w-full max-h-[max(200px,30dvh)] bg-black/60">
+          <iframe
+            key={`studio-player-${video.id}`}
+            id="transcript-studio-iframe"
+            title={`Transcript Player ${video.title}`}
+            src={`https://www.youtube-nocookie.com/embed/${video.id}?autoplay=0&rel=0&enablejsapi=1`}
+            className="size-full"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allowFullScreen
+          />
+        </div>
+        <p className="sr-only" role="status">
+          {playingTime != null ? `Jumped to ${formatDuration(playingTime)}` : "Select a cue to jump to its timestamp."}
+        </p>
+      </div>
+
+      {/* Language Switcher + Bilingual Dual-Track Merger */}
+      {video.captions.length > 0 && (
+        <div className="panel p-3 space-y-1">
+          <div className="space-y-2">
+            <label htmlFor="transcript-sidebar-transcript" className="sr-only">
+              Transcript language
+            </label>
+            <select
+              id="transcript-sidebar-transcript"
+              aria-label="Transcript language"
+              value={selectedLanguage}
+              onChange={(e) => handleLanguageChange(e.target.value)}
+              className="min-h-11 w-full rounded-lg border border-border bg-elevated px-3 py-2 text-xs font-medium text-fg focus:outline-none focus:ring-1 focus:ring-accent cursor-pointer"
+            >
+              {video.captions.map((cap) => (
+                <option key={cap.vssId} value={cap.vssId}>
+                  {cap.languageName} {cap.kind === "asr" ? "(Auto-Generated ASR)" : "(Human Verified)"}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {props.pendingTrackLabel && (
+            <div className="flex items-center justify-between gap-2 text-xs text-muted">
+              <span role="status">Loading {props.pendingTrackLabel}…</span>
+              {props.cues.length > 0 && (
+                <Button size="sm" variant="ghost" className="min-h-11" onClick={props.cancelTrackLoad}>
+                  Cancel
+                </Button>
+              )}
+            </div>
+          )}
+          {props.error && props.cues.length > 0 && (
+            <div role="alert" className="flex flex-col items-start pt-2 text-sm text-danger wrap-anywhere">
+              {props.error} Your current transcript is unchanged.
+              <Button size="sm" variant="outline" className="mt-2 min-h-11" onClick={() => props.setError(null)}>
+                Dismiss
+              </Button>
+            </div>
+          )}
+          {video.captions.length > 1 || translationLanguages.length > 0 ? (
+            <details>
+              <summary className="cursor-pointer py-3 text-sm text-muted hover:text-fg">
+                {secondTrack || props.translatedTo
+                  ? [props.translatedTo?.name, secondTrack?.languageName].filter(Boolean).join(" + ")
+                  : "More language options"}
+              </summary>
+              <div className="space-y-3">
+                {video.captions.length > 1 ? (
+                  <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                    <label
+                      htmlFor="transcript-bilingual"
+                      className="flex items-center justify-between text-xs font-semibold text-fg"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <SplitSquareHorizontal className="size-3.5 text-accent" />
+                        Second language
+                      </span>
+                    </label>
+                    <select
+                      id="transcript-bilingual"
+                      value={secondaryLanguage}
+                      disabled={!props.cues.length}
+                      onChange={(e) => handleSecondaryLanguageChange(e.target.value)}
+                      className="min-h-11 w-full rounded-lg border border-border bg-elevated px-3 py-2 text-xs font-medium text-fg focus:outline-none focus:ring-1 focus:ring-accent cursor-pointer disabled:opacity-50"
+                    >
+                      <option value="">Off — single language</option>
+                      {video.captions
+                        .filter((cap) => cap.vssId !== selectedLanguage)
+                        .map((cap) => (
+                          <option key={cap.vssId} value={cap.vssId}>
+                            + Overlay {cap.languageName}
+                          </option>
+                        ))}
+                    </select>
+                    <p className="text-[11px] leading-snug text-subtle">
+                      Show a second language below each line and include it in exports.
+                    </p>
+                  </div>
+                ) : null}
+
+                {translationLanguages.length > 0 ? (
+                  <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                    <label
+                      htmlFor="transcript-translate"
+                      className="flex items-center justify-between text-xs font-semibold text-fg"
+                    >
+                      <span>Auto-translate</span>
+                      <span className="font-mono text-[10px] font-medium uppercase tracking-wide text-subtle">
+                        free · {translationLanguages.length} languages
+                      </span>
+                    </label>
+                    <select
+                      id="transcript-translate"
+                      value={canTranslate ? translateTo : ""}
+                      disabled={!canTranslate}
+                      onChange={(e) => handleTranslateChange(e.target.value)}
+                      className="min-h-11 w-full rounded-lg border border-border bg-elevated px-3 py-2 text-xs font-medium text-fg focus:outline-none focus:ring-1 focus:ring-accent cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <option value="">Off — original {selectedTrack?.languageName ?? "text"}</option>
+                      {translationLanguages.map((lang) => (
+                        <option key={lang.code} value={lang.code}>
+                          {lang.name}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] leading-snug text-subtle">
+                      {canTranslate
+                        ? "YouTube's own machine translation — exports and copied prompt bundles use the translated text."
+                        : "This track can't be auto-translated by YouTube; pick another."}
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            </details>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TranscriptPrompts(props: TranscriptViewProps) {
+  const { video, copyAiPrompt, copiedPromptId, activeCues } = props;
   const customPrompts = useCustomPromptsStore((s) => s.prompts);
   const addCustomPrompt = useCustomPromptsStore((s) => s.add);
   const removeCustomPrompt = useCustomPromptsStore((s) => s.remove);
@@ -58,138 +201,17 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
   }
 
   return (
-    <div className="lg:col-span-5 space-y-5">
-      {/* Synchronized Player */}
-      {video.url && <div className="panel overflow-hidden">
-        <div className="relative aspect-video bg-black/60">
-          <iframe
-            key={`studio-player-${video.id}`}
-            id="transcript-studio-iframe"
-            title={`Transcript Player ${video.title}`}
-            src={`https://www.youtube-nocookie.com/embed/${video.id}?autoplay=0&rel=0&enablejsapi=1`}
-            className="size-full"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-            allowFullScreen
-          />
-        </div>
-        <div className="p-3 bg-surface/50 border-t border-border/60 flex items-center justify-between text-xs text-muted">
-          <span>Click any transcript cue to jump to that timestamp</span>
-          {playingTime != null && (
-            <span className="font-mono text-accent font-medium">Seeked to {formatDuration(playingTime)}</span>
-          )}
-        </div>
-      </div>}
-
-      {/* Language Switcher + Bilingual Dual-Track Merger */}
-      {video.captions.length > 0 && (
-        <div className="panel p-4 space-y-3">
-          <div className="space-y-2">
-            <label htmlFor="transcript-sidebar-transcript" className="text-xs font-semibold text-fg flex items-center gap-1.5">
-              <Languages className="size-3.5 text-accent" />
-              Transcript Language ({video.captions.length} available)
-            </label>
-            <select
-              id="transcript-sidebar-transcript"
-              aria-label="Transcript language"
-              value={selectedLanguage}
-              onChange={(e) => handleLanguageChange(e.target.value)}
-              className="w-full rounded-lg border border-border bg-elevated px-3 py-2 text-xs font-medium text-fg focus:outline-none focus:ring-1 focus:ring-accent cursor-pointer"
-            >
-              {video.captions.map((cap) => (
-                <option key={cap.vssId} value={cap.vssId}>
-                  {cap.languageName} {cap.kind === "asr" ? "(Auto-Generated ASR)" : "(Human Verified)"}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {video.captions.length > 1 ? (
-            <div className="space-y-1.5 border-t border-border/60 pt-2.5">
-              <label
-                htmlFor="transcript-bilingual"
-                className="flex items-center justify-between text-xs font-semibold text-fg"
-              >
-                <span className="flex items-center gap-1.5">
-                  <SplitSquareHorizontal className="size-3.5 text-accent" />
-                  Bilingual Dual-Language Merge
-                </span>
-                {loadingSecondary ? <span className="font-mono text-[10px] text-accent">Loading…</span> : null}
-              </label>
-              <select
-                id="transcript-bilingual"
-                value={secondaryLanguage}
-                disabled={loadingSecondary}
-                onChange={(e) => handleSecondaryLanguageChange(e.target.value)}
-                className="w-full rounded-lg border border-border bg-elevated px-3 py-2 text-xs font-medium text-fg focus:outline-none focus:ring-1 focus:ring-accent cursor-pointer disabled:opacity-50"
-              >
-                <option value="">Off — single language</option>
-                {video.captions
-                  .filter((cap) => cap.vssId !== selectedLanguage)
-                  .map((cap) => (
-                    <option key={cap.vssId} value={cap.vssId}>
-                      + Overlay {cap.languageName}
-                    </option>
-                  ))}
-              </select>
-              <p className="text-[11px] leading-snug text-subtle">
-                Aligns a second subtitle track underneath each line for language study and bilingual SRT/VTT/ASS exports.
-              </p>
-            </div>
-          ) : null}
-
-          {translationLanguages.length > 0 ? (
-            <div className="space-y-1.5 border-t border-border/60 pt-2.5">
-              <label
-                htmlFor="transcript-translate"
-                className="flex items-center justify-between text-xs font-semibold text-fg"
-              >
-                <span>Auto-translate</span>
-                <span className="font-mono text-[10px] font-medium uppercase tracking-wide text-subtle">
-                  free · {translationLanguages.length} languages
-                </span>
-              </label>
-              <select
-                id="transcript-translate"
-                value={canTranslate ? translateTo : ""}
-                disabled={!canTranslate}
-                onChange={(e) => handleTranslateChange(e.target.value)}
-                className="w-full rounded-lg border border-border bg-elevated px-3 py-2 text-xs font-medium text-fg focus:outline-none focus:ring-1 focus:ring-accent cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <option value="">Off — original {selectedTrack?.languageName ?? "text"}</option>
-                {translationLanguages.map((lang) => (
-                  <option key={lang.code} value={lang.code}>
-                    {lang.name}
-                  </option>
-                ))}
-              </select>
-              <p className="text-[11px] leading-snug text-subtle">
-                {canTranslate
-                  ? "YouTube's own machine translation — exports and copied prompt bundles use the translated text."
-                  : "This track can't be auto-translated by YouTube; pick another."}
-              </p>
-            </div>
-          ) : null}
-        </div>
-      )}
-
-      {/* External Chatbot Prompt Templates + Custom Prompt Builder + Chunker */}
+    <details className="panel px-4 py-1 sm:px-5">
+      <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium text-fg">
+        <Sparkles className="mx-2 inline size-4 text-accent" />
+        Prompt templates
+      </summary>
       <fieldset
-        disabled={props.loading || props.loadingTranscript || loadingSecondary || !activeCues.length}
-        className="panel min-w-0 p-4 sm:p-5 space-y-3.5 disabled:opacity-60"
+        disabled={!props.canExport}
+        className="min-w-0 pb-4 space-y-3 disabled:opacity-60"
       >
         {fallback}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="size-4 text-accent" />
-            <h3 className="font-semibold text-sm text-fg">Copy-Ready Prompt Templates</h3>
-          </div>
-          <span className="text-[10px] text-muted font-mono uppercase bg-elevated px-1.5 py-0.5 rounded">
-            ChatGPT / Claude / Grok
-          </span>
-        </div>
-        <p className="text-xs text-muted leading-relaxed">
-          Copies structured prompts with this transcript to your clipboard for pasting into an external chatbot:
-        </p>
+        <p className="text-sm text-muted">Copy a prompt with this transcript to use in ChatGPT, Claude or Grok.</p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
           {AI_PROMPT_TEMPLATES.map((tmpl) => (
@@ -227,7 +249,7 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
               type="button"
               variant="ghost"
               size="sm"
-              className="h-7 gap-1 px-2 text-[11px] text-accent"
+              className="min-h-11 gap-1 px-2 text-xs text-accent"
               onClick={() => setShowNewPrompt((v) => !v)}
             >
               <Plus className="size-3" />
@@ -252,10 +274,10 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
                 className="w-full rounded border border-border bg-surface p-2 text-xs text-fg"
               />
               <div className="flex justify-end gap-1.5">
-                <Button type="button" variant="ghost" size="sm" className="h-7 text-[11px]" onClick={() => setShowNewPrompt(false)}>
+                <Button type="button" variant="ghost" size="sm" className="min-h-11 text-xs" onClick={() => setShowNewPrompt(false)}>
                   Cancel
                 </Button>
-                <Button type="submit" size="sm" className="h-7 text-[11px]">
+                <Button type="submit" size="sm" className="min-h-11 text-xs">
                   Save template
                 </Button>
               </div>
@@ -280,7 +302,7 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
                       });
                       void copy(cp.id, rendered, `Copied "${cp.name}" with transcript.`);
                     }}
-                    className="flex flex-1 items-center justify-between gap-2 text-left cursor-pointer"
+                    className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 text-left cursor-pointer"
                   >
                     <span className="font-medium text-fg truncate">{cp.name}</span>
                     {copiedLocalId === cp.id ? (
@@ -293,7 +315,7 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
                     <button
                       type="button"
                       aria-label={`Delete ${cp.name}`}
-                      className="p-1 text-subtle hover:text-danger cursor-pointer"
+                      className="grid size-11 shrink-0 place-items-center rounded-lg text-subtle hover:text-danger cursor-pointer"
                     >
                       <Trash2 className="size-3" />
                     </button>
@@ -322,7 +344,7 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
                       void copy(key, header + chunk.text, `Copied Part ${chunk.index}/${chunk.total} (~${chunk.approxTokens} tokens).`);
                     }}
                     className={cn(
-                      "rounded-lg border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer",
+                      "min-h-11 rounded-lg border px-2.5 py-1 font-mono text-xs transition-colors cursor-pointer",
                       copiedLocalId === key
                         ? "border-success/50 bg-success/10 text-success"
                         : "border-border bg-elevated/60 text-muted hover:text-fg hover:border-accent/40",
@@ -336,6 +358,6 @@ export function TranscriptSidebar(props: TranscriptViewProps) {
           </div>
         ) : null}
       </fieldset>
-    </div>
+    </details>
   );
 }

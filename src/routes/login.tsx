@@ -133,7 +133,7 @@ function Login() {
       </a>
       <div id="signin" className="mx-auto w-full max-w-md">
         <Wordmark />
-        <h1 className="mt-10 font-display text-3xl leading-[var(--leading-display)] tracking-[var(--tracking-display)] text-fg sm:text-4xl">
+        <h1 className="mt-10 font-display text-3xl leading-[var(--leading-display)] tracking-[var(--tracking-display)] text-fg">
           {mode === "signup" ? "Create an account" : "Sign in"}
         </h1>
         <p className="mt-3 text-sm leading-relaxed text-muted">{GUEST.login}</p>
@@ -226,7 +226,7 @@ function Login() {
             <div className="space-y-1 pt-1 text-center text-sm text-muted">
               <button
                 type="button"
-                className="w-full"
+                className="min-h-[44px] w-full rounded-md hover:text-fg"
                 onClick={() => {
                   setMode(mode === "signup" ? "signin" : "signup");
                   setError(null);
@@ -240,7 +240,7 @@ function Login() {
           <p className="mt-8 text-sm text-muted">Sign-in is disabled.</p>
         )}
 
-        <Link to="/" className="mt-10 block text-sm text-muted">
+        <Link to="/" className="mt-6 inline-flex min-h-[44px] items-center rounded-md text-sm text-muted underline-offset-4 hover:text-fg hover:underline">
           {GUEST.continueGuest}
         </Link>
       </div>

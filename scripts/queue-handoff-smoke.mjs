@@ -47,7 +47,7 @@ try {
     await page.getByRole("tab", { name: "Bulk & playlists", exact: true }).click();
     for (let i = 0; i < 2; i++) {
       await page.getByRole("button", { name: /^Library/ }).click();
-      await page.getByRole("button", { name: "Lists", exact: true }).click();
+      await page.getByRole("tab", { name: "Lists", exact: true }).click();
       await page.getByRole("button", { name: "Queue to Bulk" }).click();
       await page.getByText("Fixture video000001", { exact: true }).first().waitFor();
       assert.equal(await remove.count(), 1);

@@ -85,6 +85,10 @@ export type TranscriptViewProps = {
   secondaryLanguage: string;
   handleSecondaryLanguageChange: (vssId: string) => void;
   loadingSecondary: boolean;
+  pendingTrackLabel: string | null;
+  cancelTrackLoad: () => void;
+  canExport: boolean;
+  onDraftChange?: (dirty: boolean) => void;
   seekTo: (t: number) => void;
   handleNleExport: (format: NLEExportFormat) => void;
   copyAiPrompt: (template: (typeof AI_PROMPT_TEMPLATES)[0]) => void;

@@ -1,10 +1,37 @@
 import { installTestDom } from "./test-dom.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { useKeyboardShortcuts } from "./use-keyboard-shortcuts.ts";
+import { claimPaletteShortcut, useKeyboardShortcuts } from "./use-keyboard-shortcuts.ts";
 
 test("useKeyboardShortcuts: hook is exported as a function", () => {
   assert.equal(typeof useKeyboardShortcuts, "function");
+});
+
+test("palette shortcut consumes repeats without toggling or stealing other chords", async () => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM();
+  try {
+    const key = (init: KeyboardEventInit) =>
+      new dom.window.KeyboardEvent("keydown", { key: "k", cancelable: true, ...init });
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+      const first = key(modifier);
+      assert.equal(claimPaletteShortcut(first), true);
+      assert.equal(first.defaultPrevented, true);
+      const held = key({ ...modifier, repeat: true });
+      assert.equal(claimPaletteShortcut(held), false);
+      assert.equal(held.defaultPrevented, true);
+      const claimed = key(modifier);
+      claimed.preventDefault();
+      assert.equal(claimPaletteShortcut(claimed), false);
+    }
+    for (const init of [{}, { shiftKey: true, ctrlKey: true }, { metaKey: true, isComposing: true }]) {
+      const other = key(init);
+      assert.equal(claimPaletteShortcut(other), false);
+      assert.equal(other.defaultPrevented, false);
+    }
+  } finally {
+    dom.window.close();
+  }
 });
 
 test("useKeyboardShortcuts: Escape already claimed by a popover does not fire onClear", async () => {
@@ -27,7 +54,17 @@ test("useKeyboardShortcuts: Escape already claimed by a popover does not fire on
     });
 
     const trigger = document.getElementById("trigger")!;
-    const escape = () => new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    const escape = (repeat = false) =>
+      new dom.window.KeyboardEvent("keydown", { key: "Escape", repeat, bubbles: true, cancelable: true });
+
+    const input = document.body.appendChild(document.createElement("input"));
+    input.focus();
+    input.dispatchEvent(escape(true));
+    assert.equal(document.activeElement, input);
+    input.dispatchEvent(escape());
+    assert.notEqual(document.activeElement, input);
+    document.body.dispatchEvent(escape(true));
+    assert.equal(cleared, 0);
 
     trigger.dispatchEvent(escape());
     assert.equal(cleared, 1);
@@ -36,6 +73,7 @@ test("useKeyboardShortcuts: Escape already claimed by a popover does not fire on
     document.addEventListener("keydown", claim);
     trigger.dispatchEvent(escape());
     document.removeEventListener("keydown", claim);
+    trigger.dispatchEvent(escape(true));
     assert.equal(cleared, 1);
 
     await React.act(async () => root.unmount());
@@ -44,7 +82,7 @@ test("useKeyboardShortcuts: Escape already claimed by a popover does not fire on
   }
 });
 
-test("useKeyboardShortcuts: Cmd+K is left to the command palette", async () => {
+test("useKeyboardShortcuts: slash focuses search outside the palette and Cmd+K stays with the palette", async () => {
   const { JSDOM } = await import("jsdom");
   const dom = new JSDOM("<!doctype html><button id=trigger></button>", { pretendToBeVisual: true });
   const restore = installTestDom(dom);
@@ -69,6 +107,14 @@ test("useKeyboardShortcuts: Cmd+K is left to the command palette", async () => {
 
     trigger.dispatchEvent(cmdK());
     assert.equal(focused, 0);
+    const slash = () => new dom.window.KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true });
+    const dialog = document.body.appendChild(document.createElement("div"));
+    dialog.setAttribute("role", "dialog");
+    assert.equal(trigger.dispatchEvent(slash()), true);
+    assert.equal(focused, 0);
+    dialog.remove();
+    assert.equal(trigger.dispatchEvent(slash()), false);
+    assert.equal(focused, 1);
 
     await React.act(async () => root.unmount());
   } finally {
@@ -148,7 +194,9 @@ test("save shortcut ignores text entry, panels, dialogs and key repeat", async (
     document.querySelector("[data-header-panel]")!.remove();
     assert.equal(calls, 0);
     assert.equal(chord("button"), false);
-    assert.equal(calls, 1);
+    document.body.insertAdjacentHTML("beforeend", '<input type="radio" checked>');
+    assert.equal(chord("input[type=radio]"), false);
+    assert.equal(calls, 2);
     await React.act(async () => root.unmount());
   } finally {
     restore();

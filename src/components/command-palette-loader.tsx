@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import type { CommandPaletteProps } from "@/components/command-palette";
+import { claimPaletteShortcut } from "@/lib/use-keyboard-shortcuts";
 
 const CommandPalette = lazy(() =>
   import("@/components/command-palette").then((module) => ({ default: module.CommandPalette })),
@@ -18,14 +19,14 @@ export function LazyCommandPalette(props: Props) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== "k" || (!event.metaKey && !event.ctrlKey)) return;
-      event.preventDefault();
+      if (!claimPaletteShortcut(event)) return;
       setMounted(true);
       setOpen((value) => !value);
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
+    // When open, claim Ctrl+K before cmdk handles it as an Up arrow.
+    document.addEventListener("keydown", onKey, open);
+    return () => document.removeEventListener("keydown", onKey, open);
+  }, [open]);
 
   if (!mounted) return null;
   return (

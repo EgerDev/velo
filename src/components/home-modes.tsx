@@ -23,7 +23,7 @@ export function HomeTools({ visible, owner, onStatus }: {
   if (!visible && !visited) return null;
   if (!visited) setVisited(true);
   return (
-    <div hidden={!visible} className="mt-8">
+    <div hidden={!visible} className="mt-4">
       <Suspense fallback={<Skeleton className="h-64 w-full rounded-2xl" />}>
         <ToolsPanel key={owner} owner={owner} active={visible} onStatus={onStatus} />
       </Suspense>
@@ -45,18 +45,16 @@ export function HomeModes(props: {
 }) {
   const open = (singleUrl: string) => props.onOpenVideo(singleUrl);
   return (
-    <Suspense fallback={<Skeleton className="mt-8 h-64 w-full rounded-2xl" />}>
-      {props.mode === "transcript" ? (
-        <div className="mt-8">
+    <div className="mt-4">
+      <Suspense fallback={<Skeleton className="h-64 w-full rounded-2xl" />}>
+        {props.mode === "transcript" ? (
           <TranscriptStudio
             initialUrl={props.url}
             signedIn={props.signedIn}
             preferredLang={props.preferredLang}
             onOpenInDownloader={open}
           />
-        </div>
-      ) : props.mode === "bulk" ? (
-        <div className="mt-8">
+        ) : props.mode === "bulk" ? (
           <BulkDownloader
             initialIds={props.batch?.ids}
             enqueueId={props.batch?.id}
@@ -66,12 +64,10 @@ export function HomeModes(props: {
             expectedOwnerId={props.expectedOwnerId}
             onSelectSingleVideo={open}
           />
-        </div>
-      ) : (
-        <div className="mt-8">
+        ) : (
           <WatchPanel onSelectVideo={open} onQueueIds={props.onQueueIds} />
-        </div>
-      )}
-    </Suspense>
+        )}
+      </Suspense>
+    </div>
   );
 }

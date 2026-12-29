@@ -80,7 +80,9 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
   const [selectedLanguage, setSelectedLanguage] = useState<string>("");
   const [secondaryLanguage, setSecondaryLanguage] = useState<string>("");
   const [secondaryCues, setSecondaryCues] = useState<TranscriptCue[]>([]);
-  const [loadingSecondary, setLoadingSecondary] = useState(false);
+  const [pendingTrack, setPendingTrack] = useState<{ kind: "primary" | "secondary"; label: string } | null>(null);
+  const loadingSecondary = pendingTrack?.kind === "secondary";
+  const loadingTranscript = pendingTrack?.kind === "primary";
   // YouTube auto-translate target ("" = original). Kept across track changes;
   // a track that can't be translated just shows its original text.
   const [translateTo, setTranslateTo] = useState<string>("");
@@ -92,7 +94,6 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
     secondary?: { cues: TranscriptCue[]; request: number };
   }[]>([]);
   const [deletedCueIds, setDeletedCueIds] = useState<Set<number>>(new Set());
-  const [loadingTranscript, setLoadingTranscript] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchRegex, setSearchRegex] = useState(false);
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
@@ -143,23 +144,42 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
 
   const bootedRef = useRef(false);
   const metadata = useRef<AbortController | null>(null);
-  const primary = useRef<AbortController | null>(null);
-  const secondary = useRef<AbortController | null>(null);
+  // Only the latest track selection may commit. The displayed tracks and
+  // their edit history stay intact until their replacement has arrived.
+  const trackRequest = useRef<AbortController | null>(null);
   const secondaryReqRef = useRef(0);
+  const draftDirty = useRef(false);
+  const onDraftChange = useCallback((dirty: boolean) => { draftDirty.current = dirty; }, []);
+  const edits = useRef({ primary: false, secondary: false });
+
+  // Read the latest edits at commit time, including changes made while fetching.
+  useLayoutEffect(() => {
+    edits.current = {
+      primary: undoStack.length > 0 || deletedCueIds.size > 0 || (baseCues !== originalCues && baseCues.length > 0),
+      secondary: secondaryCues.length > 0 && undoStack.some((entry) => entry.secondary?.request === secondaryReqRef.current),
+    };
+  }, [undoStack, deletedCueIds, baseCues, originalCues, secondaryCues]);
+
+  function confirmReplacement(secondaryOnly = false) {
+    if (!draftDirty.current && !(secondaryOnly ? edits.current.secondary : edits.current.primary)) return true;
+    return window.confirm(secondaryOnly
+      ? "Changing the second track will discard its edits and any unfinished cue draft. Continue?"
+      : "Replace this transcript? Your edits, exclusions and any unfinished cue draft will be lost.");
+  }
 
   useLayoutEffect(() => () => {
     bootedRef.current = false;
     metadata.current?.abort();
-    primary.current?.abort();
-    secondary.current?.abort();
+    trackRequest.current?.abort();
   }, []);
 
-  function resetPendingTracks() {
-    primary.current?.abort();
-    secondary.current?.abort();
+  function cancelTrackLoad() {
+    trackRequest.current?.abort();
+    setPendingTrack(null);
+  }
+
+  function resetTracks() {
     ++secondaryReqRef.current;
-    setLoadingSecondary(false);
-    setLoadingTranscript(false);
     setSecondaryLanguage("");
     setSecondaryCues([]);
     setTranslatedTo(null);
@@ -177,19 +197,21 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
 
   async function loadVideoTranscript(targetUrl: string, initialLanguage?: string | null) {
     const cleanUrl = targetUrl.trim();
-    if (!cleanUrl) return;
+    if (!cleanUrl || !confirmReplacement()) return;
 
     const request = beginRequest(metadata);
+    cancelTrackLoad();
     setVideo(null);
     setPlayingTime(null);
     setSelectedLanguage("");
     clearCues();
     setError(null);
     setLoading(true);
-    resetPendingTracks();
+    resetTracks();
     try {
       const resolved = await resolveVideo({ signal: request.signal, data: withMetadataCookies(signedIn, { url: cleanUrl }) });
       if (!request.current()) return;
+      setLoading(false);
       setVideo({ ...resolved, source: "youtube" });
 
       const wantedLang = initialLanguage && parseVideoId(cleanUrl) === resolved.id ? initialLanguage : null;
@@ -202,7 +224,7 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
       }
 
       setSelectedLanguage(defaultTrack.vssId);
-      await loadCaptionContent(resolved, defaultTrack.vssId, translateTo);
+      await loadCaptionContent(resolved, defaultTrack.vssId, translateTo, true);
     } catch (err) {
       if (!request.current()) return;
       setError(err instanceof Error ? err.message : "Failed to load video transcripts.");
@@ -234,32 +256,43 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
     }
   }, []);
 
-  async function loadCaptionContent(target: ResolvedVideo, vssId: string, tlang: string) {
-    resetPendingTracks();
-    clearCues();
-    const request = beginRequest(primary);
+  async function loadCaptionContent(target: ResolvedVideo, vssId: string, tlang: string, initial = false) {
+    const track = target.captions.find((c) => c.vssId === vssId);
+    if (!track) return;
+    const request = beginRequest(trackRequest);
+    const wantTlang = tlang && track.translatable ? tlang : undefined;
+    const label = target.translationLanguages?.find((lang) => lang.code === wantTlang)?.name ?? track.languageName;
+    setPendingTrack({ kind: "primary", label });
     setError(null);
-    setLoadingTranscript(true);
     try {
-      const track = target.captions.find((c) => c.vssId === vssId);
-      const wantTlang = tlang && track?.translatable ? tlang : undefined;
       const fetchCues = (translate: string | undefined) =>
         fetchTranscript({
           signal: request.signal,
-          data: withMetadataCookies(signedIn, { id: target.id, vssId, languageCode: track?.languageCode, tlang: translate }),
+          data: withMetadataCookies(signedIn, { id: target.id, vssId, languageCode: track.languageCode, tlang: translate }),
         });
       let res: Awaited<ReturnType<typeof fetchTranscript>>;
       try {
         res = await fetchCues(wantTlang);
       } catch (err) {
         if (!request.current()) return;
-        if (!wantTlang) throw err;
+        // Only fall back when there is no working track to preserve.
+        if (!wantTlang || (!initial && baseCues.length)) throw err;
         res = await fetchCues(undefined);
         if (request.current()) {
           toast.warning("YouTube refused the translation right now — showing the original text.");
         }
       }
       if (!request.current()) return;
+      if (!initial && baseCues.length && !res.cues.length) {
+        setError("The requested track has no captions.");
+        return;
+      }
+      if (!initial && !confirmReplacement()) return;
+
+      resetTracks();
+      clearCues();
+      setSelectedLanguage(vssId);
+      setTranslateTo(res.translatedTo?.code ?? "");
       setOriginalCues(res.cues);
       setBaseCues(res.cues);
       setTranslatedTo(res.translatedTo);
@@ -267,49 +300,54 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
       if (!request.current()) return;
       setError(err instanceof Error ? err.message : "Could not fetch transcript text.");
     } finally {
-      if (request.current()) {
-        setLoadingTranscript(false);
-      }
+      if (request.current()) setPendingTrack(null);
     }
   }
 
   async function handleSecondaryLanguageChange(vssId: string) {
-    const request = beginRequest(secondary);
-    ++secondaryReqRef.current;
-    setSecondaryCues([]);
-    setLoadingSecondary(false);
-    setSecondaryLanguage(vssId);
-    if (!vssId || !video) return;
+    if (!video || !baseCues.length || vssId === selectedLanguage) return;
+    if (vssId === secondaryLanguage) {
+      cancelTrackLoad();
+      return;
+    }
     const track = video.captions.find((c) => c.vssId === vssId);
-    if (!track) return;
-    setLoadingSecondary(true);
+    if (vssId && !track) return;
+    const request = beginRequest(trackRequest);
+    setError(null);
     try {
-      const res = await fetchTranscript({
-        signal: request.signal,
-        data: withMetadataCookies(signedIn, { id: video.id, vssId, languageCode: track.languageCode }),
-      });
-      if (!request.current()) return;
-      setSecondaryCues(res.cues);
-      toast.success(`Merged bilingual track: ${track.languageName}`);
+      let next: TranscriptCue[] = [];
+      if (track) {
+        setPendingTrack({ kind: "secondary", label: track.languageName });
+        const res = await fetchTranscript({
+          signal: request.signal,
+          data: withMetadataCookies(signedIn, { id: video.id, vssId, languageCode: track.languageCode }),
+        });
+        if (!request.current()) return;
+        if (!res.cues.length) {
+          setError("The second track has no captions.");
+          return;
+        }
+        next = res.cues;
+      }
+      if (!confirmReplacement(true)) return;
+      ++secondaryReqRef.current;
+      setSecondaryLanguage(vssId);
+      setSecondaryCues(next);
+      if (track) toast.success(`Merged bilingual track: ${track.languageName}`);
     } catch {
-      if (!request.current()) return;
-      toast.error("Couldn’t load the secondary caption track.");
-      setSecondaryLanguage("");
-      setSecondaryCues([]);
+      if (request.current()) setError("Couldn’t load the second caption track.");
     } finally {
-      if (request.current()) setLoadingSecondary(false);
+      if (request.current()) setPendingTrack(null);
     }
   }
 
   function handleLanguageChange(vssId: string) {
     if (!video || (vssId === selectedLanguage && baseCues.length > 0)) return;
-    setSelectedLanguage(vssId);
     void loadCaptionContent(video, vssId, translateTo);
   }
 
   function handleTranslateChange(code: string) {
     if (!video || code === translateTo) return;
-    setTranslateTo(code);
     void loadCaptionContent(video, selectedLanguage, code);
   }
 
@@ -439,8 +477,11 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
       toast.error("Could not parse cues from that subtitle file (.srt, .vtt, .sbv, .lrc).");
       return;
     }
+    if (!confirmReplacement()) return;
     metadata.current?.abort();
-    resetPendingTracks();
+    cancelTrackLoad();
+    resetTracks();
+    setTranslateTo("");
     setLoading(false);
     const cleanName = filename.replace(/\.[^.]+$/, "") || "Local Subtitle";
     if (!video || video.source === "local") {
@@ -503,7 +544,8 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
     toast.info("Undid last transcript edit.");
   }
 
-  const canExport = !loading && !loadingTranscript && !loadingSecondary && !error && activeCues.length > 0;
+  // A failed language change leaves the committed source and cues paired.
+  const canExport = !loading && !pendingTrack && activeCues.length > 0;
 
   async function copyFormattedTranscript(format: "plain" | "timestamped" | "srt" | "vtt" | "json") {
     if (!canExport) return;
@@ -639,6 +681,10 @@ export function TranscriptStudio({ initialUrl = "", signedIn = false, preferredL
       secondaryLanguage={secondaryLanguage}
       handleSecondaryLanguageChange={handleSecondaryLanguageChange}
       loadingSecondary={loadingSecondary}
+      pendingTrackLabel={pendingTrack?.label ?? null}
+      cancelTrackLoad={cancelTrackLoad}
+      onDraftChange={onDraftChange}
+      canExport={canExport}
       seekTo={seekTo}
       handleNleExport={handleNleExport}
       copyAiPrompt={copyAiPrompt}

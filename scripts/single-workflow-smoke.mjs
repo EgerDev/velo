@@ -99,6 +99,23 @@ try {
       const request = route.request();
       const url = new URL(request.url());
       const body = request.postData() || "";
+      if (url.origin === "https://www.youtube-nocookie.com") {
+        return route.fulfill({
+          contentType: "text/html",
+          body: `<script>
+            window.commands = [];
+            window.addEventListener("message", (event) => {
+              const message = JSON.parse(event.data);
+              if (message.event === "listening") {
+                parent.postMessage(JSON.stringify({
+                  event: "infoDelivery", info: { currentTime: 143, playbackRate: 1.5 }
+                }), event.origin);
+              }
+              if (message.event === "command") window.commands.push(message);
+            });
+          </script>`,
+        });
+      }
       if (url.origin !== origin) return route.fulfill({ body: "", contentType: "text/javascript" });
       if (url.pathname.startsWith("/_serverFn/")) {
         const id = body.match(/a{11}|b{11}|c{11}/)?.[0];
@@ -201,7 +218,7 @@ try {
       mimeType: "text/plain",
       buffer: Buffer.from("1\n00:00:00,000 --> 00:00:02,000\nLocal cue\n"),
     });
-    const search = page.getByPlaceholder("Search words in transcript...");
+    const search = page.getByRole("textbox", { name: "Search transcript" });
     await search.fill("cue");
     await search.press("Control+Enter");
     await search.blur();
@@ -224,7 +241,7 @@ try {
     for (const mode of ["Single video", "Bulk & playlists", "Transcript", "Channels"]) {
       await page.getByRole("tab", { name: mode, exact: true }).click();
       await page.getByRole("button", { name: /^Library/ }).click();
-      await page.getByRole("button", { name: "Notes (1)" }).click();
+      await page.getByRole("tab", { name: "Notes (1)" }).click();
       const pending = page.waitForResponse((response) =>
         response.url().includes("/_serverFn/") && response.request().postData()?.includes("t=83"),
       );
@@ -260,6 +277,16 @@ try {
     }
     await page.getByRole("button", { name: "Play preview", exact: true }).click();
     assert.match(await page.locator("iframe[title^=Preview]").getAttribute("src"), /&start=83$/);
+    // A minute of playback has elapsed since the initial bookmark.
+    await page.getByRole("button", { name: "+10s", exact: true }).click();
+    await page.getByRole("button", { name: "-10s", exact: true }).click();
+    const player = page.frame({ url: /youtube-nocookie\.com\/embed/ });
+    await player.waitForFunction(() => window.commands.length === 2);
+    assert.deepEqual(await player.evaluate(() => window.commands.map(({ func, args }) => [func, ...args])), [
+      ["seekTo", 153, true],
+      ["seekTo", 143, true],
+    ]);
+    assert.equal(await page.getByRole("button", { name: "1.5×", exact: true }).getAttribute("aria-pressed"), "true");
     await enter(second);
     await heading(second).waitFor();
     await page.getByRole("button", { name: /Precision Time-Range Trimmer/ }).click();
@@ -320,7 +347,24 @@ try {
         await page.getByRole("link", { name: "Sign in", exact: true }).click();
         await page.waitForURL("**/login");
       } else {
-        await page.getByRole("button", { name: "Cancel download" }).click();
+        const cancel = page.getByRole("button", { name: "Cancel download" });
+        await cancel.waitFor();
+        await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" }));
+        await library.click();
+        await page.locator("[data-header-panel]").waitFor();
+        assert.ok(await cancel.evaluate((button) => {
+          const header = document.querySelector("header");
+          const panel = document.querySelector("[data-header-panel]");
+          const rect = button.getBoundingClientRect();
+          const x = rect.left + rect.width / 2;
+          const y = rect.top + rect.height / 2;
+          const bounds = panel.getBoundingClientRect();
+          const overlaps = x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom;
+          return rect.top >= header.getBoundingClientRect().bottom && rect.bottom <= innerHeight &&
+            (!overlaps || panel.contains(document.elementFromPoint(x, y)));
+        }));
+        await page.keyboard.press("Escape");
+        await cancel.click();
         await page.getByText("Save cancelled", { exact: true }).waitFor();
       }
       await page.waitForFunction((n) => window.abortedSaves === n + 1, before);

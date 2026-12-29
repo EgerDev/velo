@@ -1,6 +1,7 @@
 // Relative, not aliased: this module is covered by `node --test`, which has no
 // bundler to resolve `@/`.
 import { analyzeCookieFormat } from "./cookies.ts";
+import { GUEST } from "./guest-copy.ts";
 
 /**
  * The at-a-glance state of the saved YouTube session, for the header chip.
@@ -39,7 +40,7 @@ export function describeSessionStatus(raw: string, now = Date.now()): SessionSta
     return {
       level: "none",
       label: "No session",
-      detail: "No YouTube cookies saved. Full HD and members-only videos need one.",
+      detail: GUEST.noSession,
       count: 0,
     };
   }

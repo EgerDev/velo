@@ -1,5 +1,5 @@
 import { copyWithNotice } from "@/lib/clipboard";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Activity, Copy, Gauge, Link2, RotateCcw, SlidersHorizontal, Volume2 } from "lucide-react";
 import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import {
 import { playCompletionChime, runQuickBandwidthSelfTest } from "@/lib/completion-feedback";
 import { extractYoutubeLinksFromProse } from "@/lib/bulk-tools";
 import {
+  DEFAULT_PREFERENCES,
   usePreferencesStore,
   type AccentPalette,
   type CodecPreference,
@@ -51,11 +52,11 @@ const DENSITIES: { id: DensityPreference; label: string }[] = [
 ];
 
 const ACCENTS: { id: AccentPalette; label: string; swatch: string }[] = [
-  { id: "amber", label: "Amber", swatch: "#e0a43c" },
-  { id: "crimson", label: "Crimson", swatch: "#f05a5a" },
-  { id: "emerald", label: "Emerald", swatch: "#38c98a" },
-  { id: "cobalt", label: "Cobalt", swatch: "#5ba4ff" },
-  { id: "violet", label: "Violet", swatch: "#b78cff" },
+  { id: "amber", label: "Amber", swatch: "var(--palette-amber)" },
+  { id: "crimson", label: "Crimson", swatch: "var(--palette-crimson)" },
+  { id: "emerald", label: "Emerald", swatch: "var(--palette-emerald)" },
+  { id: "cobalt", label: "Cobalt", swatch: "var(--palette-cobalt)" },
+  { id: "violet", label: "Violet", swatch: "var(--palette-violet)" },
 ];
 
 const FONT_SCALES: { id: FontScale; label: string }[] = [
@@ -66,13 +67,71 @@ const FONT_SCALES: { id: FontScale; label: string }[] = [
 
 const SPEEDS = [10, 25, 50, 100, 250, 500];
 
+const fieldLabel = "mb-1.5 block font-mono text-xs uppercase tracking-wider text-muted";
+
+function PreferenceChoices<T extends string | number>({
+  label,
+  options,
+  value,
+  onChange,
+  layout = "grid grid-cols-2 @[16rem]:grid-cols-3",
+}: {
+  label: string;
+  options: { id: T; label: string; swatch?: string }[];
+  value: T;
+  onChange: (id: T) => void;
+  layout?: string;
+}) {
+  const name = useId();
+
+  return (
+    <fieldset className="min-w-0">
+      <legend className={fieldLabel}>{label}</legend>
+      <div className={cn("gap-1.5", layout)}>
+        {options.map((option) => (
+          <label
+            key={option.id}
+            className={cn(
+              "flex min-h-[44px] grow cursor-pointer touch-manipulation items-center justify-center gap-1.5 rounded-md border px-1 py-1 text-sm transition-colors select-none",
+              value === option.id
+                ? "border-accent bg-accent/15 text-fg"
+                : "border-border bg-elevated/50 text-muted hover:text-fg",
+            )}
+          >
+            <input
+              type="radio"
+              name={name}
+              value={option.id}
+              checked={value === option.id}
+              onChange={() => onChange(option.id)}
+              className="size-4 shrink-0 cursor-pointer"
+            />
+            {option.swatch && (
+              <span
+                aria-hidden="true"
+                className="size-3 shrink-0 rounded-full"
+                style={{ backgroundColor: option.swatch }}
+              />
+            )}
+            {option.label}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
 export function PreferencesPanel() {
   const prefs = usePreferencesStore();
+  const captionLanguageId = useId();
   const [showDiag, setShowDiag] = useState(false);
   const [diag, setDiag] = useState<ClientDiagnostics | null>(null);
   const [testingSpeed, setTestingSpeed] = useState(false);
+  // Keep a measured value available even after switching to a preset.
+  const [measuredSpeed, setMeasuredSpeed] = useState(prefs.bandwidthMbps);
   const [showSandbox, setShowSandbox] = useState(false);
   const [sandboxRaw, setSandboxRaw] = useState("");
+  const speeds = [...new Set([...SPEEDS, measuredSpeed, prefs.bandwidthMbps])].sort((a, b) => a - b);
 
   useEffect(() => {
     if (!showDiag || diag) return;
@@ -93,15 +152,15 @@ export function PreferencesPanel() {
     : [];
 
   return (
-    <div className="space-y-4 text-xs">
+    <div className={cn("@container text-sm", prefs.density === "compact" ? "space-y-3" : "space-y-4")}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <SlidersHorizontal className="size-4 text-accent" />
+          <SlidersHorizontal className="size-4 shrink-0 text-accent" />
           <div>
             <h2 className="font-display text-lg tracking-[var(--tracking-tight)] text-fg leading-none">
               Smart defaults
             </h2>
-            <p className="mt-1 text-[11px] text-muted">
+            <p className="mt-1 text-xs text-muted">
               Applied automatically whenever you resolve a link.
             </p>
           </div>
@@ -110,68 +169,42 @@ export function PreferencesPanel() {
           type="button"
           variant="ghost"
           size="sm"
-          className="h-7 px-2 text-[11px] text-subtle hover:text-fg"
-          onClick={() => prefs.reset()}
+          className="min-h-[44px] px-2 text-sm text-muted hover:text-fg"
+          onClick={() => {
+            prefs.reset();
+            setMeasuredSpeed(DEFAULT_PREFERENCES.bandwidthMbps);
+          }}
         >
           <RotateCcw className="size-3 mr-1" />
           Reset
         </Button>
       </div>
 
-      <div>
-        <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-subtle">
-          Default quality ceiling
-        </p>
-        <div className="grid grid-cols-3 gap-1.5">
-          {QUALITIES.map((q) => (
-            <button
-              key={q.id}
-              type="button"
-              onClick={() => prefs.update({ preferredMaxQuality: q.id })}
-              className={cn(
-                "rounded-lg border px-2 py-1.5 font-mono text-[11px] transition-colors cursor-pointer",
-                prefs.preferredMaxQuality === q.id
-                  ? "border-accent/50 bg-accent/15 text-accent font-semibold"
-                  : "border-border bg-elevated/50 text-muted hover:text-fg",
-              )}
-            >
-              {q.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <PreferenceChoices
+        label="Default quality ceiling"
+        options={QUALITIES}
+        value={prefs.preferredMaxQuality}
+        onChange={(preferredMaxQuality) => prefs.update({ preferredMaxQuality })}
+      />
+
+      <PreferenceChoices
+        label="Preferred video codec"
+        options={CODECS}
+        value={prefs.preferredCodec}
+        onChange={(preferredCodec) => prefs.update({ preferredCodec })}
+        layout="grid grid-cols-2 @[20rem]:grid-cols-4"
+      />
 
       <div>
-        <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-subtle">
-          Preferred video codec
-        </p>
-        <div className="grid grid-cols-4 gap-1.5">
-          {CODECS.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              onClick={() => prefs.update({ preferredCodec: c.id })}
-              className={cn(
-                "rounded-lg border px-2 py-1.5 font-mono text-[11px] transition-colors cursor-pointer",
-                prefs.preferredCodec === c.id
-                  ? "border-accent/50 bg-accent/15 text-accent font-semibold"
-                  : "border-border bg-elevated/50 text-muted hover:text-fg",
-              )}
-            >
-              {c.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <label className="block">
-        <span className="mb-1.5 block font-mono text-[10px] uppercase tracking-wider text-subtle">
+        <label className={fieldLabel} htmlFor={captionLanguageId}>
           Preferred caption language
-        </span>
+        </label>
         <select
+          id={captionLanguageId}
+          aria-describedby={`${captionLanguageId}-hint`}
           value={prefs.preferredCaptionLang || "en"}
           onChange={(event) => prefs.update({ preferredCaptionLang: event.target.value })}
-          className="w-full rounded-lg border border-border bg-elevated px-2 py-1.5 text-xs text-fg"
+          className="min-h-[44px] w-full rounded-lg border border-border bg-elevated px-2 py-1.5 text-sm text-fg"
         >
           {prefs.preferredCaptionLang && !YOUTUBE_TRANSLATE_LANGUAGES.some(lang => lang.code === prefs.preferredCaptionLang) && (
             <option value={prefs.preferredCaptionLang}>{prefs.preferredCaptionLang}</option>
@@ -180,154 +213,73 @@ export function PreferencesPanel() {
             <option key={lang.code} value={lang.code}>{lang.name}</option>
           ))}
         </select>
-        <span className="mt-1 block text-[11px] text-muted">
+        <p id={`${captionLanguageId}-hint`} className="mt-1 text-xs text-muted">
           Transcript Studio uses this track when available. A language in the link takes priority.
-        </span>
-      </label>
-
-      <div className="grid grid-cols-2 gap-2.5">
-        <div>
-          <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-subtle">
-            Theme
-          </p>
-          <div className="grid grid-cols-3 gap-1">
-            {THEMES.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => prefs.update({ theme: t.id })}
-                className={cn(
-                  "rounded-md border px-1.5 py-1 text-[11px] transition-colors cursor-pointer",
-                  prefs.theme === t.id
-                    ? "border-accent/50 bg-accent/15 text-accent font-medium"
-                    : "border-border bg-elevated/50 text-muted hover:text-fg",
-                )}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div>
-          <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-subtle">
-            Density
-          </p>
-          <div className="grid grid-cols-2 gap-1">
-            {DENSITIES.map((d) => (
-              <button
-                key={d.id}
-                type="button"
-                onClick={() => prefs.update({ density: d.id })}
-                className={cn(
-                  "rounded-md border px-1.5 py-1 text-[11px] transition-colors cursor-pointer",
-                  prefs.density === d.id
-                    ? "border-accent/50 bg-accent/15 text-accent font-medium"
-                    : "border-border bg-elevated/50 text-muted hover:text-fg",
-                )}
-              >
-                {d.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        </p>
       </div>
 
-      {/* Accent Palette & Font Scale */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <div>
-          <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-subtle">
-            Accent palette
-          </p>
-          <div className="flex items-center gap-1.5">
-            {ACCENTS.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                onClick={() => prefs.update({ accentPalette: a.id })}
-                aria-label={`Accent color ${a.label}`}
-                title={a.label}
-                className={cn(
-                  "size-6 rounded-full border-2 transition-transform cursor-pointer",
-                  prefs.accentPalette === a.id
-                    ? "border-fg scale-110"
-                    : "border-transparent opacity-80 hover:opacity-100",
-                )}
-                style={{ backgroundColor: a.swatch }}
-              />
-            ))}
-          </div>
-        </div>
-        <div>
-          <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-subtle">
-            Text scale
-          </p>
-          <div className="grid grid-cols-3 gap-1">
-            {FONT_SCALES.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => prefs.update({ fontScale: s.id })}
-                className={cn(
-                  "rounded-md border px-1.5 py-1 font-mono text-[10px] transition-colors cursor-pointer",
-                  prefs.fontScale === s.id
-                    ? "border-accent/50 bg-accent/15 text-accent font-semibold"
-                    : "border-border bg-elevated/50 text-muted hover:text-fg",
-                )}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+      <PreferenceChoices
+        label="Theme"
+        options={THEMES}
+        value={prefs.theme}
+        onChange={(theme) => prefs.update({ theme })}
+      />
+
+      <PreferenceChoices
+        label="Density"
+        options={DENSITIES}
+        value={prefs.density}
+        onChange={(density) => prefs.update({ density })}
+        layout="flex flex-wrap"
+      />
+
+      <PreferenceChoices
+        label="Accent palette"
+        options={ACCENTS}
+        value={prefs.accentPalette}
+        onChange={(accentPalette) => prefs.update({ accentPalette })}
+        layout="flex flex-wrap [&>label]:basis-28"
+      />
+
+      <PreferenceChoices
+        label="Text scale"
+        options={FONT_SCALES}
+        value={prefs.fontScale}
+        onChange={(fontScale) => prefs.update({ fontScale })}
+      />
 
       <div>
-        <div className="mb-1.5 flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wider text-subtle">
-          <span>ETA speed reference</span>
-          <div className="flex items-center gap-2">
-            <span className="text-fg">{prefs.bandwidthMbps} Mbps</span>
-            <button
-              type="button"
-              disabled={testingSpeed}
-              onClick={async () => {
-                setTestingSpeed(true);
-                try {
-                  const res = await runQuickBandwidthSelfTest();
-                  prefs.update({ bandwidthMbps: res.mbps });
-                  toast.success(`Measured ~${res.mbps} Mbps (${res.source}).`);
-                } finally {
-                  setTestingSpeed(false);
-                }
-              }}
-              className="inline-flex items-center gap-1 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] normal-case text-accent hover:bg-accent/20 cursor-pointer disabled:opacity-50"
-            >
-              <Gauge className="size-2.5" />
-              {testingSpeed ? "Testing…" : "Test speed"}
-            </button>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-1">
-          {SPEEDS.map((mbps) => (
-            <button
-              key={mbps}
-              type="button"
-              onClick={() => prefs.update({ bandwidthMbps: mbps })}
-              className={cn(
-                "rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors cursor-pointer",
-                prefs.bandwidthMbps === mbps
-                  ? "border-accent/50 bg-accent/15 text-accent font-semibold"
-                  : "border-border bg-elevated/50 text-muted hover:text-fg",
-              )}
-            >
-              {mbps}M
-            </button>
-          ))}
-        </div>
+        <PreferenceChoices
+          label="ETA speed reference"
+          options={speeds.map((id) => ({ id, label: `${id} Mbps` }))}
+          value={prefs.bandwidthMbps}
+          onChange={(bandwidthMbps) => prefs.update({ bandwidthMbps })}
+          layout="flex flex-wrap [&>label]:basis-28"
+        />
+        <button
+          type="button"
+          aria-disabled={testingSpeed}
+          onClick={async () => {
+            if (testingSpeed) return;
+            setTestingSpeed(true);
+            try {
+              const res = await runQuickBandwidthSelfTest();
+              prefs.update({ bandwidthMbps: res.mbps });
+              setMeasuredSpeed(res.mbps);
+              toast.success(`Measured ~${res.mbps} Mbps (${res.source}).`);
+            } finally {
+              setTestingSpeed(false);
+            }
+          }}
+          className="mt-1.5 inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-accent/40 bg-accent/10 px-3 text-fg hover:bg-accent/20 aria-disabled:opacity-50"
+        >
+          <Gauge className="size-4" />
+          {testingSpeed ? "Testing…" : "Test speed"}
+        </button>
       </div>
 
-      <div className="space-y-1.5 border-t border-border/60 pt-3">
-        <p className="font-mono text-[10px] uppercase tracking-wider text-subtle">
+      <div className="border-t border-border/60 pt-3">
+        <p className={fieldLabel}>
           Workflow automation
         </p>
         {(
@@ -342,34 +294,28 @@ export function PreferencesPanel() {
             ["reducedMotion", "Reduced motion (disable transitions & animations)"],
           ] as const
         ).map(([key, label]) => (
-          <label
-            key={key}
-            className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1 text-fg hover:bg-elevated/50 cursor-pointer"
-          >
-            <span className="flex items-center gap-2">
+          <div key={key} className="flex items-center gap-2">
+            <label className="flex min-h-[44px] flex-1 cursor-pointer touch-manipulation items-center gap-2 rounded-md px-1.5 py-1 text-fg hover:bg-elevated/50">
               <input
                 type="checkbox"
                 checked={prefs[key]}
                 onChange={(e) => prefs.update({ [key]: e.target.checked })}
-                className="size-3.5 rounded border-border accent-[var(--accent)]"
+                className="size-4 shrink-0 cursor-pointer rounded border-border"
               />
-              <span className="text-[11px]">{label}</span>
-            </span>
+              {label}
+            </label>
             {key === "completionSound" ? (
               <button
                 type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  playCompletionChime("success");
-                }}
+                onClick={() => playCompletionChime("success")}
                 aria-label="Preview completion chime"
-                className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[9px] text-muted hover:text-fg cursor-pointer"
+                className="inline-flex min-h-[44px] items-center gap-1 rounded border border-border bg-surface px-2 text-muted hover:text-fg"
               >
-                <Volume2 className="inline size-2.5 mr-0.5" />
+                <Volume2 className="size-4" />
                 Test
               </button>
             ) : null}
-          </label>
+          </div>
         ))}
       </div>
 
@@ -377,8 +323,9 @@ export function PreferencesPanel() {
       <div className="border-t border-border/60 pt-3 space-y-2">
         <button
           type="button"
+          aria-expanded={showSandbox}
           onClick={() => setShowSandbox((v) => !v)}
-          className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-subtle hover:text-fg cursor-pointer"
+          className="inline-flex min-h-[44px] items-center gap-1.5 font-mono text-xs uppercase tracking-wider text-muted hover:text-fg"
         >
           <Link2 className="size-3 text-accent" />
           URL Cleaner & Batch Parser {showSandbox ? "▾" : "▸"}
@@ -391,19 +338,19 @@ export function PreferencesPanel() {
               onChange={(e) => setSandboxRaw(e.target.value)}
               placeholder="Paste messy YouTube links, Shorts, emails, or Markdown… Tracking params (?si=, ?pp=, ?feature=) are stripped automatically."
               aria-label="URL cleaner sandbox input"
-              className="w-full rounded border border-border bg-surface p-2 font-mono text-[11px] text-fg focus:outline-none focus:ring-1 focus:ring-accent"
+              className="w-full rounded border border-border bg-surface p-2 font-mono text-sm text-fg focus:ring-1 focus:ring-accent"
             />
             {cleanedSandboxLinks.length > 0 ? (
               <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-muted">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted">
                   <span className="font-mono">{cleanedSandboxLinks.length} clean link(s)</span>
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
                         void copyWithNotice(cleanedSandboxLinks.map((l) => l.cleanWatch).join("\n"), "Copied clean watch URLs.");
                       }}
-                      className="text-accent hover:underline cursor-pointer"
+                      className="min-h-[44px] text-sm text-accent hover:underline"
                     >
                       Copy watch URLs
                     </button>
@@ -412,15 +359,15 @@ export function PreferencesPanel() {
                       onClick={() => {
                         void copyWithNotice(cleanedSandboxLinks.map((l) => l.shortUrl).join("\n"), "Copied short youtu.be URLs.");
                       }}
-                      className="text-accent hover:underline cursor-pointer"
+                      className="min-h-[44px] text-sm text-accent hover:underline"
                     >
                       Copy youtu.be
                     </button>
                   </div>
                 </div>
-                <div className="max-h-28 overflow-y-auto rounded bg-surface/80 p-1.5 font-mono text-[10px] text-fg space-y-0.5">
+                <div className="max-h-28 overflow-y-auto rounded bg-surface/80 p-1.5 font-mono text-xs text-fg space-y-0.5">
                   {cleanedSandboxLinks.map((l, idx) => (
-                    <div key={`${l.cleanWatch}-${idx}`} className="truncate">{l.cleanWatch}</div>
+                    <div key={`${l.cleanWatch}-${idx}`} className="wrap-anywhere">{l.cleanWatch}</div>
                   ))}
                 </div>
               </div>
@@ -431,11 +378,12 @@ export function PreferencesPanel() {
 
       {/* Client Capability Diagnostics & Sanitized Report */}
       <div className="border-t border-border/60 pt-3 space-y-2">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
+            aria-expanded={showDiag}
             onClick={() => setShowDiag((v) => !v)}
-            className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-subtle hover:text-fg cursor-pointer"
+            className="inline-flex min-h-[44px] items-center gap-1.5 font-mono text-xs uppercase tracking-wider text-muted hover:text-fg"
           >
             <Activity className="size-3 text-accent" />
             Browser diagnostics {showDiag ? "▾" : "▸"}
@@ -446,7 +394,7 @@ export function PreferencesPanel() {
               onClick={() => {
                 void copyWithNotice(formatSanitizedDiagnosticsReport(diag), "Copied sanitized diagnostics JSON (no cookies/URLs).");
               }}
-              className="inline-flex items-center gap-1 text-[10px] text-accent hover:underline cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-1 text-sm text-accent hover:underline"
             >
               <Copy className="size-2.5" />
               Copy report
@@ -454,7 +402,7 @@ export function PreferencesPanel() {
           ) : null}
         </div>
         {showDiag && diag ? (
-          <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-elevated/40 p-2 font-mono text-[10px]">
+          <div className="grid gap-1 rounded-lg border border-border bg-elevated/40 p-2 font-mono text-xs @[23rem]:grid-cols-2">
             {(
               [
                 ["WebAssembly", diag.webAssembly],
@@ -468,12 +416,12 @@ export function PreferencesPanel() {
               ] as const
             ).map(([label, ok]) => (
               <div key={label} className="flex items-center justify-between gap-1 px-1">
-                <span className="text-muted truncate">{label}</span>
-                <span className={ok ? "text-ok" : "text-subtle"}>{ok ? "OK" : "No"}</span>
+                <span className="wrap-anywhere text-muted">{label}</span>
+                <span className={ok ? "text-success" : "text-subtle"}>{ok ? "OK" : "No"}</span>
               </div>
             ))}
             {diag.storageQuotaMb != null ? (
-              <div className="col-span-2 border-t border-border/50 pt-1 mt-0.5 px-1 text-subtle">
+              <div className="col-span-full border-t border-border/50 pt-1 mt-0.5 px-1 text-subtle">
                 Storage: {diag.storageUsageMb ?? 0} MB / {diag.storageQuotaMb} MB · Cores: {diag.hardwareConcurrency ?? "?"}
               </div>
             ) : null}

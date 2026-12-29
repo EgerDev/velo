@@ -44,9 +44,10 @@ function Home() {
       <HomeWorkspace key={owner} owner={owner} signedIn={Boolean(user)}
         isPending={isPending || hydratedOwner !== owner} opened={opened}
         revealSession={() => setSessionReveal((n) => n + 1)} />
-      <div id="session" className="mx-auto max-w-3xl scroll-mt-24 px-4 pb-20 sm:px-6">
+      <section id="session" aria-label="YouTube session" tabIndex={-1}
+        className="mx-auto max-w-3xl scroll-mt-3 px-4 pb-20 sm:px-6">
         <LazyCookieImport revealSignal={sessionReveal} />
-      </div>
+      </section>
     </div>
   );
 }
@@ -400,7 +401,11 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
 
   const reviewSession = () => {
     revealSession();
-    document.getElementById("session")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const session = document.getElementById("session");
+    const reducedMotion = document.documentElement.dataset.motion === "reduced" ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    session?.focus({ preventScroll: true });
+    session?.scrollIntoView({ behavior: reducedMotion ? "instant" : "smooth", block: "start" });
   };
 
   const queueIdsIntoBulk = (videoIds: string[]) => {
@@ -419,6 +424,7 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
 
   return (
     <HomeLayout
+      hasVideo={Boolean(video)}
       downloading={downloading}
       hydrated={hydrated}
       isPending={isPending}

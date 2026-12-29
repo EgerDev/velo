@@ -3,7 +3,7 @@ import { VirtualRows } from "@/components/virtual-rows";
 import { planBulkSelectionToggle } from "@/lib/bulk-selection";
 import { readDownloadArchive } from "@/lib/download-archive";
 import { transcriptBatchZipFilename } from "@/lib/bulk-output";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArrowUpDown,
@@ -198,6 +198,12 @@ export function BulkView({
   const [rangeInput, setRangeInput] = useState("");
   const [bulkPresetChoice, setBulkPresetChoice] = useState<BulkQualityPreset>(globalPreset);
   const [dragOver, setDragOver] = useState(false);
+  const [checkLinks, setCheckLinks] = useState(false);
+  const linksId = useId();
+  const linksRef = useRef<HTMLTextAreaElement>(null);
+  const collections = extracted.playlistIds.length + extracted.channelInputs.length;
+  const hasLinks = extracted.totalUnique > 0 || collections > 0;
+  const invalidLinks = checkLinks && !!inputText.trim() && !hasLinks;
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const snapshots = useQueueSnapshotsStore((s) => s.snapshots);
@@ -243,78 +249,25 @@ export function BulkView({
 
   return (
     <div className="w-full space-y-6">
-      {/* Top Banner / Hero */}
-      <div className="rounded-2xl border border-border bg-card/70 backdrop-blur-md p-5 sm:p-6 shadow-sm">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center justify-center size-8 rounded-lg bg-accent/15 text-accent">
-                <ListPlus className="size-4" />
-              </span>
-              <h2 className="text-lg font-semibold tracking-tight text-fg">Bulk & Playlist Downloader</h2>
-              <Badge variant="outline" className="text-[10px] uppercase font-mono tracking-wider border-accent/40 text-accent">
-                Anti-Throttle Queue
-              </Badge>
-            </div>
-            <p className="text-xs text-muted mt-1 max-w-xl">
-              Paste multiple YouTube links, playlists, channels, or drop a .txt / .csv / .json file. Velo uses staggered bursts, BotGuard PO token rotation, and copy-muxing to prevent 429 rate-limiting.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowSnapshots((v) => !v)}
-              className="text-xs cursor-pointer gap-1.5"
-            >
-              <Bookmark className="size-3.5" />
-              Saved lists ({snapshots.length})
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowArchive((v) => !v)}
-              className="text-xs cursor-pointer gap-1.5"
-            >
-              <Archive className="size-3.5" />
-              Archive
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowOptions(!showOptions)}
-              className="text-xs cursor-pointer gap-1.5"
-            >
-              <Sliders className="size-3.5" />
-              Queue Settings
-            </Button>
-          </div>
-        </div>
-
-        {showArchive ? <ArchiveManager ownerId={ownerId} onClose={() => setShowArchive(false)} /> : null}
-
-        {showOptions ? (
-          <fieldset disabled={isProcessing}>
-          <BulkSettings
-            globalPreset={globalPreset}
-            setGlobalPreset={setGlobalPreset}
-            mutate={mutate}
-            queueOptions={queueOptions}
-            setQueueOptions={setQueueOptions}
-            expandPlaylists={expandPlaylists}
-            setExpandPlaylists={setExpandPlaylists}
-            playlistLimit={playlistLimit}
-            setPlaylistLimit={setPlaylistLimit}
-            outputTemplate={outputTemplate}
-            setOutputTemplate={setOutputTemplate}
-            sampleItem={items[0]}
-          />
-          </fieldset>
-        ) : null}
-
-        {/* Input Box Area with File Drop */}
-        <div className="mt-5 space-y-3">
+      <div className="rounded-2xl border border-border bg-card/70 backdrop-blur-md p-4 sm:p-5 shadow-sm [&_button]:max-w-full [&_button]:whitespace-normal pointer-coarse:[&_button]:min-h-[44px]">
+        <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-fg">
+          <ListPlus className="size-5 shrink-0 text-accent" />
+          <label htmlFor={linksId}>YouTube links to queue</label>
+        </h2>
+        <form
+          className="mt-3 space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (isProcessing || loadingLinks) return;
+            if (!hasLinks) {
+              setCheckLinks(true);
+              linksRef.current?.focus();
+              return;
+            }
+            setCheckLinks(false);
+            handleLoadLinks();
+          }}
+        >
           <div
             className="relative"
             onDragOver={(e) => {
@@ -325,6 +278,7 @@ export function BulkView({
             onDrop={(e) => {
               e.preventDefault();
               setDragOver(false);
+              setCheckLinks(true);
               const file = e.dataTransfer.files?.[0];
               if (file) {
                 importFromFile(file);
@@ -335,103 +289,253 @@ export function BulkView({
             }}
           >
             <textarea
+              id={linksId}
+              ref={linksRef}
               rows={4}
-              aria-label="YouTube links to queue"
+              autoCorrect="off"
+              autoCapitalize="none"
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={invalidLinks}
+              aria-describedby={linksId + "-feedback"}
               value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder="Paste YouTube URLs, playlists, channels, JSON manifests, or drop a .txt / .csv / .json file here...&#10;https://www.youtube.com/watch?v=...&#10;https://www.youtube.com/playlist?list=..."
+              onChange={(e) => {
+                setInputText(e.target.value);
+                if (!e.target.value.trim()) setCheckLinks(false);
+              }}
+              onPaste={() => setCheckLinks(true)}
+              onBlur={() => setCheckLinks(!!inputText.trim())}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                if (!e.repeat) e.currentTarget.form?.requestSubmit();
+              }}
+              placeholder="Paste video, playlist or channel links, or drop a file here…"
               className={cn(
-                "w-full rounded-xl border bg-elevated/80 p-3.5 text-xs text-fg font-mono placeholder:text-subtle focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent resize-y transition-interactive",
-                dragOver ? "border-accent ring-2 ring-accent/40 bg-accent/5" : "border-border",
+                "block w-full rounded-xl border bg-elevated/80 p-3.5 pr-12 text-xs text-fg font-mono placeholder:text-subtle focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent resize-y transition-interactive",
+                dragOver ? "border-accent ring-2 ring-accent/40 bg-accent/5" : invalidLinks ? "border-danger" : "border-border",
               )}
             />
             {inputText ? (
               <button
                 type="button"
                 aria-label="Clear pasted links"
-                onClick={() => setInputText("")}
-                className="absolute top-3 right-3 text-subtle hover:text-fg p-1 rounded-md cursor-pointer"
+                onClick={() => {
+                  setInputText("");
+                  setCheckLinks(false);
+                  linksRef.current?.focus();
+                }}
+                className="absolute top-1 right-1 grid size-10 place-items-center text-subtle hover:text-fg pointer-coarse:size-[44px] rounded-md cursor-pointer"
               >
                 <X className="size-3.5" />
               </button>
             ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="submit"
+              disabled={isProcessing || loadingLinks || !hasLinks}
+              aria-keyshortcuts="Control+Enter Meta+Enter"
+              title="Add to Queue (Ctrl or ⌘ + Enter)"
+              className="gap-1.5 text-xs h-auto min-h-10 py-2"
+            >
+              <ListPlus className="size-3.5" />
+              {loadingLinks ? "Adding to Queue…" : "Add to Queue"}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={pasteSampleBatch}
+              className="cursor-pointer gap-1.5 text-xs h-auto min-h-8 py-1 border-border/80 bg-elevated/70 hover:bg-elevated text-fg"
+            >
+              Load Sample Batch
+            </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              aria-label="Import links from a file"
+              accept=".txt,.csv,.json,.m3u,.m3u8"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) {
+                  setCheckLinks(true);
+                  importFromFile(f);
+                }
+                e.target.value = "";
+              }}
+            />
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => fileInputRef.current?.click()}
+              className="cursor-pointer gap-1.5 text-xs h-auto min-h-8 py-1 border-border/80 bg-elevated/70 hover:bg-elevated text-fg"
+            >
+              <Upload className="size-3.5" />
+              Import File (.txt/.csv/.json)
+            </Button>
+            {inputText.trim() ? (
               <Button
-                variant="outline"
+                type="button"
+                variant="ghost"
                 size="sm"
-                onClick={pasteSampleBatch}
-                className="cursor-pointer gap-1.5 text-xs h-8 border-border/80 bg-elevated/70 hover:bg-elevated text-fg"
-              >
-                Load Sample Batch
-              </Button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".txt,.csv,.json,.m3u,.m3u8"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) importFromFile(f);
-                  e.target.value = "";
+                onClick={() => {
+                  const cleanLinks = extractYoutubeLinksFromProse(inputText);
+                  if (!cleanLinks.length) {
+                    toast.info("No YouTube URLs found in the pasted text.");
+                    return;
+                  }
+                  setInputText(cleanLinks.join("\n"));
+                  toast.success(`Extracted ${cleanLinks.length} clean YouTube URL${cleanLinks.length === 1 ? "" : "s"} from prose.`);
                 }}
-              />
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => fileInputRef.current?.click()}
-                className="cursor-pointer gap-1.5 text-xs h-8 border-border/80 bg-elevated/70 hover:bg-elevated text-fg"
+                className="cursor-pointer gap-1 text-xs h-auto min-h-8 py-1 text-muted hover:text-fg"
+                title="Extract clean YouTube URLs out of messy Markdown, emails, HTML, or chat logs"
               >
-                <Upload className="size-3.5" />
-                Import File (.txt/.csv/.json)
+                <Link2 className="size-3.5" />
+                Extract URLs from prose
               </Button>
-              {inputText.trim() ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    const cleanLinks = extractYoutubeLinksFromProse(inputText);
-                    if (!cleanLinks.length) {
-                      toast.info("No YouTube URLs found in the pasted text.");
-                      return;
-                    }
-                    setInputText(cleanLinks.join("\n"));
-                    toast.success(`Extracted ${cleanLinks.length} clean YouTube URL${cleanLinks.length === 1 ? "" : "s"} from prose.`);
-                  }}
-                  className="cursor-pointer gap-1 text-xs h-8 text-muted hover:text-fg"
-                  title="Extract clean YouTube URLs out of messy Markdown, emails, HTML, or chat logs"
-                >
-                  <Link2 className="size-3.5" />
-                  Extract URLs from prose
-                </Button>
-              ) : null}
-            </div>
-
-            <div className="flex items-center gap-3">
-              {extracted.totalUnique > 0 || extracted.playlistIds.length > 0 || extracted.channelInputs.length > 0 ? (
-                <span className="text-xs font-mono font-medium text-accent">
-                  {extracted.totalUnique} video(s)
-                  {extracted.playlistIds.length + extracted.channelInputs.length > 0
-                    ? ` + ${extracted.playlistIds.length + extracted.channelInputs.length} collection(s)`
-                    : ""}{" "}
-                  detected
-                </span>
-              ) : null}
-
-              <Button
-                onClick={handleLoadLinks}
-                disabled={isProcessing || loadingLinks || (!extracted.totalUnique && !extracted.playlistIds.length && !extracted.channelInputs.length)}
-                className="cursor-pointer gap-1.5 text-xs h-8 bg-accent text-accent-fg font-medium hover:bg-accent/90"
-              >
-                <ListPlus className="size-3.5" />
-                {loadingLinks ? "Adding to Queue…" : "Add to Queue"}
-              </Button>
-            </div>
+            ) : null}
           </div>
+          <p
+            id={linksId + "-feedback"}
+            role="status"
+            className={cn("text-xs [overflow-wrap:anywhere] empty:sr-only", invalidLinks ? "text-danger" : "text-muted")}
+          >
+            {invalidLinks ? (
+              <>Enter a YouTube video, playlist or channel link, for example <code>https://youtu.be/jNQXAC9IVRw</code>.</>
+            ) : hasLinks ? (
+              [
+                extracted.totalUnique && `${extracted.totalUnique} video${extracted.totalUnique === 1 ? "" : "s"}`,
+                collections && `${collections} collection${collections === 1 ? "" : "s"}`,
+              ].filter(Boolean).join(" + ") + " detected"
+            ) : null}
+          </p>
+        </form>
+
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/60 pt-4">
+          <Button
+            variant="outline"
+            size="sm"
+            aria-expanded={showSnapshots}
+            onClick={() => setShowSnapshots((v) => !v)}
+            className="text-xs cursor-pointer gap-1.5"
+          >
+            <Bookmark className="size-3.5" />
+            Saved lists ({snapshots.length})
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-expanded={showArchive}
+            onClick={() => setShowArchive((v) => !v)}
+            className="text-xs cursor-pointer gap-1.5"
+          >
+            <Archive className="size-3.5" />
+            Archive
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-expanded={showOptions}
+            onClick={() => setShowOptions(!showOptions)}
+            className="text-xs cursor-pointer gap-1.5"
+          >
+            <Sliders className="size-3.5" />
+            Queue Settings
+          </Button>
         </div>
+
+        {/* Named Queue Snapshots Drawer */}
+        {showSnapshots ? (
+          <fieldset disabled={isProcessing} className="mt-3 min-w-0 rounded-xl border border-border bg-elevated/40 p-3 space-y-2.5 text-xs">
+            <p>Saved lists keep video IDs and the global preset. Only your active queue retains custom names, selections and per-video settings.</p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!items.length) return;
+                const titles: Record<string, string> = {};
+                for (const it of items) if (it.title) titles[it.id] = it.title;
+                const saved = saveSnapshot({
+                  name: snapshotName || `Queue (${items.length})`,
+                  preset: globalPreset,
+                  videoIds: items.map((i) => i.id),
+                  titles,
+                });
+                if (!saved) {
+                  toast.error("Could not save the list. Check browser storage and try again.");
+                  return;
+                }
+                setSnapshotName("");
+                toast.success("Saved video list.");
+              }}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <input
+                type="text"
+                value={snapshotName}
+                onChange={(e) => setSnapshotName(e.target.value)}
+                placeholder="Name this video list…"
+                aria-label="Video list name"
+                className="h-7 flex-auto basis-44 min-w-0 rounded border border-border bg-surface px-2 text-xs text-fg"
+              />
+              <Button type="submit" disabled={!items.length} size="sm" variant="secondary" className="h-7 text-[11px]">
+                Save List ({items.length})
+              </Button>
+            </form>
+            {snapshots.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {snapshots.map((snap) => (
+                  <div
+                    key={snap.id}
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1 text-[11px]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => loadSnapshotIds(snap.videoIds, snap.preset)}
+                      className="min-w-0 [overflow-wrap:anywhere] font-medium text-fg hover:text-accent cursor-pointer"
+                      title={`Load ${snap.videoIds.length} video(s)`}
+                    >
+                      {snap.name} <span className="font-mono text-subtle">({snap.videoIds.length})</span>
+                    </button>
+                    <ConfirmAction question={`Delete the saved queue “${snap.name}”?`} onConfirm={() => removeSnapshot(snap.id)}>
+                      <button
+                        type="button"
+                        aria-label={`Delete snapshot ${snap.name}`}
+                        className="grid shrink-0 place-items-center text-subtle hover:text-danger cursor-pointer pointer-coarse:min-w-[44px]"
+                      >
+                        <X className="size-3" />
+                      </button>
+                    </ConfirmAction>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-subtle">No saved video lists yet.</p>
+            )}
+          </fieldset>
+        ) : null}
+
+        {showArchive ? <ArchiveManager ownerId={ownerId} onClose={() => setShowArchive(false)} /> : null}
+
+        {showOptions ? (
+          <fieldset className="min-w-0" disabled={isProcessing}>
+            <BulkSettings
+              globalPreset={globalPreset}
+              setGlobalPreset={setGlobalPreset}
+              mutate={mutate}
+              queueOptions={queueOptions}
+              setQueueOptions={setQueueOptions}
+              expandPlaylists={expandPlaylists}
+              setExpandPlaylists={setExpandPlaylists}
+              playlistLimit={playlistLimit}
+              setPlaylistLimit={setPlaylistLimit}
+              outputTemplate={outputTemplate}
+              setOutputTemplate={setOutputTemplate}
+              sampleItem={items[0]}
+            />
+          </fieldset>
+        ) : null}
       </div>
 
       {persistFailed && (
@@ -441,10 +545,10 @@ export function BulkView({
       )}
       {/* Queue Section */}
       {items.length > 0 ? (
-        <div className="rounded-2xl border border-border bg-card/70 backdrop-blur-md overflow-hidden shadow-sm">
+        <div className="rounded-2xl border border-border bg-card/70 backdrop-blur-md shadow-sm">
           {/* Queue Header & Action Bar */}
-          <div className="p-4 sm:p-5 border-b border-border space-y-3 bg-elevated/40">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="rounded-t-2xl p-4 sm:p-5 border-b border-border space-y-3 bg-elevated/40 pointer-coarse:[&_button]:min-h-[44px] pointer-coarse:[&_select]:min-h-[44px] pointer-coarse:[&_input:not([type=checkbox])]:min-h-[44px]">
+            <div className="space-y-3">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-semibold text-fg">Download Queue</h3>
@@ -465,7 +569,7 @@ export function BulkView({
                 </div>
 
                 {/* Overall Progress Bar */}
-                <div className="flex items-center gap-3 mt-2 w-full sm:w-80">
+                <div className="flex items-center gap-3 mt-2 w-full">
                   <div
                     role="progressbar"
                     aria-label="Batch download progress"
@@ -484,28 +588,32 @@ export function BulkView({
               </div>
 
               {/* Action Buttons */}
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div
+                role="group"
+                aria-label="Queue actions"
+                className="flex flex-wrap items-center gap-2 [&_button]:max-w-full [&_button]:whitespace-normal"
+              >
                 {isProcessing ? (
                   <>
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={pauseAfterCurrent}
-                      disabled={drainingAfterCurrent || pausing}
-                      className="cursor-pointer gap-1 text-xs h-8 text-muted hover:text-fg"
-                      title="Finish currently downloading item, then pause cleanly"
+                      onClick={pauseQueue}
+                      disabled={pausing}
+                      className="cursor-pointer gap-1.5 text-xs h-auto min-h-8 py-1 text-warn border-warn/30 hover:bg-warn/10"
                     >
-                      {drainingAfterCurrent ? "Draining…" : "After current"}
+                      <Pause className="size-3.5" />
+                      {pausing ? "Pausing…" : "Pause now"}
                     </Button>
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={pauseQueue}
-                      disabled={pausing}
-                      className="cursor-pointer gap-1.5 text-xs h-8 text-warn border-warn/30 hover:bg-warn/10"
+                      onClick={pauseAfterCurrent}
+                      disabled={drainingAfterCurrent || pausing}
+                      className="cursor-pointer gap-1 text-xs h-auto min-h-8 py-1 text-muted hover:text-fg"
+                      title="Finish currently downloading item, then pause cleanly"
                     >
-                      <Pause className="size-3.5" />
-                      {pausing ? "Pausing…" : "Pause now"}
+                      {drainingAfterCurrent ? "Pausing after current…" : "Pause after current"}
                     </Button>
                   </>
                 ) : (
@@ -513,7 +621,7 @@ export function BulkView({
                     size="sm"
                     onClick={startQueue}
                     disabled={!stats.hasSelectedWork}
-                    className="cursor-pointer gap-1.5 text-xs h-8 bg-accent text-accent-fg hover:bg-accent/90"
+                    className="cursor-pointer gap-1.5 text-xs h-auto min-h-8 py-1 bg-accent text-accent-fg hover:bg-accent/90"
                   >
                     <Play className="size-3.5" />
                     {stats.selectedCompleted > 0 ? "Resume Selected" : "Start Selected Downloads"}
@@ -526,7 +634,7 @@ export function BulkView({
                       size="sm"
                       variant="outline"
                       onClick={retryFailed}
-                      className="cursor-pointer gap-1.5 text-xs h-8 text-danger border-danger/30 hover:bg-danger/10"
+                      className="cursor-pointer gap-1.5 text-xs h-auto min-h-8 py-1 text-danger border-danger/30 hover:bg-danger/10"
                     >
                       <RefreshCw className="size-3.5" />
                       Retry ({stats.selectedFailed})
@@ -535,7 +643,7 @@ export function BulkView({
                       size="sm"
                       variant="outline"
                       onClick={retryFailedWithFallback}
-                      className="cursor-pointer text-xs h-8 text-warn border-warn/30 hover:bg-warn/10"
+                      className="cursor-pointer text-xs h-auto min-h-8 py-1 text-warn border-warn/30 hover:bg-warn/10"
                       title="Step down 4K→1080p→720p→360p and retry failed rows"
                     >
                       Retry Lower Quality
@@ -546,8 +654,9 @@ export function BulkView({
                 <Button
                   size="sm"
                   variant={showDryRun ? "secondary" : "outline"}
+                  aria-expanded={showDryRun}
                   onClick={() => setShowDryRun((v) => !v)}
-                  className="cursor-pointer gap-1 text-xs h-8"
+                  className="cursor-pointer gap-1 text-xs h-auto min-h-8 py-1"
                   title="Preview exact resolved filenames & archive skips before downloading"
                 >
                   <Eye className="size-3.5" />
@@ -573,7 +682,7 @@ export function BulkView({
                     variant="ghost"
                     disabled={isProcessing}
                     onClick={clearCompleted}
-                    className="cursor-pointer gap-1 text-xs h-8 text-subtle hover:text-fg"
+                    className="cursor-pointer gap-1 text-xs h-auto min-h-8 py-1 text-subtle hover:text-fg"
                     title="Remove completed rows from queue"
                   >
                     <CheckCheck className="size-3.5" />
@@ -585,7 +694,7 @@ export function BulkView({
                   size="sm"
                   variant="ghost"
                   onClick={clearQueue}
-                  className="cursor-pointer gap-1.5 text-xs h-8 text-subtle hover:text-danger hover:bg-danger/10"
+                  className="cursor-pointer gap-1.5 text-xs h-auto min-h-8 py-1 text-subtle hover:text-danger hover:bg-danger/10"
                 >
                   <Trash2 className="size-3.5" />
                   Clear
@@ -600,6 +709,7 @@ export function BulkView({
                   <button
                     key={t.id}
                     type="button"
+                    aria-pressed={statusTab === t.id}
                     onClick={() => setStatusTab(t.id)}
                     className={cn(
                       "rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition-colors cursor-pointer",
@@ -613,12 +723,12 @@ export function BulkView({
                 ))}
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-1 text-[11px] text-muted cursor-pointer">
+                <label className="inline-flex items-center gap-1 text-[11px] text-muted cursor-pointer pointer-coarse:min-h-[44px]">
                   <input
                     type="checkbox"
                     checked={hideShorts}
                     onChange={(e) => setHideShorts(e.target.checked)}
-                    className="accent-[var(--accent)]"
+                    className="accent-accent"
                   />
                   Hide Shorts
                 </label>
@@ -640,7 +750,7 @@ export function BulkView({
                   className="h-7 w-24 rounded-lg border border-border bg-surface px-2 font-mono text-[11px] text-fg focus:outline-none focus:ring-1 focus:ring-accent"
                 />
                 <div className="relative">
-                  <Search className="absolute left-2 top-2 size-3.5 text-subtle" />
+                  <Search className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 size-3.5 text-subtle" />
                   <input
                     type="text"
                     value={queueSearch}
@@ -667,6 +777,7 @@ export function BulkView({
                   type="button"
                   size="sm"
                   variant={showRules ? "secondary" : "ghost"}
+                  aria-expanded={showRules}
                   onClick={() => setShowRules((v) => !v)}
                   className="h-7 px-2 text-[11px] text-muted hover:text-fg"
                   title="Smart Queue Auto-Rules Engine"
@@ -767,13 +878,13 @@ export function BulkView({
                         onChange={(e) => setCustomRulePattern(e.target.value)}
                         placeholder="Custom title/channel regex (e.g. podcast|interview)…"
                         aria-label="Custom queue rule regex"
-                        className="h-7 flex-1 min-w-44 rounded border border-border bg-surface px-2 font-mono text-[11px] text-fg"
+                        className="h-7 flex-auto basis-44 min-w-0 rounded border border-border bg-surface px-2 font-mono text-[11px] text-fg"
                       />
                       <select
                         aria-label="Custom rule action"
                         value={customRulePreset}
                         onChange={(e) => setCustomRulePreset(e.target.value as BulkQualityPreset | "deselect")}
-                        className="h-7 rounded border border-border bg-surface px-1.5 font-mono text-[11px] text-fg"
+                        className="h-7 max-w-full rounded border border-border bg-surface px-1.5 font-mono text-[11px] text-fg"
                       >
                         <option value="audio">→ Audio Only</option>
                         <option value="720p">→ 720p HD</option>
@@ -813,76 +924,6 @@ export function BulkView({
                     </span>
                   ) : null}
                 </div>
-              </div>
-            ) : null}
-
-            {/* Named Queue Snapshots Drawer */}
-            {showSnapshots ? (
-              <div className="rounded-xl border border-border bg-elevated/40 p-3 space-y-2.5 text-xs">
-                <p>Saved lists keep video IDs and the global preset. Only your active queue retains custom names, selections and per-video settings.</p>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!items.length) return;
-                    const titles: Record<string, string> = {};
-                    for (const it of items) if (it.title) titles[it.id] = it.title;
-                    const saved = saveSnapshot({
-                      name: snapshotName || `Queue (${items.length})`,
-                      preset: globalPreset,
-                      videoIds: items.map((i) => i.id),
-                      titles,
-                    });
-                    if (!saved) {
-                      toast.error("Could not save the list. Check browser storage and try again.");
-                      return;
-                    }
-                    setSnapshotName("");
-                    toast.success("Saved video list.");
-                  }}
-                  className="flex flex-wrap items-center gap-2"
-                >
-                  <input
-                    type="text"
-                    value={snapshotName}
-                    onChange={(e) => setSnapshotName(e.target.value)}
-                    placeholder="Name this video list…"
-                    aria-label="Video list name"
-                    className="h-7 flex-1 min-w-44 rounded border border-border bg-surface px-2 text-xs text-fg"
-                  />
-                  <Button type="submit" size="sm" variant="secondary" className="h-7 text-[11px]">
-                    Save List ({items.length})
-                  </Button>
-                </form>
-                {snapshots.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {snapshots.map((snap) => (
-                      <div
-                        key={snap.id}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1 text-[11px]"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => loadSnapshotIds(snap.videoIds, snap.preset)}
-                          className="font-medium text-fg hover:text-accent cursor-pointer"
-                          title={`Load ${snap.videoIds.length} video(s)`}
-                        >
-                          {snap.name} <span className="font-mono text-subtle">({snap.videoIds.length})</span>
-                        </button>
-                        <ConfirmAction question={`Delete the saved queue “${snap.name}”?`} onConfirm={() => removeSnapshot(snap.id)}>
-                          <button
-                            type="button"
-                            aria-label={`Delete snapshot ${snap.name}`}
-                            className="text-subtle hover:text-danger cursor-pointer"
-                          >
-                            <X className="size-3" />
-                          </button>
-                        </ConfirmAction>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-subtle">No saved video lists yet.</p>
-                )}
               </div>
             ) : null}
 
@@ -968,7 +1009,7 @@ export function BulkView({
                     e.preventDefault();
                     if (rangeInput.trim()) selectRange(rangeInput);
                   }}
-                  className="inline-flex items-center gap-1"
+                  className="inline-flex max-w-full flex-wrap items-center gap-1"
                 >
                   <input
                     type="text"
@@ -987,7 +1028,7 @@ export function BulkView({
                 </form>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex max-w-full flex-wrap items-center gap-1.5">
                 <select
                   aria-label="Batch preset for selected items"
                   value={bulkPresetChoice}
@@ -1024,7 +1065,7 @@ export function BulkView({
                 getKey={(item) => item.id}
                 estimateSize={88}
                 gap={4}
-                className="max-h-[460px] overflow-y-auto"
+                className="max-h-[460px] overflow-y-auto overscroll-contain"
                 renderRow={(item) => {
                   const origIdx = indexById.get(item.id) ?? 0;
                   return (

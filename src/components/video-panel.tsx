@@ -1,5 +1,6 @@
+import { useVideoPreview } from "@/lib/use-video-preview";
 import { copyWithNotice } from "@/lib/clipboard";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -8,9 +9,7 @@ import {
   BookMarked,
   Check,
   ChevronDown,
-  ChevronUp,
   Copy,
-  Cpu,
   Download,
   ExternalLink,
   FileDown,
@@ -20,6 +19,7 @@ import {
   Image as ImageIcon,
   Info,
   Layers,
+  Link2,
   ListPlus,
   Loader2,
   Music,
@@ -27,12 +27,10 @@ import {
   RotateCcw,
   Scissors,
   Share2,
-  ShieldCheck,
   SkipForward,
   Sparkles,
   Subtitles,
   Terminal,
-  Zap,
 } from "lucide-react";
 import { toast } from "@/lib/lazy-toast";
 import { Button } from "@/components/ui/button";
@@ -167,8 +165,6 @@ type VideoPanelProps = {
 type PresetAvailability = {
   status: "optimal" | "automux" | "direct" | "efficient" | "audio";
   badgeText: string;
-  badgeColor: string;
-  icon: "target" | "zap" | "check" | "cpu" | "music";
   pipelineTitle: string;
   pipelineDesc: string;
   codecDetail: string;
@@ -189,11 +185,9 @@ function getPresetAvailability(
     return {
       status: "audio",
       badgeText: "Direct Audio",
-      badgeColor: "bg-elevated text-muted border-border",
-      icon: "music",
       pipelineTitle: `Direct Audio Stream (itag ${preset.itag})`,
       pipelineDesc: `${audioCodec} · ~${bitrateKbps} kbps pure sound · zero transcoding`,
-      codecDetail: `${audioCodec} (${preset.ext.toUpperCase()})`,
+      codecDetail: audioCodec,
     };
   }
 
@@ -204,8 +198,6 @@ function getPresetAvailability(
     return {
       status: "optimal",
       badgeText: "Recommended",
-      badgeColor: "bg-accent/15 text-accent border-accent/30",
-      icon: "target",
       pipelineTitle: preset.audioItag
         ? `Direct ${videoCodec}+${audioCodec} Mux (itag ${preset.itag} + ${preset.audioItag})`
         : `Direct Stream Container (itag ${preset.itag})`,
@@ -218,8 +210,6 @@ function getPresetAvailability(
     return {
       status: "efficient",
       badgeText: "High Efficiency",
-      badgeColor: "bg-elevated text-muted border-border",
-      icon: "cpu",
       pipelineTitle: `AV1 Next-Gen Pipeline (itag ${preset.itag}${preset.audioItag ? ` + ${preset.audioItag}` : ""})`,
       pipelineDesc: "30–50% smaller file size at identical resolution",
       codecDetail: `AV1 (av01)${audioFormat ? ` + ${audioFormat.codec ?? "Opus"}` : ""}`,
@@ -230,8 +220,6 @@ function getPresetAvailability(
     return {
       status: "efficient",
       badgeText: "WebM / VP9",
-      badgeColor: "bg-elevated text-muted border-border",
-      icon: "cpu",
       pipelineTitle: `VP9 WebM Pipeline (itag ${preset.itag}${preset.audioItag ? ` + ${preset.audioItag}` : ""})`,
       pipelineDesc: "Google WebM open container · Optimized for Chrome & VLC",
       codecDetail: `VP9 (vp09)${audioFormat ? ` + ${audioFormat.codec ?? "Opus"}` : ""}`,
@@ -242,8 +230,6 @@ function getPresetAvailability(
     return {
       status: "automux",
       badgeText: "Auto-Mux",
-      badgeColor: "bg-elevated text-muted border-border",
-      icon: "zap",
       pipelineTitle: `Lossless Copy-Mux (itag ${preset.itag} + ${preset.audioItag})`,
       pipelineDesc: "DASH video stream paired with matched audio track in MP4 container",
       codecDetail: `${preset.codec ?? "H.264"} + ${audioFormat?.codec ?? "AAC"}`,
@@ -253,8 +239,6 @@ function getPresetAvailability(
   return {
     status: "direct",
     badgeText: "Direct Ready",
-    badgeColor: "bg-elevated text-muted border-border",
-    icon: "check",
     pipelineTitle: `Single Stream Container (itag ${preset.itag})`,
     pipelineDesc: "Pre-muxed video & audio in one stream · Instant single-request fetch",
     codecDetail: `${preset.codec ?? "H.264"} (Muxed)`,
@@ -285,6 +269,9 @@ function qualityWithFps(format: VideoFormat): string {
   return label;
 }
 
+const secondaryAction =
+  "inline-flex min-h-[44px] min-w-0 items-center justify-center gap-1.5 rounded-lg border border-border bg-elevated/60 px-2 py-2 text-xs wrap-anywhere font-medium text-muted hover:text-fg hover:border-accent/40 transition-colors sm:px-3";
+
 const FORMAT_FILTERS = [
   { id: "all", label: "All" },
   { id: "h264", label: "H.264" },
@@ -307,20 +294,13 @@ const FORMAT_GROUPS: { key: MediaKind; label: string }[] = [
   { key: "audio", label: "Audio only" },
 ];
 
-function getResolutionBadge(preset: VideoPreset) {
-  const className = "bg-elevated font-mono text-subtle border border-border";
-  if (preset.kind === "audio") {
-    return { label: "Audio", className };
-  }
+function resolutionLabel(preset: VideoPreset) {
   const height = preset.height ?? 0;
-  if (height >= 2160 || preset.id === "uhd") {
-    return { label: height >= 2160 ? "4K UHD" : `${height}p UHD`, className };
-  }
-  if (height >= 1440) return { label: "1440p QHD", className };
-  if (height >= 1080) return { label: "1080p FHD", className };
-  if (height >= 720) return { label: "720p HD", className };
-  if (height > 0) return { label: `${height}p SD`, className };
-  return { label: "Video", className };
+  if (height >= 2160 || preset.id === "uhd") return "4K UHD";
+  if (height >= 1440) return "1440p QHD";
+  if (height >= 1080) return "1080p FHD";
+  if (height >= 720) return "720p HD";
+  return height > 0 ? `${height}p SD` : "Video";
 }
 
 export function VideoPanel({
@@ -345,9 +325,7 @@ export function VideoPanel({
   onOpenTranscript,
   onWatchChannel,
 }: VideoPanelProps) {
-  const [playing, setPlaying] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState(1);
-  const playerFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const preview = useVideoPreview(video.id, video.duration);
   const [palette, setPalette] = useState<RgbSwatch[]>([]);
   const [busyArtwork, setBusyArtwork] = useState<string | null>(null);
   const [sheetLayout, setSheetLayout] = useState<"hero" | "grid-2x2">("hero");
@@ -359,9 +337,9 @@ export function VideoPanel({
     () => Boolean(favoriteCollections.find((c) => c.id === "favorites")?.items.some((v) => v.id === video.id)),
     [favoriteCollections, video.id],
   );
-  const [seekTime, setSeekTime] = useState<number | null>(initialClipStart);
   const [showDescription, setShowDescription] = useState(false);
-  const [showTelemetry, setShowTelemetry] = useState(false);
+  const [showQuality, setShowQuality] = useState(false);
+  const qualityId = useId();
   const [activeTab, setActiveTab] = useState<"video" | "audio" | "transcript">(selected?.kind === "audio" ? "audio" : "video");
   const [openSection, setOpenSection] = useState<
     | "none"
@@ -609,6 +587,7 @@ export function VideoPanel({
 
   function selectTab(tab: typeof activeTab) {
     setActiveTab(tab);
+    setShowQuality(false);
     if (tab === "transcript") return;
     const choices = tab === "audio" ? audioPresets : videoPresets;
     if (choices.length && !choices.some((option) => option.id === selected?.id)) {
@@ -627,10 +606,8 @@ export function VideoPanel({
 
   const bestPreset = useMemo(() => pickBestPreset(video.presets), [video.presets]);
 
-  const sourceMaxHeight = useMemo(
-    () => Math.max(0, ...video.formats.map((item) => item.height ?? 0)),
-    [video.formats],
-  );
+  const selectedDetails = selected ? getPresetAvailability(selected, video.formats, bestPreset?.id) : null;
+  const sourceMaxHeight = diagnostics.maxHeight ?? 0;
 
   // Pre-flight calculation & quality telemetry
   const preFlight = useMemo(() => {
@@ -646,18 +623,7 @@ export function VideoPanel({
     else if (sourceMaxHeight === 0) maxQualityLabel = "Audio Track Only";
 
     const hasDash = video.presets.some((p) => p.audioItag != null);
-    const hasH264 = video.formats.some((f) => f.codec === "H.264");
-    const hasAV1 = video.formats.some((f) => f.codec === "AV1");
-    const hasVP9 = video.formats.some((f) => f.codec === "VP9");
-    const hasAAC = video.formats.some((f) => f.codec === "AAC" || f.mime.includes("mp4a"));
-    const hasOpus = video.formats.some((f) => f.codec === "Opus");
-
-    const codecsDetected: string[] = [];
-    if (hasH264) codecsDetected.push("H.264");
-    if (hasAV1) codecsDetected.push("AV1");
-    if (hasVP9) codecsDetected.push("VP9");
-    if (hasAAC) codecsDetected.push("AAC");
-    if (hasOpus) codecsDetected.push("Opus");
+    const codecsDetected = new Set(video.formats.map((format) => format.codec).filter(Boolean));
 
     let pipelineMode = "Direct Single Container";
     if (hasDash) {
@@ -690,12 +656,8 @@ export function VideoPanel({
       maxQualityLabel,
       is1080pVerified,
       pipelineStrategy: pipelineMode,
-      codecsDetected: codecsDetected,
-      codecsDetectedStr: codecsDetected.join(" · ") || "Standard Codecs",
+      codecsDetectedStr: [...codecsDetected].join(" · ") || "Unknown",
       audioPairingDetail: audioPairInfo,
-      verified: true,
-      hasAV1,
-      hasVP9,
     };
   }, [video.presets, video.formats, sourceMaxHeight]);
 
@@ -710,7 +672,6 @@ export function VideoPanel({
   const maxCompare = Math.max(0, ...sizeRows.map((row) => row.size ?? 0));
 
   const meta = [
-    video.author,
     formatDuration(video.duration),
     formatViews(video.viewCount),
     formatCompactCount(video.likeCount, "likes"),
@@ -778,13 +739,6 @@ export function VideoPanel({
     [video.presets, video.duration],
   );
 
-  function sendPlayerCommand(func: string, args: unknown[] = []) {
-    playerFrameRef.current?.contentWindow?.postMessage(
-      JSON.stringify({ event: "command", func, args }),
-      "*",
-    );
-  }
-
   function saveBlobFile(blob: Blob, filename: string) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -828,16 +782,16 @@ export function VideoPanel({
   const isShort = isShortVideo(video);
 
   return (
-    <article className="panel rise mt-8 overflow-hidden">
+    <article className="panel rise mt-4 overflow-hidden">
       {/* Video Preview Player */}
-      <div className={cn("relative overflow-hidden flex items-center justify-center bg-elevated/40", isShort ? "py-4 bg-black/40" : "aspect-video")}>
-        <div className={cn("relative", isShort ? "w-full max-w-[300px] aspect-[9/16] rounded-2xl overflow-hidden shadow-2xl border border-border" : "size-full")}>
-          {playing ? (
+      <div className={cn("relative overflow-hidden flex items-center justify-center bg-elevated/40", isShort ? "py-3 bg-black/40" : "aspect-video w-full max-h-[max(200px,38dvh)]")}>
+        <div className={cn("relative", isShort ? "w-[min(100%,300px,23.625dvh)] aspect-[9/16] rounded-2xl overflow-hidden shadow-2xl border border-border" : "size-full")}>
+          {preview.src ? (
             <iframe
-              ref={playerFrameRef}
-              key={`player-${seekTime}`}
+              ref={preview.frame}
+              onLoad={preview.onLoad}
               title={`Preview ${video.title}`}
-              src={`https://www.youtube-nocookie.com/embed/${video.id}?autoplay=1&rel=0&enablejsapi=1${seekTime != null ? `&start=${Math.floor(seekTime)}` : ""}`}
+              src={preview.src}
               className="size-full"
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
               allowFullScreen
@@ -852,7 +806,7 @@ export function VideoPanel({
               <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent pointer-events-none" />
               <button
                 type="button"
-                onClick={() => setPlaying(true)}
+                onClick={() => preview.seek(initialClipStart ?? 0)}
                 className="absolute inset-0 flex items-center justify-center bg-bg/20 transition-interactive duration-[var(--motion-quick)] hover:bg-bg/35 group cursor-pointer"
                 aria-label="Play preview"
               >
@@ -871,21 +825,23 @@ export function VideoPanel({
       </div>
 
       {/* Interactive Embed Controls Bar (when playing) */}
-      {playing ? (
+      {preview.src ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-elevated/50 px-4 py-2 text-[11px]">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono uppercase tracking-wider text-subtle">Player</span>
             <button
               type="button"
-              onClick={() => setSeekTime((prev) => Math.max(0, (prev ?? 0) - 10))}
-              className="rounded border border-border bg-surface px-2 py-0.5 font-mono text-muted hover:text-fg cursor-pointer"
+              disabled={!preview.ready}
+              onClick={() => preview.skip(-10)}
+              className="min-h-11 min-w-11 rounded-md border border-border bg-surface px-2 font-mono text-muted hover:text-fg disabled:opacity-50"
             >
               -10s
             </button>
             <button
               type="button"
-              onClick={() => setSeekTime((prev) => Math.min(video.duration || 86400, (prev ?? 0) + 10))}
-              className="rounded border border-border bg-surface px-2 py-0.5 font-mono text-muted hover:text-fg cursor-pointer"
+              disabled={!preview.ready}
+              onClick={() => preview.skip(10)}
+              className="min-h-11 min-w-11 rounded-md border border-border bg-surface px-2 font-mono text-muted hover:text-fg disabled:opacity-50"
             >
               +10s
             </button>
@@ -895,9 +851,10 @@ export function VideoPanel({
                 defaultValue=""
                 onChange={(e) => {
                   const sec = Number(e.target.value);
-                  if (Number.isFinite(sec)) setSeekTime(sec);
+                  preview.seek(sec);
+                  e.target.value = "";
                 }}
-                className="h-6 max-w-[160px] rounded border border-border bg-surface px-1.5 text-[10px] text-fg"
+                className="h-11 max-w-[160px] rounded border border-border bg-surface px-1.5 text-[10px] text-fg"
               >
                 <option value="" disabled>Jump to chapter…</option>
                 {chapters.map((c) => (
@@ -908,19 +865,18 @@ export function VideoPanel({
               </select>
             ) : null}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <span className="font-mono text-subtle mr-1">Speed</span>
             {[0.5, 1, 1.25, 1.5, 2].map((rate) => (
               <button
                 key={rate}
                 type="button"
-                onClick={() => {
-                  setPlaybackRate(rate);
-                  sendPlayerCommand("setPlaybackRate", [rate]);
-                }}
+                disabled={!preview.ready}
+                aria-pressed={preview.rate === rate}
+                onClick={() => preview.changeRate(rate)}
                 className={cn(
-                  "rounded border px-1.5 py-0.5 font-mono text-[10px] cursor-pointer",
-                  playbackRate === rate
+                  "min-h-11 min-w-11 rounded-md border px-1 font-mono text-xs disabled:opacity-50",
+                  preview.rate === rate
                     ? "border-accent/50 bg-accent/15 text-accent font-semibold"
                     : "border-border bg-surface text-muted hover:text-fg",
                 )}
@@ -933,577 +889,174 @@ export function VideoPanel({
       ) : null}
 
       <div className="p-4 sm:p-6">
-        {/* Header Title & Actions */}
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-xl leading-snug tracking-[var(--tracking-tight)] text-fg text-balance sm:text-2xl">
-                {video.title}
-              </h2>
-              {isShort ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-elevated text-muted border border-border">
-                  <Zap className="size-3 fill-current" />
-                  YouTube Short
-                </span>
-              ) : null}
-              {diagnostics.isHdr ? (
-                <span className="inline-flex items-center rounded-full border border-accent/40 bg-accent/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
-                  HDR
-                </span>
-              ) : null}
-              {diagnostics.isHighFps && diagnostics.maxFps ? (
-                <span className="inline-flex items-center rounded-full border border-border bg-elevated px-2 py-0.5 font-mono text-[10px] text-fg">
-                  {diagnostics.maxFps}fps
-                </span>
-              ) : null}
-              {diagnostics.aspectRatio ? (
-                <span className="inline-flex items-center rounded-full border border-border bg-elevated px-2 py-0.5 font-mono text-[10px] text-muted">
-                  {diagnostics.aspectRatio}
-                </span>
-              ) : null}
-              {diagnostics.estimatedMbPerMin ? (
-                <span className="inline-flex items-center rounded-full border border-border bg-elevated px-2 py-0.5 font-mono text-[10px] text-muted">
-                  ~{diagnostics.estimatedMbPerMin} MB/min
-                </span>
-              ) : null}
-              {etaLabel ? (
-                <span
-                  className="inline-flex items-center rounded-full border border-ok/30 bg-ok/10 px-2 py-0.5 font-mono text-[10px] text-ok"
-                  title={`Estimated download transfer time at ${bandwidthMbps} Mbps`}
-                >
-                  ETA {etaLabel}
-                </span>
-              ) : null}
-            </div>
-            <p className="mt-1 text-sm text-muted flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              {video.authorUrl ? (
-                <a
-                  href={video.authorUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-medium text-fg hover:underline"
-                >
-                  {video.author}
-                </a>
-              ) : (
-                <span className="font-medium text-fg">{video.author}</span>
-              )}
-              {meta.slice(1).map((item, idx) => (
-                <span key={idx} className="flex items-center gap-2">
-                  <span className="text-subtle">·</span>
-                  <span>{item}</span>
-                </span>
-              ))}
-            </p>
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  const added = toggleFavorite({
-                    id: video.id,
-                    title: video.title,
-                    author: video.author,
-                    thumbnail: video.thumbnail,
-                    duration: video.duration,
-                    url: video.url,
-                  }, !isStarred);
-                  if (added === null) {
-                    toast.error("Couldn’t update Favorites. Check the list size and browser storage.");
-                    return;
-                  }
-                  toast.success(added ? "Saved to Favorites collection." : "Removed from Favorites.");
-                }}
-                aria-pressed={isStarred}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                  isStarred
-                    ? "border-accent/50 bg-accent/15 text-accent"
-                    : "border-border bg-elevated/60 text-muted hover:text-fg hover:border-accent/40",
-                )}
-              >
-                <Sparkles className={cn("size-3", isStarred ? "text-accent" : "text-accent")} />
-                {isStarred ? "Favorited" : "Save to Favorites"}
-              </button>
-              {onQueueIds ? (
-                <button
-                  type="button"
-                  onClick={() => onQueueIds([video.id])}
-                  className="inline-flex items-center gap-1 rounded-full border border-border bg-elevated/60 px-2.5 py-1 text-[11px] font-medium text-muted hover:text-fg hover:border-accent/40 transition-colors cursor-pointer"
-                >
-                  <ListPlus className="size-3 text-accent" />
-                  Queue in Bulk
-                </button>
-              ) : null}
-              {onOpenTranscript ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenTranscript(video.url)}
-                  className="inline-flex items-center gap-1 rounded-full border border-border bg-elevated/60 px-2.5 py-1 text-[11px] font-medium text-muted hover:text-fg hover:border-accent/40 transition-colors cursor-pointer"
-                >
-                  <FileText className="size-3 text-accent" />
-                  Transcript Studio
-                </button>
-              ) : null}
-              {onWatchChannel && video.authorUrl ? (
-                <button
-                  type="button"
-                  onClick={() => onWatchChannel(video.authorUrl!, video.author)}
-                  className="inline-flex items-center gap-1 rounded-full border border-border bg-elevated/60 px-2.5 py-1 text-[11px] font-medium text-muted hover:text-fg hover:border-accent/40 transition-colors cursor-pointer"
-                >
-                  <Bell className="size-3 text-accent" />
-                  Watch {video.author}
-                </button>
-              ) : null}
-            </div>
-          </div>
-          <div className="flex shrink-0 gap-1.5">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Copy title"
-              title="Copy Title"
-              onClick={() => void copyTitle()}
+        <h2 className="font-display text-xl leading-snug tracking-[var(--tracking-tight)] text-fg text-balance wrap-anywhere sm:text-2xl">
+          {video.title}
+        </h2>
+        <p className="mt-2 text-sm text-muted wrap-anywhere flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          {video.authorUrl ? (
+            <a
+              href={video.authorUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-fg hover:underline"
             >
-              <Copy className="size-4" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Copy link"
-              title="Copy Link"
-              onClick={() => void copyLink()}
-            >
-              <ExternalLink className="size-4" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={canGoBack ? "Back to results" : "Start over"}
-              title={canGoBack ? "Back to search" : "Clear"}
-              onClick={onReset}
-            >
-              {canGoBack ? <ArrowLeft className="size-4" /> : <RotateCcw className="size-4" />}
-            </Button>
-          </div>
-        </div>
-
-        {/* ========================================================================= */}
-        {/* AUTOMATED QUALITY DETECTION & AVAILABILITY SYSTEM: PRE-FLIGHT STATUS CARD */}
-        {/* ========================================================================= */}
-        <section
-          aria-label="Source analysis"
-          className="mt-5 overflow-hidden rounded-xl border border-border bg-surface/70 shadow-[var(--shadow-glass)] transition-interactive"
-        >
-          {/* Top Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-elevated/50 px-3.5 py-2 sm:px-4">
-            <div className="flex items-center gap-2">
-              <span className="size-2 rounded-full bg-success" />
-              <span className="font-mono text-xs font-medium uppercase tracking-wide text-muted">
-                Source analysis
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success border border-success/30">
-                <ShieldCheck className="size-3.5" />
-                Ready
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowTelemetry((prev) => !prev)}
-                className="flex items-center gap-1 text-[11px] text-subtle hover:text-fg cursor-pointer transition-colors"
-                aria-expanded={showTelemetry}
-              >
-                <span>Telemetry</span>
-                {showTelemetry ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
-              </button>
-            </div>
-          </div>
-
-          {/* Summary */}
-          <div className="p-3.5 sm:p-4">
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-fg leading-snug">
-                {preFlight.qualityCount} qualities · {preFlight.maxQualityLabel} · {preFlight.pipelineStrategy}
-              </p>
-              <p className="mt-1 text-xs text-muted leading-relaxed">
-                Streams are analyzed and paired with matching audio — files save without re-encoding.
-              </p>
-            </div>
-
-            {/* Pre-Flight Metric Specs Grid */}
-            <div className="mt-3.5 grid grid-cols-2 gap-2 sm:grid-cols-4 pt-1">
-              <div className="rounded-lg bg-surface/70 border border-border/80 p-2.5">
-                <div className="flex items-center gap-1.5 text-[11px] text-subtle font-medium">
-                  <Activity className="size-3 text-subtle" />
-                  Max Source
-                </div>
-                <div className="mt-1 font-mono text-xs font-semibold text-fg">
-                  {preFlight.sourceMaxHeight > 0 ? `${preFlight.sourceMaxHeight}p` : "Audio"}
-                  <span className="ml-1 text-[10px] font-normal text-muted">
-                    {preFlight.sourceMaxHeight >= 2160
-                      ? "4K"
-                      : preFlight.sourceMaxHeight >= 1080
-                        ? "Full HD"
-                        : preFlight.sourceMaxHeight >= 720
-                          ? "HD"
-                          : "SD"}
-                  </span>
-                </div>
-              </div>
-
-              <div className="rounded-lg bg-surface/70 border border-border/80 p-2.5">
-                <div className="flex items-center gap-1.5 text-[11px] text-subtle font-medium">
-                  <Zap className="size-3 text-subtle" />
-                  Pipeline
-                </div>
-                <div className="mt-1 font-mono text-xs font-semibold text-fg truncate" title={preFlight.pipelineStrategy}>
-                  {preFlight.pipelineStrategy.split(" ")[0]} Mux
-                </div>
-              </div>
-
-              <div className="rounded-lg bg-surface/70 border border-border/80 p-2.5">
-                <div className="flex items-center gap-1.5 text-[11px] text-subtle font-medium">
-                  <Cpu className="size-3 text-subtle" />
-                  Codecs
-                </div>
-                <div className="mt-1 font-mono text-xs font-semibold text-fg truncate" title={preFlight.codecsDetected.join(" · ")}>
-                  {preFlight.codecsDetected.slice(0, 3).join(", ")}
-                </div>
-              </div>
-
-              <div className="rounded-lg bg-surface/70 border border-border/80 p-2.5">
-                <div className="flex items-center gap-1.5 text-[11px] text-subtle font-medium">
-                  <Music className="size-3 text-subtle" />
-                  Audio Pairing
-                </div>
-                <div className="mt-1 font-mono text-xs font-semibold text-fg truncate" title={preFlight.audioPairingDetail}>
-                  {preFlight.audioPairingDetail}
-                </div>
-              </div>
-            </div>
-
-            {/* Source Warning if < 1080p */}
-            {!preFlight.is1080pVerified && preFlight.sourceMaxHeight > 0 ? (
-              <div className="mt-3 flex items-center gap-2 rounded-md bg-warn/10 border border-warn/20 px-3 py-2 text-xs text-warn">
-                <Info className="size-4 text-warn shrink-0" />
-                <span>
-                  Source uploaded at <strong>{preFlight.sourceMaxHeight}p</strong> max. 1080p is unavailable for this specific upload.
-                </span>
-              </div>
-            ) : null}
-
-            {/* Expandable Technical Telemetry */}
-            {showTelemetry ? (
-              <div className="mt-3 rounded-lg border border-border/70 bg-surface/90 p-3 text-xs space-y-2 text-muted animate-in fade-in duration-200">
-                <div className="flex items-center justify-between border-b border-border pb-1.5 text-[11px] font-semibold text-fg">
-                  <span>Pre-Flight Technical Diagnostics</span>
-                  <span className="font-mono text-subtle">{preFlight.rawStreamsCount} Raw Streams Detected</span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-                  <div>
-                    <span className="text-subtle font-medium">Transmux Strategy: </span>
-                    <span className="text-fg font-mono">DASH ISOBMFF Copy-Mux (Zero Loss)</span>
-                  </div>
-                  <div>
-                    <span className="text-subtle font-medium">Video/Audio Desync Guard: </span>
-                    <span className="text-success font-mono">Active (Timestamp Aligned)</span>
-                  </div>
-                  <div>
-                    <span className="text-subtle font-medium">NSig & BotGuard Bypass: </span>
-                    <span className="text-success font-mono">Pre-warmed & Verified</span>
-                  </div>
-                  <div>
-                    <span className="text-subtle font-medium">Captions Available: </span>
-                    <span className="text-fg font-mono">{video.captions.length} Tracks Ready</span>
-                  </div>
-                </div>
-              </div>
-            ) : null}
-          </div>
-        </section>
-
-        {/* Video Description */}
-        {video.description ? (
-          <div className="mt-3.5 text-xs">
-            <p className={cn("text-muted leading-relaxed", showDescription ? "whitespace-pre-wrap" : "line-clamp-2")}>
-              {video.description}
-            </p>
-            {video.description.length > 140 ? (
-              <button
-                type="button"
-                className="mt-1 font-medium text-fg hover:underline cursor-pointer"
-                onClick={() => setShowDescription((value) => !value)}
-              >
-                {showDescription ? "Show less" : "Read more"}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-
-        {/* Preset Category Switcher */}
-        <div className="mt-6 border-t border-border pt-5">
-          <div className="flex items-center justify-between gap-3 mb-3">
-            <div className="flex items-center overflow-x-auto no-scrollbar rounded-lg bg-surface p-1 border border-border max-w-full">
-              <button
-                type="button"
-                data-video-tab="video"
-                aria-pressed={activeTab === "video"}
-                aria-keyshortcuts="V"
-                onClick={() => selectTab("video")}
-                className={cn(
-                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-interactive duration-[var(--motion-quick)] cursor-pointer",
-                  activeTab === "video"
-                    ? "bg-accent text-accent-fg shadow-sm"
-                    : "text-muted hover:text-fg",
-                )}
-              >
-                <Film className="size-3.5" />
-                Video & Audio
-                {videoPresets.length ? <span className="opacity-70">({videoPresets.length})</span> : null}
-              </button>
-              <button
-                type="button"
-                data-video-tab="audio"
-                aria-pressed={activeTab === "audio"}
-                aria-keyshortcuts="A"
-                onClick={() => selectTab("audio")}
-                className={cn(
-                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-interactive duration-[var(--motion-quick)] cursor-pointer",
-                  activeTab === "audio"
-                    ? "bg-accent text-accent-fg shadow-sm"
-                    : "text-muted hover:text-fg",
-                )}
-              >
-                <Music className="size-3.5" />
-                Audio Only
-                {audioPresets.length ? <span className="opacity-70">({audioPresets.length})</span> : null}
-              </button>
-              <button
-                type="button"
-                data-video-tab="transcript"
-                aria-pressed={activeTab === "transcript"}
-                aria-keyshortcuts="T"
-                onClick={() => selectTab("transcript")}
-                className={cn(
-                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-interactive duration-[var(--motion-quick)] cursor-pointer",
-                  activeTab === "transcript"
-                    ? "bg-accent text-accent-fg shadow-sm"
-                    : "text-muted hover:text-fg",
-                )}
-              >
-                <FileText className="size-3.5" />
-                Transcript & Notes
-                {video.captions.length ? (
-                  <span className="opacity-70">({video.captions.length})</span>
-                ) : null}
-              </button>
-            </div>
-
-            {selected && activeTab !== "transcript" ? (
-              <span className="text-xs text-subtle font-mono hidden sm:inline">
-                {selected.ext.toUpperCase()} · {selected.codec ?? "Standard"}
-              </span>
-            ) : null}
-          </div>
-
-          {activeTab === "transcript" ? (
-            <div className="mt-4">
-              <Suspense fallback={<TranscriptSkeleton />}>
-                <TranscriptViewer
-                  videoId={video.id}
-                  signedIn={signedIn}
-                  videoTitle={video.title}
-                  captions={video.captions}
-                  onSeek={(seconds) => {
-                    setSeekTime(seconds);
-                    setPlaying(true);
-                  }}
-                />
-              </Suspense>
-            </div>
-          ) : (
-            <>
-              {/* ========================================================================= */}
-              {/* PRESET CARDS GRID WITH AVAILABILITY BADGES & CODEC PIPELINE DETAILS */}
-              {/* ========================================================================= */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {displayedPresets.map((preset) => {
-              const active = selected?.id === preset.id;
-              const resBadge = getResolutionBadge(preset);
-              const availability = getPresetAvailability(
-                preset,
-                video.formats,
-                bestPreset?.id,
-              );
-
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => onSelect(preset.id)}
-                  className={cn(
-                    "relative flex flex-col justify-between rounded-xl p-3.5 sm:p-4 text-left transition-interactive duration-[var(--motion-quick)] ease-[var(--ease-out)] cursor-pointer group",
-                    active
-                      ? "bg-accent/15 border-2 border-accent text-fg shadow-[var(--shadow-glass)] ring-1 ring-accent/30"
-                      : "bg-surface border border-border text-fg hover:border-border-strong hover:bg-elevated/70 hover:shadow-sm",
-                  )}
-                >
-                  {/* Top Row: Title, Resolution Badge, Availability Badge & Checkmark */}
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                        <span className="font-semibold text-sm sm:text-base leading-tight text-fg">
-                          {preset.title}
-                        </span>
-                        {/* Resolution Badge */}
-                        <span
-                          className={cn(
-                            "inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide",
-                            resBadge.className,
-                          )}
-                        >
-                          {resBadge.label}
-                        </span>
-                        {/* Availability Status Badge */}
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium border",
-                            availability.badgeColor,
-                          )}
-                        >
-                          {availability.icon === "target" ? (
-                            <Sparkles className="size-2.5" />
-                          ) : availability.icon === "zap" ? (
-                            <Zap className="size-2.5" />
-                          ) : availability.icon === "cpu" ? (
-                            <Cpu className="size-2.5" />
-                          ) : availability.icon === "music" ? (
-                            <Music className="size-2.5" />
-                          ) : (
-                            <Check className="size-2.5" />
-                          )}
-                          {availability.badgeText}
-                        </span>
-                      </div>
-
-                      {/* Selection Radio / Check Indicator */}
-                      <div className="shrink-0 flex items-center pt-0.5">
-                        {active ? (
-                          <span className="flex size-5 items-center justify-center rounded-full bg-accent text-accent-fg shadow-sm">
-                            <Check className="size-3 stroke-[3]" />
-                          </span>
-                        ) : (
-                          <span className="size-5 rounded-full border border-border group-hover:border-subtle transition-colors" />
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Middle Technical Specs: Size, Container, Codec Details */}
-                    <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
-                      <span className="font-mono font-medium text-fg">{formatBytes(preset.size)}</span>
-                      <span className="text-subtle">·</span>
-                      <span className="uppercase text-[11px] font-mono font-semibold text-subtle">
-                        {preset.ext}
-                      </span>
-                      <span className="text-subtle">·</span>
-                      <span className="text-[11px] text-muted font-medium">
-                        {availability.codecDetail}
-                      </span>
-                    </div>
-
-                    {/* Pipeline Execution Details */}
-                    <p className="mt-1.5 text-[11px] font-mono text-subtle leading-tight truncate">
-                      {availability.pipelineTitle}
-                    </p>
-                  </div>
-
-                  {/* Bottom Row: Pipeline Description & Dimensions */}
-                  <div className="mt-3 pt-2 border-t border-border/50 flex items-center justify-between text-[11px] text-subtle">
-                    <span className="truncate pr-2">{availability.pipelineDesc}</span>
-                    {preset.height ? (
-                      <span className="shrink-0 font-mono text-[10px] text-subtle bg-elevated px-1.5 py-0.5 rounded">
-                        {preset.height}p
-                      </span>
-                    ) : null}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {audioTracks.length > 1 && audioTracks.some((track) => track.exact) ? (
-            <label className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/70 px-3.5 py-3">
-              <span className="min-w-0">
-                <span className="block text-sm font-semibold text-fg">Audio track</span>
-                <span className="block text-[11px] text-muted">
-                  {audioTracks.some((track) => !track.exact)
-                    ? "Some tracks are unavailable — exact downloads need the yt-dlp listing."
-                    : "Downloads use exactly this track, never an arbitrary one."}
-                </span>
-              </span>
-              <select
-                value={audioTrackKey ?? audioTracks.find((track) => track.role === "original")?.key ?? audioTracks[0]?.key}
-                disabled={downloading}
-                onChange={(event) => onAudioTrackKey(event.target.value)}
-                className="h-9 max-w-[55%] truncate rounded-lg border border-border bg-surface px-2 text-xs text-fg"
-              >
-                {audioTracks.map((track) => (
-                  <option key={track.key} value={track.key} disabled={!track.exact}>
-                    {track.label}{track.exact ? "" : " (unavailable)"}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : null}
-
-          <ArchiveOptions
-            options={archiveOptions}
-            captions={video.captions}
-            hasChapters={chapters.length > 0}
-            isAudio={selected?.kind === "audio"}
-            disabled={downloading}
-            onChange={onArchiveOptions}
-          />
-
-          {/* Primary Download CTA Action */}
-        <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
-          <Button
-            size="lg"
-            className="h-13 flex-1 text-base font-semibold transition-interactive shadow-md active:scale-[0.99]"
-            data-primary-save
-            onClick={onDownload}
-            disabled={!selected || downloading}
-          >
-            {downloading ? (
-              <Loader2 className="size-5 animate-spin mr-2" />
-            ) : (
-              <Download className="size-5 mr-2" />
-            )}
-            {downloading && progress ? (
-              <span>
-                {progress.throttled ? "Throttled" : progress.label}
-                {progress.bytesPerSec ? ` · ${formatSpeed(progress.bytesPerSec)}` : ""}
-                {preparing ? ` (${formatElapsed(elapsedSec)})` : ` (${progress.percent}%)`}
-              </span>
-            ) : selected ? (
-              <span>
-                Download {selected.title}
-                <span className="font-normal opacity-85 ml-1.5">
-                  ({formatBytes(selected.size)} · {archiveOutputExt(selected.ext, archiveOptions).toUpperCase()})
-                </span>
-              </span>
-            ) : (
-              "Select a format"
-            )}
-          </Button>
-
-          <Button variant="secondary" size="lg" className="h-13 font-medium shrink-0" asChild>
-            <a href={video.url} target="_blank" rel="noreferrer">
-              <ExternalLink className="size-4 mr-2" />
-              YouTube
+              {video.author}
             </a>
-          </Button>
+          ) : (
+            <span className="font-medium text-fg">{video.author}</span>
+          )}
+          {meta.map((item, idx) => (
+            <span key={idx} className="flex items-center gap-2">
+              <span className="text-subtle">·</span>
+              <span>{item}</span>
+            </span>
+          ))}
+        </p>
+
+        <div role="group" aria-label="Video options" className="mt-4 grid grid-cols-3 rounded-lg border border-border bg-surface p-1">
+          {([
+            ["video", "Video", "Video & Audio", Film, videoPresets.length, "V"],
+            ["audio", "Audio", "Audio Only", Music, audioPresets.length, "A"],
+            ["transcript", "Transcript", "Transcript & Notes", FileText, video.captions.length, "T"],
+          ] as const).map(([tab, label, fullLabel, Icon, count, shortcut]) => (
+            <button
+              key={tab}
+              type="button"
+              data-video-tab={tab}
+              aria-label={fullLabel}
+              aria-pressed={activeTab === tab}
+              aria-keyshortcuts={shortcut}
+              onClick={() => selectTab(tab)}
+              className={cn(
+                "flex min-h-[44px] items-center justify-center gap-1 rounded-md px-1 py-1.5 text-xs font-medium transition-colors sm:gap-1.5",
+                activeTab === tab ? "bg-elevated text-fg ring-1 ring-accent" : "text-muted hover:text-fg",
+              )}
+            >
+              <Icon className={cn("hidden size-3.5 shrink-0 sm:block", activeTab === tab && "text-accent")} />
+              <span className="sm:hidden">{label}</span>
+              <span className="hidden sm:inline">{fullLabel}</span>
+              {count > 0 && <span className="hidden tabular-nums sm:inline">({count})</span>}
+            </button>
+          ))}
         </div>
+
+        {activeTab === "transcript" ? (
+          <div className="mt-4">
+            <Suspense fallback={<TranscriptSkeleton />}>
+              <TranscriptViewer
+                videoId={video.id}
+                signedIn={signedIn}
+                videoTitle={video.title}
+                captions={video.captions}
+                onSeek={(seconds) => {
+                  preview.seek(seconds);
+                }}
+              />
+            </Suspense>
+          </div>
+        ) : (
+          <>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 text-xs sm:text-sm">
+              <span className="text-muted tabular-nums wrap-anywhere" aria-live="polite">
+                {selected ? [
+                  selected.height ? `${selected.height}p` : selected.codec,
+                  archiveOutputExt(selected.ext, archiveOptions).toUpperCase(),
+                  formatBytes(selected.size),
+                  audioTracks.length > 1 && selectedAudioTrack?.label,
+                ].filter(Boolean).join(" · ") : "Choose a format"}
+              </span>
+              {displayedPresets.length > 0 && (
+                <button
+                  type="button"
+                  aria-expanded={showQuality}
+                  aria-controls={qualityId}
+                  onClick={() => setShowQuality((value) => !value)}
+                  className="inline-flex min-h-[44px] items-center gap-1 font-medium text-accent hover:underline"
+                >
+                  {showQuality ? "Hide options" : "Change quality"}
+                  <ChevronDown className={cn("size-4", showQuality && "rotate-180")} />
+                </button>
+              )}
+            </div>
+
+            <fieldset id={qualityId} hidden={!showQuality} className="min-w-0 pb-3">
+              <legend className="sr-only">Download quality</legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {displayedPresets.map((preset) => {
+                  const active = selected?.id === preset.id;
+                  const availability = getPresetAvailability(preset, video.formats, bestPreset?.id);
+                  return (
+                    <label
+                      key={preset.id}
+                      className={cn(
+                        "relative flex min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg border p-3 text-sm transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-fg",
+                        active
+                          ? "border-accent bg-accent/10"
+                          : "border-border bg-surface hover:border-border-strong hover:bg-elevated",
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        className="absolute inset-0 size-full cursor-pointer opacity-0"
+                        name={qualityId}
+                        value={preset.id}
+                        checked={active}
+                        onChange={() => onSelect(preset.id)}
+                      />
+                      <span className="flex items-center gap-2">
+                        <span className="font-semibold">{preset.title}</span>
+                        {preset.kind !== "audio" && <span className="text-xs text-muted">{resolutionLabel(preset)}</span>}
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "ml-auto flex size-5 shrink-0 items-center justify-center rounded-full border",
+                            active ? "border-accent bg-accent text-accent-fg" : "border-subtle",
+                          )}
+                        >
+                          {active && <Check className="size-3 stroke-[3]" />}
+                        </span>
+                      </span>
+                      <span className="text-xs text-muted wrap-anywhere">
+                        {formatBytes(preset.size)} · {preset.ext.toUpperCase()} · {availability.codecDetail}
+                      </span>
+                      <span className={cn("text-xs", availability.status === "optimal" ? "text-accent" : "text-subtle")}>
+                        {availability.badgeText}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+
+            {!preFlight.is1080pVerified && preFlight.sourceMaxHeight > 0 && activeTab === "video" ? (
+              <p className="mb-3 flex items-center gap-2 rounded-md bg-warn/10 px-3 py-2 text-xs text-warn">
+                <Info className="size-4 shrink-0" />
+                The highest available resolution for this video is {preFlight.sourceMaxHeight}p.
+              </p>
+            ) : null}
+
+            <Button
+              size="lg"
+              className="h-auto min-h-[52px] w-full flex-none whitespace-normal px-3 py-2 text-base font-semibold tabular-nums shadow-md"
+              data-primary-save
+              onClick={onDownload}
+              disabled={!selected || downloading}
+            >
+              {downloading ? <Loader2 className="size-5 animate-spin" /> : <Download className="size-5" />}
+              <span className="min-w-0 wrap-anywhere">
+                {downloading ? (
+                  progress ? (
+                    <>
+                      {progress.throttled ? "Throttled" : progress.label}
+                      {progress.bytesPerSec ? ` · ${formatSpeed(progress.bytesPerSec)}` : ""}
+                      {preparing ? ` (${formatElapsed(elapsedSec)})` : ` (${progress.percent}%)`}
+                    </>
+                  ) : "Preparing download…"
+                ) : selected ? `Download ${selected.title}` : "Select a format"}
+              </span>
+            </Button>
+          </>
+        )}
 
         {/* Real-time Progress Bar & Status */}
         {downloading && progress ? (
@@ -1532,6 +1085,7 @@ export function VideoPanel({
                 preparing && "progress-indeterminate",
               )}
               role="progressbar"
+              aria-label="Download progress"
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={preparing ? undefined : progress.percent}
@@ -1617,27 +1171,221 @@ export function VideoPanel({
         ) : null}
         {progress?.steps?.length ? <StepLog steps={progress.steps} /> : null}
 
-        {selected ? (
-          <p className="mt-4 text-xs leading-relaxed text-subtle">
-            {codecPlayHint(selected.codec, selected.ext)}
-          </p>
+        <div className="mt-4 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              const added = toggleFavorite({
+                id: video.id,
+                title: video.title,
+                author: video.author,
+                thumbnail: video.thumbnail,
+                duration: video.duration,
+                url: video.url,
+              }, !isStarred);
+              if (added === null) {
+                toast.error("Couldn’t update Favorites. Check the list size and browser storage.");
+                return;
+              }
+              toast.success(added ? "Saved to Favorites collection." : "Removed from Favorites.");
+            }}
+            aria-pressed={isStarred}
+            className={cn(secondaryAction, isStarred && "border-accent/50 bg-accent/15 text-accent")}
+          >
+            <Sparkles className="size-3.5 shrink-0 text-accent" />
+            {isStarred ? "Favorited" : "Save to Favorites"}
+          </button>
+          {onQueueIds ? (
+            <button
+              type="button"
+              onClick={() => onQueueIds([video.id])}
+              className={secondaryAction}
+            >
+              <ListPlus className="size-3.5 shrink-0 text-accent" />
+              Queue in Bulk
+            </button>
+          ) : null}
+          {onOpenTranscript ? (
+            <button
+              type="button"
+              onClick={() => onOpenTranscript(video.url)}
+              className={secondaryAction}
+            >
+              <FileText className="size-3.5 shrink-0 text-accent" />
+              Transcript Studio
+            </button>
+          ) : null}
+          {onWatchChannel && video.authorUrl ? (
+            <button
+              type="button"
+              onClick={() => onWatchChannel(video.authorUrl!, video.author)}
+              className={secondaryAction}
+            >
+              <Bell className="size-3.5 shrink-0 text-accent" />
+              <span className="line-clamp-2">Watch {video.author}</span>
+            </button>
+          ) : null}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-1 text-muted">
+          <Button variant="ghost" className="mr-auto min-h-[44px] gap-1.5 px-2 text-xs" asChild>
+            <a href={video.url} target="_blank" rel="noreferrer">
+              <ExternalLink className="size-4" /> YouTube
+            </a>
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="min-h-[44px] min-w-[44px]"
+            aria-label="Copy title"
+            title="Copy Title"
+            onClick={() => void copyTitle()}
+          >
+            <Copy className="size-4" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="min-h-[44px] min-w-[44px]"
+            aria-label="Copy link"
+            title="Copy Link"
+            onClick={() => void copyLink()}
+          >
+            <Link2 className="size-4" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="min-h-[44px] min-w-[44px]"
+            aria-label={canGoBack ? "Back to results" : "Start over"}
+            title={canGoBack ? "Back to search" : "Clear"}
+            onClick={onReset}
+          >
+            {canGoBack ? <ArrowLeft className="size-4" /> : <RotateCcw className="size-4" />}
+          </Button>
+        </div>
+
+        {activeTab !== "transcript" && (
+          <>
+            {audioTracks.length > 1 && audioTracks.some((track) => track.exact) ? (
+              <label className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/70 px-3.5 py-3">
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-fg">Audio track</span>
+                  <span className="block text-[11px] text-muted">
+                    {audioTracks.some((track) => !track.exact)
+                      ? "Some tracks are unavailable — exact downloads need the yt-dlp listing."
+                      : "Downloads use exactly this track, never an arbitrary one."}
+                  </span>
+                </span>
+                <select
+                  value={audioTrackKey ?? audioTracks.find((track) => track.role === "original")?.key ?? audioTracks[0]?.key}
+                  disabled={downloading}
+                  onChange={(event) => onAudioTrackKey(event.target.value)}
+                  className="h-11 max-w-[55%] truncate rounded-lg border border-border bg-surface px-2 text-xs text-fg"
+                >
+                  {audioTracks.map((track) => (
+                    <option key={track.key} value={track.key} disabled={!track.exact}>
+                      {track.label}{track.exact ? "" : " (unavailable)"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+
+            <ArchiveOptions
+              options={archiveOptions}
+              captions={video.captions}
+              hasChapters={chapters.length > 0}
+              isAudio={selected?.kind === "audio"}
+              disabled={downloading}
+              onChange={onArchiveOptions}
+            />
+
+            {selected ? (
+              <p className="mt-4 text-xs leading-relaxed text-subtle">
+                {codecPlayHint(selected.codec, selected.ext)}
+              </p>
+            ) : null}
+
+            {activeTab === "audio" ? (
+              <Suspense fallback={<AudioStudioSkeleton />}>
+                <AudioStudio
+                  videoId={video.id}
+                  title={video.title}
+                  author={video.author}
+                  duration={video.duration}
+                  chapters={chapters}
+                  audioPreset={selected?.kind === "audio" ? selected : (audioPresets[0] ?? null)}
+                />
+              </Suspense>
+            ) : null}
+          </>
+        )}
+
+        {/* Video Description */}
+        {video.description ? (
+          <div className="mt-3 text-sm wrap-anywhere">
+            <p className={cn("text-muted leading-relaxed", showDescription ? "whitespace-pre-wrap" : "line-clamp-2")}>
+              {video.description}
+            </p>
+            {video.description.length > 140 ? (
+              <button
+                type="button"
+                className="min-h-[44px] font-medium text-fg hover:underline cursor-pointer"
+                aria-expanded={showDescription}
+                onClick={() => setShowDescription((value) => !value)}
+              >
+                {showDescription ? "Show less" : "Read more"}
+              </button>
+            ) : null}
+          </div>
         ) : null}
 
-        {activeTab === "audio" ? (
-          <Suspense fallback={<AudioStudioSkeleton />}>
-            <AudioStudio
-              videoId={video.id}
-              title={video.title}
-              author={video.author}
-              duration={video.duration}
-              chapters={chapters}
-              audioPreset={selected?.kind === "audio" ? selected : (audioPresets[0] ?? null)}
-            />
-          </Suspense>
-        ) : null}
-            </>
-          )}
-        </div>
+        <details className="group mt-4 rounded-lg border border-border bg-surface">
+          <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-3 text-xs font-medium hover:bg-elevated/40 [&::-webkit-details-marker]:hidden">
+            <Activity className="size-4 text-subtle" />
+            Source analysis
+            <ChevronDown className="ml-auto size-4 text-subtle group-open:rotate-180" />
+          </summary>
+          <div className="space-y-3 border-t border-border p-4 text-xs text-muted wrap-anywhere">
+            <p className="font-medium text-fg">
+              {preFlight.qualityCount} presets · {preFlight.rawStreamsCount} raw streams · {video.captions.length} caption tracks
+            </p>
+            <dl className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <dt className="text-subtle">Source</dt>
+                <dd>{[
+                  preFlight.maxQualityLabel,
+                  isShort && "YouTube Short",
+                  diagnostics.aspectRatio,
+                  diagnostics.isHdr && "HDR",
+                  diagnostics.maxFps && `${diagnostics.maxFps} fps`,
+                ].filter(Boolean).join(" · ")}</dd>
+              </div>
+              <div>
+                <dt className="text-subtle">Codecs</dt>
+                <dd>{preFlight.codecsDetectedStr}</dd>
+              </div>
+              <div>
+                <dt className="text-subtle">Processing</dt>
+                <dd>{preFlight.pipelineStrategy}</dd>
+              </div>
+              <div>
+                <dt className="text-subtle">Audio pairing</dt>
+                <dd>{preFlight.audioPairingDetail}</dd>
+              </div>
+            </dl>
+            {selectedDetails && (
+              <div className="space-y-1 border-t border-border pt-3">
+                <p className="font-medium text-fg">{selectedDetails.pipelineTitle}</p>
+                <p>{selectedDetails.pipelineDesc}</p>
+                <p>{[
+                  diagnostics.estimatedMbPerMin && `~${diagnostics.estimatedMbPerMin} MB/min`,
+                  etaLabel && `ETA ${etaLabel} at ${bandwidthMbps} Mbps`,
+                ].filter(Boolean).join(" · ")}</p>
+              </div>
+            )}
+          </div>
+        </details>
 
         {/* Collapsible Advanced Accordions */}
         <div className="mt-6 space-y-2.5 border-t border-border pt-4">
@@ -1674,8 +1422,7 @@ export function VideoPanel({
                       videoTitle={video.title}
                       captions={video.captions}
                       onSeek={(seconds) => {
-                        setSeekTime(seconds);
-                        setPlaying(true);
+                        preview.seek(seconds);
                       }}
                     />
                   </Suspense>
@@ -1734,8 +1481,7 @@ export function VideoPanel({
                           type="button"
                           className="flex min-w-0 flex-1 items-baseline gap-3 text-left cursor-pointer group"
                           onClick={() => {
-                            setSeekTime(chapter.start);
-                            setPlaying(true);
+                            preview.seek(chapter.start);
                           }}
                           title="Preview from this chapter"
                         >
@@ -1854,8 +1600,7 @@ export function VideoPanel({
                             type="button"
                             className="flex min-w-0 flex-1 items-baseline gap-3 text-left cursor-pointer group"
                             onClick={() => {
-                              setSeekTime(segment.start);
-                              setPlaying(true);
+                              preview.seek(segment.start);
                             }}
                             title="Preview from this segment"
                           >
@@ -2106,15 +1851,16 @@ export function VideoPanel({
                       <button
                         key={filter.id}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => setFormatFilter(filter.id)}
                         className={cn(
-                          "rounded-full border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer",
+                          "min-h-11 rounded-full border px-3 py-1 font-mono text-xs transition-colors cursor-pointer",
                           active
-                            ? "border-accent/40 bg-accent/15 text-accent"
+                            ? "border-accent bg-accent text-accent-fg"
                             : "border-border bg-elevated/60 text-muted hover:text-fg",
                         )}
                       >
-                        {filter.label} <span className="opacity-60">{count}</span>
+                        {filter.label} <span className="tabular-nums">{count}</span>
                       </button>
                     );
                   })}

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { GUEST } from "./guest-copy.ts";
 import { describeSessionStatus } from "./session-status.ts";
 
 const NOW = 1_700_000_000_000;
@@ -16,7 +17,10 @@ test("no cookies reads as no session, not a broken one", () => {
   const status = describeSessionStatus("", NOW);
   assert.equal(status.level, "none");
   assert.equal(status.count, 0);
-  assert.match(status.detail, /No YouTube cookies saved/);
+  assert.match(status.detail, /No YouTube session connected/);
+  assert.match(GUEST.vaultBody, /If a download is blocked, you can add a YouTube session/);
+  assert.ok(status.detail.includes(GUEST.vaultBody));
+  assert.ok(GUEST.login.includes(GUEST.vaultBody));
 });
 
 test("a parseable jar is labeled saved without claiming a live session", () => {
