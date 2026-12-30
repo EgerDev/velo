@@ -1,9 +1,7 @@
 const sessionHelp = "If a download is blocked, you can add a YouTube session.";
 
-/** One source of guest-mode language so the header, hero, vault, and login stay aligned. */
+/** One source of guest-mode language so the header, vault, and login stay aligned. */
 export const GUEST = {
-  chip: "Guest",
-  hero: "Paste a link or search YouTube.",
   noSession: `No YouTube session connected. ${sessionHelp}`,
   vaultTitle: "YouTube session (optional)",
   vaultBody: sessionHelp,

@@ -4,7 +4,7 @@ import type { CaptionTrack, VideoPreset } from "./youtube-types.ts";
 
 export type QualityCeiling = "best" | "4k" | "1080p" | "720p" | "480p" | "audio";
 export type CodecPreference = "auto" | "H.264" | "VP9" | "AV1";
-export type ThemePreference = "system" | "dark" | "light";
+export type ThemePreference = "system" | "dark" | "landscape" | "light";
 export type DensityPreference = "comfortable" | "compact";
 export type AccentPalette = "amber" | "crimson" | "emerald" | "cobalt" | "violet";
 export type FontScale = "sm" | "md" | "lg";
@@ -52,7 +52,7 @@ export const STORAGE_KEY = "velo-preferences:v1";
 
 const QUALITY_VALUES = new Set<QualityCeiling>(["best", "4k", "1080p", "720p", "480p", "audio"]);
 const CODEC_VALUES = new Set<CodecPreference>(["auto", "H.264", "VP9", "AV1"]);
-const THEME_VALUES = new Set<ThemePreference>(["system", "dark", "light"]);
+const THEME_VALUES = new Set<ThemePreference>(["system", "dark", "landscape", "light"]);
 const DENSITY_VALUES = new Set<DensityPreference>(["comfortable", "compact"]);
 const ACCENT_VALUES = new Set<AccentPalette>(["amber", "crimson", "emerald", "cobalt", "violet"]);
 const SCALE_VALUES = new Set<FontScale>(["sm", "md", "lg"]);

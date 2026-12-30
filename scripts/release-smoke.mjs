@@ -10,13 +10,39 @@ try {
     page.setDefaultTimeout(10000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.addInitScript(() => {
-      localStorage.setItem("velo-preferences:v1", JSON.stringify({ theme: "light", reducedMotion: true }));
+    const settings = page.getByRole("button", { name: "Menu", exact: true });
+    const photoRequests = [];
+    page.on("request", (request) => {
+      if (request.url().includes("dusk-landscape")) photoRequests.push(request.url());
     });
     await page.goto(origin);
+    await page.locator('html[data-theme="dark"]:not([data-landscape])').waitFor();
+    const input = page.getByRole("textbox", { name: "YouTube link or search" });
+    await input.fill("Costa Rica");
+    await settings.click();
+    assert.ok(await page.getByRole("radio", { name: "Dusk", exact: true }).isChecked());
+    assert.equal(photoRequests.length, 0);
+    await page.getByRole("radio", { name: "Dusk Landscape" }).check();
+    await page.locator("html[data-landscape]").waitFor();
+    assert.equal(await input.inputValue(), "Costa Rica");
+    await page.reload();
+    await page.locator('html[data-theme="dark"][data-landscape]').waitFor();
+    assert.ok(photoRequests.length > 0);
+    await settings.click();
+    await page.getByRole("radio", { name: "Dusk", exact: true }).check();
+    await page.locator("html:not([data-landscape])").waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Try a sample" }).click();
+    await page.getByRole("button", { name: /4K HDR demo/ }).waitFor();
+    await page.getByRole("button", { name: "Hide samples" }).click();
+
+    await page.evaluate(() => {
+      localStorage.setItem("velo-preferences:v1", JSON.stringify({ theme: "light", reducedMotion: true }));
+    });
+    await page.reload();
     await page.locator('html[data-theme="light"][data-motion="reduced"]').waitFor();
     await page.getByText("Sign in", { exact: true }).first().waitFor();
-    for (const name of ["Library", "Defaults", "Guide"]) {
+    for (const name of ["Library", "Menu"]) {
       const trigger = page.getByRole("button", { name, exact: true });
       await trigger.click();
       const menu = page.locator(`[id="${await trigger.getAttribute("aria-controls")}"]`);
@@ -26,6 +52,14 @@ try {
       assert.ok(box && box.width >= 300, `${name} controls are too narrow to read`);
       if (name === "Library") await menu.getByText("Backup", { exact: true }).waitFor();
       assert.ok(box && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= 720, name);
+      if (name === "Menu") {
+        for (const [label, content] of [["Defaults", "Smart defaults"], ["Guide", "Chrome / Brave"]]) {
+          const section = menu.getByRole("button", { name: label, exact: true });
+          await section.click();
+          await menu.getByText(content, { exact: true }).waitFor();
+          await section.click();
+        }
+      }
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "detached" });
       assert.ok(await trigger.evaluate((node) => node === document.activeElement));
@@ -33,7 +67,9 @@ try {
 
     // Switching disclosures from the keyboard must leave just one panel open.
     const library = page.getByRole("button", { name: "Library", exact: true });
-    await page.getByRole("button", { name: "Defaults", exact: true }).click();
+    await settings.click();
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await page.getByRole("link", { name: "Sign in", exact: true }).evaluate((node) => node === document.activeElement));
     await page.keyboard.press("Shift+Tab");
     assert.ok(await library.evaluate((node) => node === document.activeElement));
     await page.locator("[data-header-panel]").waitFor({ state: "detached" });
@@ -53,12 +89,14 @@ try {
     await page.keyboard.press("Escape");
     assert.ok(await library.evaluate((node) => node === document.activeElement));
 
-    await page.getByRole("button", { name: /^No session/ }).click();
+    await settings.click();
+    await page.getByRole("button", { name: /^YouTube session/ }).click();
     const session = page.getByRole("region", { name: "YouTube session" });
     assert.ok(await session.evaluate((node) => node === document.activeElement));
     await page.keyboard.press("Tab");
     assert.ok(await session.evaluate((node) => node.contains(document.activeElement)));
 
+    await settings.click();
     const shortcuts = page.getByRole("button", { name: "Keyboard shortcuts" });
     await shortcuts.click();
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -69,7 +107,7 @@ try {
     }
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
-    assert.ok(await shortcuts.evaluate((node) => node === document.activeElement));
+    assert.ok(await settings.evaluate((node) => node === document.activeElement));
 
     await page.getByRole("tab", { name: "Transcript" }).click();
     await page.locator('input[accept*=".srt"]').setInputFiles({
@@ -95,6 +133,10 @@ try {
       assert.ok(await account.evaluate((button) =>
         button.getBoundingClientRect().top < document.querySelector("header a").getBoundingClientRect().bottom,
       ));
+      await library.click();
+      await page.getByRole("button", { name: "Watch Later", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Liked Videos", exact: true }).waitFor();
+      await page.keyboard.press("Escape");
       await account.click();
       await page.getByRole("button", { name: "Sign out", exact: true }).waitFor();
       await page.keyboard.press("Escape");

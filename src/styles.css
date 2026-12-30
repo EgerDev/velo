@@ -12,6 +12,7 @@
 @import "@fontsource/ibm-plex-mono/600.css";
 @import "@fontsource/instrument-serif/400.css";
 @import "@fontsource/instrument-serif/400-italic.css";
+@import "./dusk.css";
 
 @utility transition-interactive {
   transition-property: color, background-color, border-color, box-shadow, opacity, transform, scale, translate;
@@ -20,7 +21,7 @@
 }
 
 @theme {
-  --color-bg: #0a0a0b;
+  --color-bg: #0e0e10;
   --color-surface: #121214;
   --color-elevated: #1a1a1e;
   --color-fg: #f4f4f5;
@@ -96,7 +97,7 @@
     -moz-osx-font-smoothing: grayscale;
     -webkit-text-size-adjust: 100%;
     color-scheme: dark;
-    --palette-amber: #e0a43c;
+    --palette-amber: #ffbf68;
     --palette-crimson: #f05a5a;
     --palette-emerald: #38c98a;
     --palette-cobalt: #5ba4ff;
@@ -183,9 +184,7 @@
   body {
     font-family: var(--font-sans);
     line-height: var(--leading-normal);
-    background:
-      radial-gradient(1200px 480px at 50% -12%, color-mix(in oklab, var(--color-accent) 8%, transparent), transparent 70%),
-      linear-gradient(180deg, #141416 0%, var(--color-bg) 34%, var(--color-bg) 100%);
+    background: var(--color-bg);
   }
 
   h1,

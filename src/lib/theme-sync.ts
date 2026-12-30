@@ -3,7 +3,7 @@ import { usePreferencesStore, type ThemePreference } from "./preferences-store.t
 
 export function resolveEffectiveTheme(pref: ThemePreference, systemPrefersDark: boolean): "dark" | "light" {
   if (pref === "light") return "light";
-  if (pref === "dark") return "dark";
+  if (pref === "dark" || pref === "landscape") return "dark";
   return systemPrefersDark ? "dark" : "light";
 }
 
@@ -24,6 +24,7 @@ export function useSyncThemeAndDensity() {
     const apply = () => {
       const effective = resolveEffectiveTheme(theme, media ? media.matches : true);
       root.dataset.theme = effective;
+      root.toggleAttribute("data-landscape", theme === "landscape");
       root.style.colorScheme = effective;
       const chrome = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
       if (chrome) chrome.content = getComputedStyle(root).getPropertyValue("--color-bg").trim();

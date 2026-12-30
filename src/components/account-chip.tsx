@@ -2,7 +2,6 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { SignedIn, SignedOut, UserButton } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
-import { GUEST } from "@/lib/guest-copy";
 
 export function AccountChip({ mobileMenu }: { mobileMenu: (content: ReactNode) => ReactNode }) {
   const { isPending } = useCurrentUserState();
@@ -17,10 +16,9 @@ export function AccountChip({ mobileMenu }: { mobileMenu: (content: ReactNode) =
   return (
     <div className="flex min-w-0 items-center gap-3 text-fg">
       <SignedOut>
-        <span className="hidden text-xs text-subtle lg:inline">{GUEST.chip}</span>
         <Link
           to="/login"
-          className="glass inline-flex min-h-[44px] items-center rounded-md px-2 sm:px-4 text-sm font-medium text-fg transition-[transform,box-shadow] duration-[var(--motion-quick)] hover:shadow-[var(--shadow-border-hover)] active:scale-[0.96]"
+          className="inline-flex min-h-[44px] items-center rounded-full border border-border bg-fg/5 px-4 text-sm font-medium text-fg backdrop-blur-md transition-interactive hover:bg-fg/10 active:scale-[0.97]"
         >
           Sign in
         </Link>

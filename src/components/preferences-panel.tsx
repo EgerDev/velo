@@ -41,7 +41,8 @@ const CODECS: { id: CodecPreference; label: string }[] = [
 ];
 
 const THEMES: { id: ThemePreference; label: string }[] = [
-  { id: "dark", label: "Dark" },
+  { id: "dark", label: "Dusk" },
+  { id: "landscape", label: "Dusk Landscape" },
   { id: "light", label: "Light" },
   { id: "system", label: "System" },
 ];
@@ -118,6 +119,20 @@ function PreferenceChoices<T extends string | number>({
         ))}
       </div>
     </fieldset>
+  );
+}
+
+export function ThemeChoices() {
+  const theme = usePreferencesStore((s) => s.theme);
+  const update = usePreferencesStore((s) => s.update);
+  return (
+    <PreferenceChoices
+      label="Theme"
+      options={THEMES}
+      value={theme}
+      onChange={(next) => update({ theme: next })}
+      layout="grid grid-cols-2"
+    />
   );
 }
 
@@ -217,13 +232,6 @@ export function PreferencesPanel() {
           Transcript Studio uses this track when available. A language in the link takes priority.
         </p>
       </div>
-
-      <PreferenceChoices
-        label="Theme"
-        options={THEMES}
-        value={prefs.theme}
-        onChange={(theme) => prefs.update({ theme })}
-      />
 
       <PreferenceChoices
         label="Density"

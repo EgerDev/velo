@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ChevronDown, Cookie } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { PendingCookieImport } from "@/components/cookie-import";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
@@ -22,7 +21,6 @@ const CookieImport = lazy(() =>
  */
 export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number } = {}) {
   const { user, isPending } = useCurrentUserState();
-  const count = useCookieStore((state) => state.count);
   const clear = useCookieStore((state) => state.clear);
   const setRaw = useCookieStore((state) => state.setRaw);
   const [expanded, setExpanded] = useState(false);
@@ -98,9 +96,7 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
     });
   }, [isPending, userId]);
 
-  if (isPending) {
-    return <div className="panel mt-8 h-14 animate-pulse" />;
-  }
+  if (isPending || (!user && !revealSignal)) return null;
 
   if (!user) {
     return (
@@ -117,36 +113,7 @@ export function LazyCookieImport({ revealSignal = 0 }: { revealSignal?: number }
     );
   }
 
-  if (!expanded) {
-    return (
-      <div id="session-cookies" className="panel mt-8 scroll-mt-20 overflow-hidden">
-        <button
-          type="button"
-          aria-expanded={false}
-          className="flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-elevated/30"
-          onClick={() => setExpanded(true)}
-          onPointerEnter={() => void loadCookieImport()}
-          onFocus={() => void loadCookieImport()}
-        >
-          <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-fg">
-            <Cookie className="size-4 text-subtle" />
-            YouTube session
-            {vaultRead?.accountId === user.id && count > 0 ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success/15 px-2 py-0.5 font-mono text-[11px] font-medium text-success">
-                <span className="size-1.5 rounded-full bg-success" />
-                {count} cookies
-              </span>
-            ) : (
-              <span className="rounded-full bg-elevated px-2 py-0.5 font-mono text-[11px] text-subtle">
-                optional
-              </span>
-            )}
-          </span>
-          <ChevronDown className="size-4 text-subtle" />
-        </button>
-      </div>
-    );
-  }
+  if (!expanded) return null;
 
   if (vaultRead?.accountId !== user.id) {
     return (

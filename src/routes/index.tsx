@@ -40,7 +40,7 @@ function Home() {
   // Remount all personal panels and their local state on owner changes. Only
   // the first resolved session may consume the original navigation.
   return (
-    <div className="min-h-dvh pb-[env(safe-area-inset-bottom)]">
+    <div className="relative isolate min-h-dvh pb-[env(safe-area-inset-bottom)]">
       <HomeWorkspace key={owner} owner={owner} signedIn={Boolean(user)}
         isPending={isPending || hydratedOwner !== owner} opened={opened}
         revealSession={() => setSessionReveal((n) => n + 1)} />
@@ -424,7 +424,7 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
 
   return (
     <HomeLayout
-      hasVideo={Boolean(video)}
+      hasContent={Boolean(video || results)}
       downloading={downloading}
       hydrated={hydrated}
       isPending={isPending}
@@ -500,6 +500,7 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
             updateUrl(next);
           }}
           onLookup={(raw) => void lookup(raw)}
+          onReviewSession={reviewSession}
           onClearError={() => {
             setError(null);
             setStatus("idle");

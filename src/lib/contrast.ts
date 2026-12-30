@@ -37,7 +37,7 @@ export function meetsAaa(foreground: string, background: string, large = false):
 
 /** Keep in sync with `src/styles.css` @theme. */
 export const PALETTE = {
-  bg: "#0a0a0b",
+  bg: "#0e0e10",
   surface: "#121214",
   elevated: "#1a1a1e",
   fg: "#f4f4f5",
@@ -46,7 +46,7 @@ export const PALETTE = {
   // These two drifted: they still held the pre-rebrand neutral gray, so the
   // guard was locking a palette the app hasn't shipped since the gold accent
   // landed — and would have kept passing through a real regression.
-  accent: "#e0a43c",
+  accent: "#ffbf68",
   accentFg: "#191006",
   danger: "#f0a090",
   success: "#9fbf9a",

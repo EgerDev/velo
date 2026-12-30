@@ -1,0 +1,138 @@
+@layer components {
+  /* Only the landscape preference requests the photograph. The dark base also
+     covers the area below the fold and remains visible if the image fails. */
+  /* Photo from the Dusk mockup, https://images.unsplash.com/photo-1506905925346-21bda4d32df4 */
+  html[data-landscape] .dusk-sky {
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: -1;
+    height: clamp(490px, 67vh, 740px);
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 48% 60% at 50% 55%, #0b080e72, transparent),
+      linear-gradient(90deg, #0e0e1021, transparent 38%, transparent 70%, #0e0e101c),
+      linear-gradient(180deg, #11101794, #17141c30 38%, #1010136e 55%, #0e0e10f2 92%, var(--color-bg)),
+      url("./assets/dusk-landscape.jpg") center 40% / cover;
+    animation: dusk-fade var(--motion-medium) var(--ease-smooth-out);
+  }
+
+  @keyframes dusk-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  .dusk-header {
+    min-height: calc(90px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) max(5%, (100% - 1300px) / 2) 0;
+  }
+
+  .dusk-header > a .font-display {
+    font-size: 2.75rem;
+    line-height: 1;
+    letter-spacing: -0.04em;
+  }
+
+  .dusk-header > a > span[aria-hidden] { height: 1rem; width: 4px; }
+
+  .dusk-intro {
+    width: min(690px, 100% - 48px);
+    padding-top: clamp(72px, 13vh, 155px);
+    animation: dusk-enter var(--motion-fast) var(--ease-smooth-out);
+  }
+
+  @keyframes dusk-enter {
+    from { translate: 0 6px; }
+    to { translate: 0 0; }
+  }
+
+  .dusk-title {
+    margin-bottom: 45px;
+    font-size: clamp(4.75rem, 8vw, 6.75rem);
+    line-height: var(--leading-display);
+    text-align: center;
+    word-spacing: 0.035em;
+    letter-spacing: -0.032em;
+    text-shadow: 0 3px 38px #0005;
+    color: #fffaf1;
+  }
+
+  .dusk-title em {
+    color: color-mix(in srgb, var(--color-accent) 50%, white);
+    letter-spacing: -0.04em;
+  }
+
+  html[data-theme="light"] .dusk-title {
+    color: var(--color-fg);
+    text-shadow: none;
+  }
+
+  html[data-theme="light"] .dusk-title em { color: var(--color-accent); }
+
+  .dusk-source {
+    background: color-mix(in srgb, var(--color-elevated) 94%, transparent);
+    box-shadow: inset 0 1px 0 #ffffff0c, 0 15px 50px #0004, 0 2px 5px #0002;
+    backdrop-filter: blur(14px);
+  }
+
+  html[data-theme="light"] .dusk-source {
+    background: var(--color-surface);
+    box-shadow: var(--shadow-soft);
+  }
+
+  .dusk-source:focus-within {
+    border-color: var(--color-accent);
+    outline: 3px solid color-mix(in srgb, var(--color-accent) 16%, transparent);
+  }
+
+  .dusk-submit {
+    background-image: linear-gradient(color-mix(in srgb, var(--color-accent) 80%, white), var(--color-accent));
+    box-shadow: inset 0 1px #fff4, 0 1px 4px #0002;
+  }
+
+  html[data-theme="light"] .dusk-submit { background-image: none; }
+  .dusk-submit svg { transition: translate var(--motion-quick) var(--ease-out); }
+
+  .sample-fan > span {
+    transition: transform var(--motion-fast) var(--ease-smooth-out);
+  }
+
+  .sample-fan > span + span { margin-left: -18px; }
+  .sample-fan > span:first-child { transform: rotate(-12deg); }
+  .sample-fan > span:nth-child(2) { transform: translateY(-3px); }
+  .sample-fan > span:last-child { transform: rotate(12deg); }
+
+  @media (hover: hover) {
+    .sample-toggle:hover .sample-fan > span:first-child { transform: translate(-4px, -2px) rotate(-18deg); }
+    .sample-toggle:hover .sample-fan > span:nth-child(2) { transform: translateY(-8px); }
+    .sample-toggle:hover .sample-fan > span:last-child { transform: translate(4px, -2px) rotate(18deg); }
+    .dusk-submit:hover svg { translate: 2px 0; }
+  }
+
+  .sample-shelf {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows var(--motion-fast) var(--ease-smooth-out), opacity var(--motion-quick);
+  }
+
+  .sample-shelf[aria-hidden="true"] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  @media (max-width: 690px) {
+    .dusk-header { min-height: calc(73px + env(safe-area-inset-top)); padding-inline: 18px; }
+    .dusk-header > a .font-display { font-size: 2.375rem; }
+    .dusk-intro { width: calc(100% - 36px); }
+    .dusk-title { font-size: clamp(3.375rem, 13vw, 4.6875rem); margin-bottom: 38px; }
+  }
+
+  @media (max-width: 380px) {
+    .dusk-header { padding-inline: 12px; }
+    .dusk-intro { width: calc(100% - 24px); }
+  }
+
+  @media (max-height: 600px) {
+    .dusk-intro { padding-top: 28px; }
+    .dusk-title { margin-bottom: 24px; font-size: 3.5rem; }
+  }
+}

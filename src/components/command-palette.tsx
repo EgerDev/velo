@@ -13,6 +13,7 @@ import {
   LogIn,
   Monitor,
   Moon,
+  Mountain,
   Palette,
   RefreshCw,
   Search,
@@ -199,11 +200,19 @@ export function CommandPalette({
   const appearanceActions: Action[] = [
     {
       id: "theme-dark",
-      label: "Theme: Dark",
-      hint: theme === "dark" ? "Active" : "Archival obsidian",
+      label: "Theme: Dusk",
+      hint: theme === "dark" ? "Active" : "Solid dark background",
       keywords: ["theme", "dark", "appearance", "color"],
       icon: Moon,
       run: () => updatePrefs({ theme: "dark" }),
+    },
+    {
+      id: "theme-landscape",
+      label: "Theme: Dusk Landscape",
+      hint: theme === "landscape" ? "Active" : "Mountain background",
+      keywords: ["theme", "dark", "landscape", "mountains", "photo", "background"],
+      icon: Mountain,
+      run: () => updatePrefs({ theme: "landscape" }),
     },
     {
       id: "theme-light",

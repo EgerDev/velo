@@ -1,4 +1,5 @@
-import { Film } from "lucide-react";
+import { useId, useState } from "react";
+import { ChevronDown, Film } from "lucide-react";
 import { parseVideoId } from "@/lib/youtube";
 import { cn } from "@/lib/utils";
 
@@ -73,6 +74,46 @@ export function SampleChipRow({ samples, onPick, className }: SampleChipRowProps
           </button>
         );
       })}
+    </div>
+  );
+}
+
+export function SamplePicker({ samples, onPick }: SampleChipRowProps) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div className="w-full">
+      <button
+        type="button"
+        className="sample-toggle mx-auto flex min-h-11 items-center gap-2 rounded-full px-3 text-sm text-muted transition-colors hover:text-fg"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+      >
+        <span aria-hidden className="sample-fan mr-1 flex">
+          {[1, 3, 0].map((index) => {
+            const videoId = samples[index] && parseVideoId(samples[index].query);
+            return videoId && (
+              <span key={videoId} className="relative grid h-[25px] w-[34px] place-items-center overflow-hidden rounded-[5px] border border-fg/70 bg-elevated shadow-md">
+                <Film className="size-3" />
+                <img
+                  alt="" width="34" height="25"
+                  className="absolute inset-0 size-full object-cover"
+                  src={`https://i.ytimg.com/vi/${videoId}/default.jpg`}
+                  onError={(event) => { event.currentTarget.hidden = true; }}
+                />
+              </span>
+            );
+          })}
+        </span>
+        {open ? "Hide samples" : "Try a sample"}
+        <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
+      </button>
+      <div id={id} className="sample-shelf" inert={!open} aria-hidden={!open}>
+        <div className="min-h-0 overflow-hidden">
+          <SampleChipRow samples={samples} onPick={onPick} className="mt-3 flex-wrap justify-center gap-1.5 [&>span]:hidden [&>button]:focus-visible:outline-offset-[-3px]" />
+        </div>
+      </div>
     </div>
   );
 }

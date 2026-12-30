@@ -76,6 +76,11 @@ test("readPreferences and writePreferences round-trip via custom storage", () =>
     key: (i) => [...map.keys()][i] ?? null,
     get length() { return map.size; },
   };
+  assert.equal(readPreferences(storage).theme, "dark");
+  for (const theme of ["dark", "landscape", "system", "light"] as const) {
+    assert.equal(writePreferences({ ...DEFAULT_PREFERENCES, theme }, storage), true);
+    assert.equal(readPreferences(storage).theme, theme);
+  }
   writePreferences({ ...DEFAULT_PREFERENCES, preferredMaxQuality: "720p", theme: "light" }, storage);
   const loaded = readPreferences(storage);
   assert.equal(loaded.preferredMaxQuality, "720p");

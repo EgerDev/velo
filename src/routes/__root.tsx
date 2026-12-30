@@ -24,7 +24,7 @@ export const Route = createRootRoute({
         name: "description",
         content: "Save YouTube videos and audio — search, pick a quality, keep a local history.",
       },
-      { name: "theme-color", content: "#0a0a0b" },
+      { name: "theme-color", content: "#0e0e10" },
       { name: "color-scheme", content: "dark light" },
     ],
     links: [
@@ -51,6 +51,7 @@ function Root() {
           if (prefs?.theme === "light" || (prefs?.theme === "system" && matchMedia("(prefers-color-scheme: light)").matches)) {
             document.documentElement.dataset.theme = "light";
           }
+          if (prefs?.theme === "landscape") document.documentElement.setAttribute("data-landscape", "");
           if (prefs?.reducedMotion === true) document.documentElement.dataset.motion = "reduced";
         } catch {}` }} />
       </head>

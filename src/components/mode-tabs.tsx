@@ -1,10 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
 import type { ModeTab, ViewMode } from "@/lib/view-mode";
 
 const shortLabels: Partial<Record<ViewMode, string>> = { single: "Single", bulk: "Bulk" };
 
-/** While traveling, the active pill skews like the splice mark in the wordmark. */
 export function ModeTabs({
   tabs,
   value,
@@ -17,9 +16,7 @@ export function ModeTabs({
   attention?: ViewMode | null;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
-  const slideTimer = useRef<number | undefined>(undefined);
-  const [pill, setPill] = useState<{ left: number; width: number } | null>(null);
-  const [sliding, setSliding] = useState(false);
+  const [indicator, setIndicator] = useState<{ left: number; width: number } | null>(null);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -29,7 +26,7 @@ export function ModeTabs({
       if (!active) return;
       const left = active.offsetLeft;
       const width = active.offsetWidth;
-      setPill({ left, width });
+      setIndicator({ left, width });
       // Keep large-text selections in view without scrolling the page.
       const focusMargin = 4;
       if (left - focusMargin < list.scrollLeft) list.scrollLeft = left - focusMargin;
@@ -45,17 +42,6 @@ export function ModeTabs({
     return () => observer.disconnect();
   }, [value]);
 
-  useEffect(() => () => window.clearTimeout(slideTimer.current), []);
-
-  function select(mode: ViewMode) {
-    if (mode !== value) {
-      setSliding(true);
-      window.clearTimeout(slideTimer.current);
-      slideTimer.current = window.setTimeout(() => setSliding(false), 400);
-    }
-    onChange(mode);
-  }
-
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.altKey || event.metaKey || event.ctrlKey) return;
     const index = tabs.findIndex((tab) => tab.mode === value);
@@ -68,7 +54,7 @@ export function ModeTabs({
       default: return;
     }
     event.preventDefault();
-    select(next.mode);
+    onChange(next.mode);
     listRef.current?.querySelector<HTMLElement>(`[data-mode='${next.mode}']`)?.focus();
   }
 
@@ -78,16 +64,13 @@ export function ModeTabs({
       aria-label="Downloader mode"
       ref={listRef}
       onKeyDown={onKeyDown}
-      className="relative flex w-full max-w-full items-center overflow-x-auto overscroll-x-contain rounded-2xl border border-border bg-elevated/70 p-[4px] shadow-xs min-[22.5rem]:gap-1 min-[26.25rem]:w-fit"
+      className="relative mx-auto flex w-full max-w-full items-center gap-0.5 overflow-x-auto overscroll-x-contain no-scrollbar sm:w-fit sm:gap-1.5"
     >
-      {pill ? (
+      {indicator ? (
         <span
           aria-hidden
-          className={cn(
-            "absolute inset-y-[4px] z-0 rounded-xl bg-accent shadow-sm transition-[left,width,transform] duration-[var(--motion-medium)] ease-[var(--ease-smooth-out)]",
-            sliding && "-skew-x-6 reduced:skew-x-0",
-          )}
-          style={{ left: pill.left, width: pill.width }}
+          className="absolute bottom-0 h-0.5 bg-accent transition-[left,width] duration-[220ms] ease-[var(--ease-smooth-out)]"
+          style={{ left: indicator.left, width: indicator.width }}
         />
       ) : null}
       {tabs.map(({ mode, icon: Icon, label }) => {
@@ -104,15 +87,15 @@ export function ModeTabs({
             tabIndex={active ? 0 : -1}
             data-active={active}
             data-mode={mode}
-            onClick={() => select(mode)}
+            onClick={() => onChange(mode)}
             className={cn(
-              "relative z-10 flex min-h-[44px] min-w-[44px] grow shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-1.5 py-1.5 text-xs font-medium transition-colors duration-[var(--motion-medium)] min-[26.25rem]:px-2.5 md:px-3.5",
-              tabs.length > 4 && "max-[22.5rem]:px-0.5",
-              active ? "text-accent-fg" : "text-muted hover:text-fg",
-              active && !pill && "bg-accent",
+              "relative flex min-h-[46px] min-w-[44px] grow shrink-0 items-center justify-center gap-2 whitespace-nowrap px-1.5 py-1.5 text-xs font-medium tracking-[-0.01em] transition-colors focus-visible:outline-offset-[-3px] sm:px-2.5 sm:text-[0.8125rem] md:px-3.5 md:text-[0.875rem]",
+              tabs.length > 4 && "max-sm:px-0.5 sm:max-md:px-1",
+              active ? "text-fg [&>svg]:text-accent" : "text-muted hover:text-fg",
+              active && !indicator && "shadow-[inset_0_-2px_var(--color-accent)]",
             )}
           >
-            <Icon aria-hidden className="hidden size-3.5 shrink-0 sm:block" />
+            <Icon aria-hidden className="hidden size-4 shrink-0 sm:block" />
             {attention === mode && !active ? (
               <span
                 aria-hidden

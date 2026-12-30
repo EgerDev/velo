@@ -5,13 +5,12 @@ import { DropOverlay } from "@/components/drop-overlay";
 import { OfflineBanner } from "@/components/offline-banner";
 import { ShortcutsModal } from "@/components/shortcuts-modal";
 import { ModeTabs } from "@/components/mode-tabs";
-import { GUEST } from "@/lib/guest-copy";
 import { cn } from "@/lib/utils";
 import type { ModeTab, ViewMode } from "@/lib/view-mode";
 import type { HistoryItem } from "@/lib/history-store";
 
 export function HomeLayout(props: {
-  hasVideo: boolean;
+  hasContent: boolean;
   downloading: boolean;
   onCancelSave: () => void;
   hydrated: boolean;
@@ -32,9 +31,10 @@ export function HomeLayout(props: {
   onReviewSession: () => void;
   children: ReactNode;
 }) {
-  const showIntro = props.activeMode === "single" && !props.hasVideo;
+  const showIntro = props.activeMode === "single" && !props.hasContent;
   return (
     <>
+      {showIntro && <div className="dusk-sky" aria-hidden />}
       <OfflineBanner />
       <a
         href="#download"
@@ -45,8 +45,10 @@ export function HomeLayout(props: {
       <DropOverlay onDropSingleUrl={props.onDropSingleUrl} onDropBulkIds={props.onQueueIds} />
       <ShortcutsModal open={props.shortcutsOpen} onClose={props.onCloseShortcuts} />
       {/* The header sets the row height. Leave the space beside Cancel tappable while scrolling. */}
-      <div className="pointer-events-none sticky top-0 z-40 [&>header]:pointer-events-auto">
+      <div className={cn("pointer-events-none top-0 z-40 [&>header]:pointer-events-auto", showIntro ? "relative" : "sticky")}>
         <AppHeader
+          landing={showIntro}
+          onOpenPlaylist={props.signedIn ? props.onDropSingleUrl : undefined}
           downloading={props.downloading}
           onOpenHistory={(item) => void props.onOpenHistory(item)}
           onRedownloadHistory={(item) => void props.onRedownloadHistory(item)}
@@ -94,19 +96,10 @@ export function HomeLayout(props: {
       />
       <main
         id="download"
-        className={cn("mx-auto w-full max-w-3xl scroll-mt-48 px-4 sm:px-6", showIntro ? "pt-6 sm:pt-12" : "pt-3 sm:pt-4")}
+        className={cn("mx-auto scroll-mt-48", showIntro ? "dusk-intro" : "w-full max-w-3xl px-4 pt-3 sm:px-6 sm:pt-4")}
       >
         {showIntro ? (
-          <div className="stagger mb-5 max-w-xl sm:mb-7">
-            <p className="flex items-center gap-2 font-mono text-xs font-medium uppercase tracking-[var(--tracking-wide)] text-subtle">
-              <span aria-hidden className="inline-block h-3 w-[3px] -skew-x-12 rounded-[1px] bg-accent" />
-              YouTube downloader
-            </p>
-            <h1 className="mt-3 font-display text-3xl leading-[var(--leading-display)] tracking-[var(--tracking-display)] text-fg">
-              Keep the cut.
-            </h1>
-            <p className="mt-2 text-base leading-relaxed text-muted">{GUEST.hero}</p>
-          </div>
+          <h1 className="dusk-title font-display">Keep the <em>cut.</em></h1>
         ) : (
           <h1 className="sr-only">{props.modeTabs.find((tab) => tab.mode === props.activeMode)?.label}</h1>
         )}

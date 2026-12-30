@@ -1,11 +1,10 @@
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useState, type ClipboardEvent, type FormEvent, type RefObject } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
   ClipboardPaste,
   Clock,
   Download as DownloadIcon,
-  Gauge,
-  Heart,
   Link2,
   Loader2,
   Pencil,
@@ -16,7 +15,7 @@ import {
 import { toast } from "@/lib/lazy-toast";
 import type { MediaCacheScope } from "@/lib/media-cache-owner";
 import { Button } from "@/components/ui/button";
-import { SampleChipRow } from "@/components/sample-chips";
+import { SamplePicker } from "@/components/sample-chips";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SAMPLES, useDraftUrl } from "@/lib/home-draft";
 import { formatAsPreset } from "@/lib/home-format";
@@ -65,6 +64,7 @@ export function HomeSingle(props: {
   onUrl: (value: string) => void;
   onLookup: (raw?: string) => void;
   onClearError: () => void;
+  onReviewSession: () => void;
   onDownload: (target: ResolvedVideo, preset: VideoPreset, usedFallback?: boolean, postprocess?: ArchivePostprocessOptions, track?: FallbackPrompt["audioTrack"]) => void;
   onDownloadClip: (target: ResolvedVideo, preset: VideoPreset, range: { start: number; end: number }) => void;
   onSelectPreset: (id: string | null) => void;
@@ -109,28 +109,8 @@ export function HomeSingle(props: {
       />
 
       {!props.video && !props.results ? (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          <SampleChipRow className="mt-0" samples={SAMPLES} onPick={(sample) => void lookupAndRecord(sample.query)} />
-          {props.signedIn ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void props.onLookup("https://www.youtube.com/playlist?list=WL")}
-                className="inline-flex min-h-[44px] items-center gap-1 rounded-full border border-border bg-surface/80 px-2.5 py-1 text-[11px] font-medium text-muted hover:border-accent/40 hover:text-fg transition-colors cursor-pointer"
-              >
-                <Clock className="size-3 text-accent" />
-                Watch Later
-              </button>
-              <button
-                type="button"
-                onClick={() => void props.onLookup("https://www.youtube.com/playlist?list=LL")}
-                className="inline-flex min-h-[44px] items-center gap-1 rounded-full border border-border bg-surface/80 px-2.5 py-1 text-[11px] font-medium text-muted hover:border-accent/40 hover:text-fg transition-colors cursor-pointer"
-              >
-                <Heart className="size-3 text-accent" />
-                Liked Videos
-              </button>
-            </div>
-          ) : null}
+        <div className="mt-4 sm:mt-[22px]">
+          <SamplePicker samples={SAMPLES} onPick={(sample) => void lookupAndRecord(sample.query)} />
         </div>
       ) : null}
 
@@ -241,9 +221,7 @@ export function HomeSingle(props: {
                   className="min-h-[44px]"
                   onClick={() => {
                     props.onFallback(null);
-                    const el = document.getElementById("session-cookies");
-                    if (el) el.scrollIntoView({ behavior: "smooth" });
-                    else toast.info("Import your YouTube session cookies below to unlock full resolution.");
+                    props.onReviewSession();
                   }}
                 >
                   Import Cookies
@@ -382,6 +360,14 @@ function UrlForm(props: {
   const [editing, setEditing] = useState(false);
   const compact = props.video && !editing && props.status === "idle" && url === props.video.url;
   const [emptySubmit, setEmptySubmit] = useState(false);
+  const [shortPrompt, setShortPrompt] = useState(false);
+  useEffect(() => {
+    const narrow = window.matchMedia("(max-width: 480px)");
+    const update = () => setShortPrompt(narrow.matches);
+    update();
+    narrow.addEventListener("change", update);
+    return () => narrow.removeEventListener("change", update);
+  }, []);
   const hintId = useId();
   const showHint = emptySubmit && !url.trim();
 
@@ -401,8 +387,8 @@ function UrlForm(props: {
 
   const channelRef = parseChannelInput(url);
   const submitKind = parseVideoId(url) ? "fetch" : parsePlaylistId(url) || channelRef ? "playlist" : url.trim() ? "search" : "idle";
-  const submitLabel = submitKind === "search" ? "Search" : submitKind === "playlist" ? "Open collection" : "Fetch";
-  const SubmitIcon = submitKind === "search" ? Search : submitKind === "playlist" ? Link2 : Gauge;
+  const submitLabel = submitKind === "search" ? "Search" : submitKind === "playlist" ? "Open" : "Fetch";
+  const InputIcon = submitKind === "search" ? Search : Link2;
   const detectedTs = parseUrlTimestamp(url);
   const canonical = submitKind === "fetch" || submitKind === "playlist" ? canonicalizeYoutubeUrl(url, { keepPlaylist: true }) : null;
   const hasTrackingJunk = Boolean(canonical && canonical !== url.trim() && /[?&](?:si|pp|feature|ab_channel|utm_)=/i.test(url));
@@ -463,19 +449,17 @@ function UrlForm(props: {
   }
 
   return (
-    <div className={compact ? "mt-1" : "mt-4"}>
+    <div className={compact ? "mt-1" : "mt-3.5 sm:mt-[18px]"}>
       <form
         className={compact
           ? "flex items-center gap-2"
-          : "group relative flex flex-col sm:flex-row items-stretch sm:items-center gap-2 rounded-2xl bg-surface/90 p-2 border border-border shadow-lg backdrop-blur-xl focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20 transition-interactive duration-200"}
+          : "dusk-source group flex items-center gap-1 rounded-[22px] border border-border p-1.5 transition-interactive sm:gap-2.5 sm:p-2"}
         onSubmit={onSubmit}
       >
         <div className="relative flex flex-1 items-center min-w-0">
-          {submitKind === "fetch" || submitKind === "playlist" ? (
-            <Link2 className="pointer-events-none absolute left-3 size-4 text-accent" />
-          ) : (
-            <Search className="pointer-events-none absolute left-3 size-4 text-subtle group-focus-within:text-fg transition-colors" />
-          )}
+          <InputIcon aria-hidden className={compact
+            ? "pointer-events-none absolute left-3 size-4 text-accent"
+            : "pointer-events-none ml-2 mr-1.5 size-4 shrink-0 text-muted transition-colors group-focus-within:text-accent max-[380px]:hidden sm:ml-[15px] sm:mr-3.5 sm:size-5"} />
           <input
             ref={props.searchInputRef}
             name="url"
@@ -487,13 +471,13 @@ function UrlForm(props: {
               if (event.key === "Escape" && !event.repeat && !event.nativeEvent.isComposing) setEmptySubmit(false);
             }}
             onPaste={onPaste}
-            placeholder="Paste a YouTube link or search..."
+            placeholder={shortPrompt ? "Paste link or search" : "Paste a YouTube link or search…"}
             aria-label="YouTube link or search"
             aria-invalid={showHint || undefined}
             aria-describedby={showHint ? hintId : undefined}
             className={compact
               ? "min-h-[44px] min-w-0 w-full truncate bg-transparent pl-10 text-xs text-muted"
-              : "min-h-[44px] min-w-0 w-full bg-transparent pl-10 pr-2.5 text-base text-fg placeholder:text-subtle font-sans"}
+              : "min-h-[44px] min-w-0 w-full bg-transparent text-base tracking-[-0.012em] text-fg placeholder:text-subtle font-sans max-[380px]:pl-1.5 focus-visible:outline-none"}
             autoCapitalize="none"
             autoCorrect="off"
             autoComplete="off"
@@ -522,7 +506,7 @@ function UrlForm(props: {
                 updateDraft("");
                 props.searchInputRef.current?.focus();
               }}
-              className="flex size-[44px] shrink-0 items-center justify-center rounded-full text-subtle hover:text-fg hover:bg-elevated transition-colors mr-1.5 cursor-pointer"
+              className="flex size-[44px] shrink-0 items-center justify-center rounded-full text-muted hover:text-fg hover:bg-fg/5 transition-colors cursor-pointer"
             >
               <X className="size-3.5" />
             </button>
@@ -532,25 +516,26 @@ function UrlForm(props: {
               aria-label="Paste from clipboard"
               title="Paste link from clipboard"
               onClick={() => void pasteFromClipboard()}
-              className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-full border border-border bg-elevated/70 px-2.5 text-[11px] font-medium text-muted hover:text-fg hover:border-border-strong transition-colors mr-1.5 cursor-pointer"
+              className="flex size-[44px] shrink-0 items-center justify-center rounded-full text-muted hover:text-fg hover:bg-fg/5 transition-colors cursor-pointer"
             >
-              <ClipboardPaste className="size-3" />
-              Paste
+              <ClipboardPaste className="size-[17px]" />
             </button>
           )}
         </div>
         {!compact ? (
           <Button
             type="submit"
-            className="min-h-[44px] min-w-24 px-4 text-xs font-semibold rounded-xl sm:flex-none bg-accent text-accent-fg hover:opacity-90 transition-interactive shadow-sm shrink-0"
+            className="dusk-submit h-[46px] min-w-[70px] shrink-0 rounded-[15px] px-3 text-sm font-semibold min-[480px]:gap-3.5 sm:h-[50px] sm:min-w-[118px] sm:px-5"
             disabled={props.status === "loading"}
           >
             {props.status === "loading" ? (
-              <Loader2 className="size-3.5 animate-spin mr-1.5" />
+              <><Loader2 className="animate-spin" /><span className="max-sm:sr-only">Working…</span></>
             ) : (
-              <SubmitIcon className="size-3.5 mr-1.5" />
+              <>
+                {submitLabel}{submitKind === "playlist" && <span className="sr-only"> collection</span>}
+                <ArrowRight aria-hidden className="max-[480px]:hidden" />
+              </>
             )}
-            {props.status === "loading" ? "Working…" : submitLabel}
           </Button>
         ) : null}
       </form>
