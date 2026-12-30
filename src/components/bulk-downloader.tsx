@@ -1,3 +1,5 @@
+import { PublicQueue, type QueueState } from "./public-queue";
+import { externalLink, splitMediaLinks } from "@/lib/public-media";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "@/lib/lazy-toast";
 import {
@@ -40,6 +42,7 @@ import { formatTabProgressTitle, playCompletionChime } from "@/lib/completion-fe
 import { usePreferencesStore } from "@/lib/preferences-store";
 
 type BulkDownloaderProps = {
+  publicQueue: QueueState;
   onSelectSingleVideo?: (url: string) => void;
   initialIds?: string[];
   enqueueId?: number;
@@ -64,6 +67,7 @@ export function BulkDownloader(props: BulkDownloaderProps) {
 
 function OwnerQueue({
   ownerId,
+  publicQueue,
   onSelectSingleVideo,
   initialIds,
   enqueueId = 0,
@@ -148,7 +152,18 @@ function OwnerQueue({
 
   const isProcessingRef = useRef(isProcessing);
 
-  const extracted = useMemo(() => extractYoutubeLinks(inputText), [inputText]);
+  const split = useMemo(() => splitMediaLinks(inputText), [inputText]);
+  const extracted = useMemo(() => extractYoutubeLinks(split.youtube), [split.youtube]);
+  const [publicLinks, setPublicLinks] = publicQueue;
+  const addPublic = useCallback((links: string[]) => {
+    const next = [...new Set([...publicLinks, ...links])];
+    if (next.length > 50) {
+      toast.info("Queue up to 50 external videos at a time.");
+      return -1;
+    }
+    if (links.length) setPublicLinks(next);
+    return next.length - publicLinks.length;
+  }, [publicLinks, setPublicLinks]);
   const stats = useMemo(() => calculateQueueStats(items), [items]);
 
   // Live browser tab-title progress & gentle Web Audio chime on batch completion
@@ -179,22 +194,32 @@ function OwnerQueue({
 
   const loadingRef = useRef(false);
   const [loadingLinks, setLoadingLinks] = useState(false);
-  const handleLoadLinks = () => submitBulkLinks(
-    loadingRef, inputText, setInputText, setLoadingLinks,
-    (clearSubmitted) => loadBulkLinks({
-      inputText,
-      items,
-      signal: metadataRef.current.signal,
-      currentItems: () => itemsRef.current,
-      globalPreset,
-      expandPlaylists,
-      playlistLimit,
-      signedIn,
-      extracted,
-      mutate,
-      clearSubmitted,
-    }),
-  );
+  const handleLoadLinks = () => {
+    if (loadingRef.current) return;
+    if (split.links.length && !/^\s*[[{]/.test(inputText)) {
+      if (addPublic(split.links) < 0) return;
+      if (!extracted.totalUnique && !extracted.playlistIds.length && !extracted.channelInputs.length) {
+        setInputText("");
+        return;
+      }
+    }
+    return submitBulkLinks(
+      loadingRef, inputText, setInputText, setLoadingLinks,
+      (clearSubmitted) => loadBulkLinks({
+        inputText,
+        items,
+        signal: metadataRef.current.signal,
+        currentItems: () => itemsRef.current,
+        globalPreset,
+        expandPlaylists,
+        playlistLimit,
+        signedIn,
+        extracted,
+        mutate,
+        clearSubmitted,
+      }),
+    );
+  };
 
   // An owner change remounts this queue. The old instance keeps its own
   // storage key and cancels any outstanding collection or metadata requests.
@@ -241,9 +266,10 @@ function OwnerQueue({
     if (!restoredOwner || seededRef.current === enqueueId || !initialIds?.length || !ownerReady) return;
     seededRef.current = enqueueId;
     const existing = new Set(itemsRef.current.map((item) => item.id));
-    const missing = [...new Set(initialIds)].filter((id) => !existing.has(id));
+    const added = Math.max(0, addPublic(initialIds.filter(id => externalLink(id))));
+    const missing = [...new Set(initialIds)].filter((id) => !externalLink(id) && !existing.has(id));
     if (!missing.length) {
-      onEnqueued?.(enqueueId, 0);
+      onEnqueued?.(enqueueId, added);
       return;
     }
     const created = createBulkItems(missing, globalPreset);
@@ -253,9 +279,9 @@ function OwnerQueue({
     if (archived.newlySkipped) {
       toast.info(`${archived.newlySkipped} linked item(s) were already downloaded in this browser and are marked skipped.`);
     }
-    onEnqueued?.(enqueueId, seeded.length);
+    onEnqueued?.(enqueueId, seeded.length + added);
     void resolveMetadataRef.current(seeded);
-  }, [restoredOwner, initialIds, enqueueId, onEnqueued, globalPreset, mutate, accountScopeReady, expectedOwnerId, ownerId]);
+  }, [addPublic, restoredOwner, initialIds, enqueueId, onEnqueued, globalPreset, mutate, accountScopeReady, expectedOwnerId, ownerId]);
 
   // Home unmounts this tab on a mode switch; the workers close over refs that
   // outlive the component, so end the run or they keep saving files with no UI.
@@ -567,7 +593,8 @@ function OwnerQueue({
       setExpandPlaylists={setExpandPlaylists}
       playlistLimit={playlistLimit}
       setPlaylistLimit={setPlaylistLimit}
-      extracted={extracted}
+      publicQueue={<PublicQueue queue={publicQueue} open={onSelectSingleVideo} />}
+      extracted={{ ...extracted, totalUnique: extracted.totalUnique + split.links.length }}
       loadingLinks={loadingLinks}
       handleLoadLinks={() => void handleLoadLinks()}
       pasteSampleBatch={pasteSampleBatch}

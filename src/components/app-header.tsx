@@ -1,3 +1,4 @@
+import { PublicHistory } from "./public-media-panel";
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { BookOpen, ChevronDown, Clock, Heart, History, Keyboard, Menu, ShieldCheck, ShieldAlert, ShieldQuestion, SlidersHorizontal, UserRound } from "lucide-react";
 import { Wordmark } from "@/components/wordmark";
@@ -21,6 +22,7 @@ const SessionGuide = lazy(() =>
 
 type AppHeaderProps = {
   landing: boolean;
+  onOpenPublic?: (url: string) => void;
   onOpenPlaylist?: (url: string) => void;
   downloading: boolean;
   onOpenHistory: (item: HistoryItem) => void;
@@ -155,6 +157,7 @@ function MenuSection({ label, icon, children }: { label: string; icon: ReactNode
 
 export function AppHeader({
   landing,
+  onOpenPublic,
   onOpenPlaylist,
   downloading,
   onOpenHistory,
@@ -225,6 +228,7 @@ export function AppHeader({
                   </button>
                 </div>
               )}
+              {onOpenPublic && <PublicHistory open={url => { close(); onOpenPublic(url); }} />}
               <HistoryList
                 downloading={downloading}
                 onOpen={(item) => { close(); onOpenHistory(item); }}

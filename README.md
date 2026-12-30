@@ -1,6 +1,6 @@
 # Velo
 
-YouTube media downloader, stream diagnostic engine, proxy operations console, and interactive transcript suite built on TanStack Start (React 19, Vite, Nitro/Vercel) with PGLite/PostgreSQL and Better Auth.
+Multi-source video downloader, stream diagnostic engine, proxy operations console, and interactive transcript suite built on TanStack Start (React 19, Vite, Nitro/Vercel) with PGLite/PostgreSQL and Better Auth.
 
 ## Prerequisites
 
@@ -18,6 +18,10 @@ YouTube media downloader, stream diagnostic engine, proxy operations console, an
   ~/.velo-py/bin/pip install -U "yt-dlp[default,curl-cffi]"
   export VELO_PYTHON=~/.velo-py/bin/python
   ```
+
+## Public video links
+
+Single video accepts supported HTTPS links and YouTube searches. See the [worker setup, supported sources and limits](docs/multi-source-downloads.md). The public-media worker uses a separate Linux runtime. The existing YouTube configuration stays independent.
 
 ## Local Development & Verification
 

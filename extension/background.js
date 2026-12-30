@@ -94,6 +94,10 @@ function setupContextMenus() {
     // (documentUrlPatterns). documentUrlPatterns + targetUrlPatterns on a
     // single item are AND-ed, which is what broke cross-web link support, so
     // they must live on separate menus.
+    chrome.contextMenus.create({
+      id: "velo_public_media", title: "Open video in Velo",
+      contexts: ["link", "video", "page"],
+    }, handleErr);
     const parents = [
       { id: "velo_root_link", contexts: ["link"], targetUrlPatterns: YT_TARGET_PATTERNS },
       // Video src is blob:/googlevideo — never match targetUrlPatterns against it.
@@ -169,6 +173,20 @@ function extractVideoId(rawUrl) {
 // 3. Handle Context Menu Actions
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const actionId = String(info.menuItemId);
+  if (actionId === "velo_public_media") {
+    const link = info.linkUrl || (info.srcUrl?.startsWith("https://") && info.srcUrl) || info.pageUrl;
+    if (!link?.startsWith("https://")) return notifyUser("Velo", "Choose a public HTTPS video link.");
+    const { settings } = await chrome.storage.sync.get("settings");
+    // Links may contain temporary access parameters. Send them only to the
+    // configured Velo origin, never to a tab inferred from its title.
+    const server = new URL(settings?.veloServerUrl || DEFAULT_SETTINGS.veloServerUrl);
+    if (server.protocol !== "https:" &&
+        !(server.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(server.hostname))) {
+      return notifyUser("Velo", "Set an HTTPS Velo server in extension settings.");
+    }
+    chrome.tabs.create({ url: server.origin + "/#media=" + encodeURIComponent(link) });
+    return;
+  }
   const fromPage = actionId.includes("velo_root_video") || actionId.includes("velo_root_page");
   const targetUrl = fromPage
     ? info.pageUrl || info.frameUrl || tab?.url

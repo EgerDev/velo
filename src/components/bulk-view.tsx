@@ -1,3 +1,4 @@
+import { splitMediaLinks } from "@/lib/public-media";
 import { ConfirmAction } from "@/components/ui/confirm-action";
 import { VirtualRows } from "@/components/virtual-rows";
 import { planBulkSelectionToggle } from "@/lib/bulk-selection";
@@ -49,6 +50,7 @@ import { BulkExportMenu } from "@/components/bulk-export-menu";
 import { ArchiveManager } from "@/components/archive-manager";
 
 export type BulkViewProps = {
+  publicQueue: React.ReactNode;
   ownerId: string;
   persistFailed: boolean;
   inputText: string;
@@ -124,6 +126,7 @@ export type BulkViewProps = {
 };
 
 export function BulkView({
+  publicQueue,
   ownerId,
   persistFailed,
   inputText,
@@ -252,7 +255,7 @@ export function BulkView({
       <div className="rounded-2xl border border-border bg-card/70 backdrop-blur-md p-4 sm:p-5 shadow-sm [&_button]:max-w-full [&_button]:whitespace-normal pointer-coarse:[&_button]:min-h-[44px]">
         <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-fg">
           <ListPlus className="size-5 shrink-0 text-accent" />
-          <label htmlFor={linksId}>YouTube links to queue</label>
+          <label htmlFor={linksId}>Video links to queue</label>
         </h2>
         <form
           className="mt-3 space-y-3"
@@ -381,16 +384,17 @@ export function BulkView({
                 variant="ghost"
                 size="sm"
                 onClick={() => {
-                  const cleanLinks = extractYoutubeLinksFromProse(inputText);
+                  const { youtube, links } = splitMediaLinks(inputText);
+                  const cleanLinks = [...extractYoutubeLinksFromProse(youtube), ...links];
                   if (!cleanLinks.length) {
-                    toast.info("No YouTube URLs found in the pasted text.");
+                    toast.info("No video URLs found in the pasted text.");
                     return;
                   }
                   setInputText(cleanLinks.join("\n"));
-                  toast.success(`Extracted ${cleanLinks.length} clean YouTube URL${cleanLinks.length === 1 ? "" : "s"} from prose.`);
+                  toast.success(`Extracted ${cleanLinks.length} clean video URL${cleanLinks.length === 1 ? "" : "s"} from prose.`);
                 }}
                 className="cursor-pointer gap-1 text-xs h-auto min-h-8 py-1 text-muted hover:text-fg"
-                title="Extract clean YouTube URLs out of messy Markdown, emails, HTML, or chat logs"
+                title="Extract clean video URLs out of messy Markdown, emails, HTML, or chat logs"
               >
                 <Link2 className="size-3.5" />
                 Extract URLs from prose
@@ -403,7 +407,7 @@ export function BulkView({
             className={cn("text-xs [overflow-wrap:anywhere] empty:sr-only", invalidLinks ? "text-danger" : "text-muted")}
           >
             {invalidLinks ? (
-              <>Enter a YouTube video, playlist or channel link, for example <code>https://youtu.be/jNQXAC9IVRw</code>.</>
+              <>Enter a video link, YouTube playlist or channel, for example <code>https://youtu.be/jNQXAC9IVRw</code>.</>
             ) : hasLinks ? (
               [
                 extracted.totalUnique && `${extracted.totalUnique} video${extracted.totalUnique === 1 ? "" : "s"}`,
@@ -412,6 +416,7 @@ export function BulkView({
             ) : null}
           </p>
         </form>
+        {publicQueue}
 
         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/60 pt-4">
           <Button

@@ -1,3 +1,4 @@
+import { splitMediaLinks } from "@/lib/public-media";
 import { useEffect, useRef, useState } from "react";
 import { UploadCloud } from "lucide-react";
 import { extractYoutubeLinks } from "@/lib/bulk-download";
@@ -36,7 +37,14 @@ export function DropOverlay(props: {
     async function handleTextPayload(raw: string) {
       const trimmed = raw.trim();
       if (!trimmed) return;
-      const extracted = extractYoutubeLinks(trimmed);
+      const { youtube, links } = splitMediaLinks(trimmed);
+      const extracted = extractYoutubeLinks(youtube);
+      if (links.length) {
+        const all = [...extracted.videoIds, ...links];
+        if (all.length === 1) props.onDropSingleUrl(all[0]);
+        else props.onDropBulkIds(all);
+        return;
+      }
       if (extracted.videoIds.length > 1) {
         props.onDropBulkIds(extracted.videoIds);
         return;
@@ -50,7 +58,7 @@ export function DropOverlay(props: {
         props.onDropSingleUrl(`https://www.youtube.com/playlist?list=${extracted.playlistIds[0]}`);
         return;
       }
-      toast.info("No YouTube URLs found in the dropped content.");
+      toast.info("No video URLs found in the dropped content.");
     }
 
     function onDrop(e: DragEvent) {
@@ -95,7 +103,7 @@ export function DropOverlay(props: {
           <UploadCloud className="size-6" />
         </span>
         <p className="font-display text-2xl tracking-[var(--tracking-tight)] text-fg">
-          Drop YouTube link or batch file
+          Drop video link or batch file
         </p>
         <p className="text-xs text-muted">
           Drop a single video or playlist URL to open it immediately, or drop multiple links / a .txt, .csv, or .json file to queue them in Bulk.

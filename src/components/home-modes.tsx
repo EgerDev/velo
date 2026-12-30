@@ -32,6 +32,7 @@ export function HomeTools({ visible, owner, onStatus }: {
 }
 
 export function HomeModes(props: {
+  publicQueue: import("./public-queue").QueueState;
   mode: Exclude<ViewMode, "tools" | "single">;
   url: string;
   preferredLang: string | null;
@@ -56,6 +57,7 @@ export function HomeModes(props: {
           />
         ) : props.mode === "bulk" ? (
           <BulkDownloader
+            publicQueue={props.publicQueue}
             initialIds={props.batch?.ids}
             enqueueId={props.batch?.id}
             onEnqueued={props.onEnqueued}

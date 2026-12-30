@@ -1,3 +1,5 @@
+import { externalLink, type PublicMedia } from "@/lib/public-media";
+import { PublicMediaPanel } from "./public-media-panel";
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useState, type ClipboardEvent, type FormEvent, type RefObject } from "react";
 import {
   AlertTriangle,
@@ -44,6 +46,7 @@ export type FallbackPrompt = {
 };
 
 export function HomeSingle(props: {
+  external: PublicMedia | null;
   urlRef: RefObject<string>;
   searchInputRef: RefObject<HTMLInputElement | null>;
   status: "idle" | "loading" | "error";
@@ -75,13 +78,14 @@ export function HomeSingle(props: {
   onWatchChannel?: (channelUrl: string, author?: string) => void;
   initialClipStart?: number | null;
 }) {
+  const externalPending = props.status === "loading" && Boolean(externalLink(props.urlRef.current));
   // Match the resolver's precedence. Overlap the likely panel download
   // with the lookup without fetching the editor for every search.
   useEffect(() => {
-    if (props.status !== "loading") return;
+    if (props.status !== "loading" || externalPending) return;
     const preload = parseVideoId(props.urlRef.current.trim()) ? loadVideoPanel : loadResultList;
     void preload().catch(() => undefined); // React.lazy handles errors on actual use.
-  }, [props.status, props.urlRef]);
+  }, [props.status, props.urlRef, externalPending]);
 
   useEffect(hydrateRecentSearches, []);
   const recentSearches = useRecentSearchesStore((s) => s.items);
@@ -91,7 +95,7 @@ export function HomeSingle(props: {
 
   const lookupAndRecord = (raw?: string) => {
     const candidate = (raw ?? props.urlRef.current).trim();
-    if (candidate && !parseVideoId(candidate) && !parsePlaylistId(candidate) && !parseChannelInput(candidate)) {
+    if (candidate && !externalLink(candidate) && !parseVideoId(candidate) && !parsePlaylistId(candidate) && !parseChannelInput(candidate)) {
       recordSearch(candidate);
     }
     props.onLookup(raw);
@@ -108,13 +112,15 @@ export function HomeSingle(props: {
         onLookup={lookupAndRecord}
       />
 
-      {!props.video && !props.results ? (
+      {props.external && <PublicMediaPanel key={props.external.lookupId} media={props.external} url={props.urlRef.current} />}
+
+      {!externalPending && !props.external && !props.video && !props.results ? (
         <div className="mt-4 sm:mt-[22px]">
           <SamplePicker samples={SAMPLES} onPick={(sample) => void lookupAndRecord(sample.query)} />
         </div>
       ) : null}
 
-      {recentSearches.length > 0 && !props.video ? (
+      {recentSearches.length > 0 && !externalPending && !props.external && !props.video ? (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
           <span className="font-mono text-[10px] uppercase tracking-wider text-subtle">Recent:</span>
           {recentSearches.map((q) => (
@@ -235,7 +241,12 @@ export function HomeSingle(props: {
         </div>
       ) : null}
 
-      {props.status === "loading" ? (
+      {externalPending ? (
+        <div className="panel mt-5 flex items-center justify-between gap-3 px-5 py-4">
+          <span role="status" className="text-sm text-muted">Checking video options…</span>
+          <Button variant="ghost" onClick={props.onClearError}>Cancel</Button>
+        </div>
+      ) : props.status === "loading" ? (
         <div className="panel mt-8 overflow-hidden">
           <Skeleton className="aspect-video w-full rounded-none" />
           <div className="space-y-3 p-5">
@@ -386,11 +397,12 @@ function UrlForm(props: {
   }, [props.video, props.searchInputRef]);
 
   const channelRef = parseChannelInput(url);
-  const submitKind = parseVideoId(url) ? "fetch" : parsePlaylistId(url) || channelRef ? "playlist" : url.trim() ? "search" : "idle";
+  const outside = externalLink(url);
+  const submitKind = outside || parseVideoId(url) ? "fetch" : parsePlaylistId(url) || channelRef ? "playlist" : url.trim() ? "search" : "idle";
   const submitLabel = submitKind === "search" ? "Search" : submitKind === "playlist" ? "Open" : "Fetch";
   const InputIcon = submitKind === "search" ? Search : Link2;
-  const detectedTs = parseUrlTimestamp(url);
-  const canonical = submitKind === "fetch" || submitKind === "playlist" ? canonicalizeYoutubeUrl(url, { keepPlaylist: true }) : null;
+  const detectedTs = outside ? null : parseUrlTimestamp(url);
+  const canonical = !outside && (submitKind === "fetch" || submitKind === "playlist") ? canonicalizeYoutubeUrl(url, { keepPlaylist: true }) : null;
   const hasTrackingJunk = Boolean(canonical && canonical !== url.trim() && /[?&](?:si|pp|feature|ab_channel|utm_)=/i.test(url));
 
   function updateDraft(value: string) {
@@ -413,7 +425,7 @@ function UrlForm(props: {
 
   function shouldFetchPaste(text: string) {
     return usePreferencesStore.getState().autoPasteFetch &&
-      Boolean(parseVideoId(text) || parsePlaylistId(text) || parseChannelInput(text));
+      Boolean(externalLink(text) || parseVideoId(text) || parsePlaylistId(text) || parseChannelInput(text));
   }
 
   function onPaste(event: ClipboardEvent<HTMLInputElement>) {
@@ -471,8 +483,8 @@ function UrlForm(props: {
               if (event.key === "Escape" && !event.repeat && !event.nativeEvent.isComposing) setEmptySubmit(false);
             }}
             onPaste={onPaste}
-            placeholder={shortPrompt ? "Paste link or search" : "Paste a YouTube link or search…"}
-            aria-label="YouTube link or search"
+            placeholder={shortPrompt ? "Paste link or search" : "Paste a video link or search YouTube…"}
+            aria-label="Video link or search YouTube"
             aria-invalid={showHint || undefined}
             aria-describedby={showHint ? hintId : undefined}
             className={compact
@@ -542,7 +554,7 @@ function UrlForm(props: {
 
       {showHint ? (
         <p id={hintId} role="alert" className="mt-2 px-1 text-sm text-muted">
-          Paste a YouTube link or search for a video.
+          Paste a video link or search YouTube.
         </p>
       ) : null}
 

@@ -1,3 +1,5 @@
+import { externalLink, type PublicMedia } from "@/lib/public-media";
+import { resolvePublic } from "@/lib/public-media-client";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MODE_TABS, type ViewMode } from "@/lib/view-mode";
@@ -64,6 +66,8 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
   const [presetId, setPresetId] = useState<string | null>(null);
   const [archiveOptions, setArchiveOptions] = useState<ArchivePostprocessOptions>(() => defaultArchivePostprocessOptions());
   const [audioTrackKey, setAudioTrackKey] = useState<string | null>(null);
+  const [external, setExternal] = useState<PublicMedia | null>(null);
+  const externalRequest = useRef<AbortController | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
@@ -76,6 +80,7 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
   const modeTabs = signedIn ? MODE_TABS : MODE_TABS.filter((tab) => tab.mode !== "tools");
   const activeMode: ViewMode = viewMode === "tools" && !signedIn ? "single" : viewMode;
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const publicQueue = useState<string[]>([]);
   const [batches, setBatches] = useState<Array<{ id: number; ids: string[] }>>([]);
   const nextBatchId = useRef(0);
   const batch = batches[0];
@@ -109,6 +114,7 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
     useDraftUrl.setState({ url: "" });
     return () => {
       mounted.current = false;
+      externalRequest.current?.abort();
       ++requests.current;
       autoTarget.current = null;
       const previous = abortRef.current;
@@ -136,6 +142,12 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
       const firstOpen = !opened.current;
       opened.current = true;
       const params = new URLSearchParams(window.location.search);
+      const media = new URLSearchParams(window.location.hash.slice(1)).get("media");
+      if (media && firstOpen) {
+        window.history.replaceState(window.history.state, "", location.pathname + location.search);
+        if (externalLink(media) || parseVideoId(media)) void lookup(media);
+        return;
+      }
       const tab = params.get("tab");
       const batchParam = params.get("batch");
       if (tab === "bulk" || tab === "transcript" || tab === "watch" || tab === "tools") {
@@ -179,7 +191,7 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
     if (!mounted.current || isPending) return;
     urlRef.current = next;
     useDraftUrl.setState({ url: next });
-    writeDraftUrl(next, owner);
+    writeDraftUrl(externalLink(next) ? "" : next, owner);
   }
 
   const hydrated = useHistoryHydrated();
@@ -218,6 +230,9 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
   }, [video, selected, downloading, isPending, startAutoDownload]);
 
   function clearLookup() {
+    externalRequest.current?.abort();
+    externalRequest.current = null;
+    setExternal(null);
     ++requestRef.current;
     deferredSingle.current = null;
     autoTarget.current = null;
@@ -263,7 +278,7 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
         return;
       }
       clearLookup();
-      if (video || results) {
+      if (video || results || external) {
         setVideo(null);
         setResults(null);
         setError(null);
@@ -304,6 +319,27 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
     if (!mounted.current || isPending) return;
     clearLookup();
     const input = (raw ?? urlRef.current).trim();
+    const link = externalLink(input);
+    if (link) {
+      const controller = new AbortController();
+      externalRequest.current = controller;
+      updateUrl(link);
+      setResults(null);
+      setVideo(null);
+      setError(null);
+      setStatus("loading");
+      try {
+        const media = await resolvePublic(link, controller.signal);
+        if (controller.signal.aborted) return;
+        setExternal(media);
+        setStatus("idle");
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        setStatus("error");
+        setError(e instanceof Error ? e.message : "Couldn’t fetch this video.");
+      }
+      return;
+    }
     const requestedId = parseVideoId(input);
     const start = parseUrlTimestamp(input) ?? parseTimestampParam(navigation?.get("t") ?? navigation?.get("start"));
     const wanted = navigation?.get("preset") || (navigation?.get("tab") === "audio" ? "audio" : null);
@@ -424,7 +460,7 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
 
   return (
     <HomeLayout
-      hasContent={Boolean(video || results)}
+      hasContent={Boolean(video || results || external)}
       downloading={downloading}
       hydrated={hydrated}
       isPending={isPending}
@@ -455,8 +491,9 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
         <div className="panel mt-8 h-20 animate-pulse" role="status" aria-label="Loading workspace" />
       ) : activeMode === "tools" ? null : activeMode !== "single" ? (
         <HomeModes
+          publicQueue={publicQueue}
           mode={activeMode}
-          url={useDraftUrl.getState().url}
+          url={externalLink(urlRef.current) ? "" : useDraftUrl.getState().url}
           preferredLang={preferredLangRef.current}
           batch={batch}
           onEnqueued={onEnqueued}
@@ -476,6 +513,7 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
         />
       ) : (
         <HomeSingle
+          external={external}
           urlRef={urlRef}
           searchInputRef={searchInputRef}
           status={status}
@@ -502,8 +540,8 @@ function HomeWorkspace({ owner, signedIn, isPending, opened, revealSession }: {
           onLookup={(raw) => void lookup(raw)}
           onReviewSession={reviewSession}
           onClearError={() => {
+            clearLookup();
             setError(null);
-            setStatus("idle");
             updateUrl("");
           }}
           onDownload={(target, preset, usedFallback, postprocess, track) =>

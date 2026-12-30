@@ -528,6 +528,7 @@ test("public metadata and download routes fail closed on a missing caller", () =
   assert.doesNotMatch(budget, /catch\s*\{[^}]*\breturn\b/);
   for (const name of [
     "download.ts",
+    "media.ts",
     "ytdlp.ts",
     "builder.ts",
     "bypass.ts",

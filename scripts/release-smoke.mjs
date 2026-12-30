@@ -17,7 +17,7 @@ try {
     });
     await page.goto(origin);
     await page.locator('html[data-theme="dark"]:not([data-landscape])').waitFor();
-    const input = page.getByRole("textbox", { name: "YouTube link or search" });
+    const input = page.getByRole("textbox", { name: "Video link or search YouTube" });
     await input.fill("Costa Rica");
     await settings.click();
     assert.ok(await page.getByRole("radio", { name: "Dusk", exact: true }).isChecked());

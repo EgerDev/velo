@@ -48,6 +48,7 @@ export function HomeLayout(props: {
       <div className={cn("pointer-events-none top-0 z-40 [&>header]:pointer-events-auto", showIntro ? "relative" : "sticky")}>
         <AppHeader
           landing={showIntro}
+          onOpenPublic={props.onDropSingleUrl}
           onOpenPlaylist={props.signedIn ? props.onDropSingleUrl : undefined}
           downloading={props.downloading}
           onOpenHistory={(item) => void props.onOpenHistory(item)}
