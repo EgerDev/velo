@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   update:
-    runs-on: ubuntu-latest
+    runs-on: instabox-medium
     timeout-minutes: 45
     permissions:
       contents: read
@@ -78,7 +78,7 @@ jobs:
   open-pr:
     needs: update
     if: needs.update.outputs.changed == 'true' && vars.DEPS_BOT_CLIENT_ID != ''
-    runs-on: ubuntu-latest
+    runs-on: instabox-medium
     timeout-minutes: 10
     permissions:
       contents: read # the App token below does the writing
